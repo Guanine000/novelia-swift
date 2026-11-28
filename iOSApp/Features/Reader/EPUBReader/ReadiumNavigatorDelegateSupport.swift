@@ -508,7 +508,7 @@ extension ReadiumEPUBReaderModel {
     // 同章内仅滚动 WebView 视口，不发生跨章重排，采用更短采样间隔并减少一次稳定采样；跨章仍保持完整采样次数。
     func settledCurlLocation(in navigator: EPUBNavigatorViewController, matching destination: Locator? = nil, differentFrom previous: Locator? = nil, minimumStable: Int = 3) async -> Locator? {
         var candidate: Locator?, stable = 0
-        for _ in 0..<180 {
+        for _ in 0..<300 {
             if Task.isCancelled { return nil }
             var sleepNanoseconds: UInt64 = 20_000_000
             if let current = navigator.currentLocation {

@@ -467,7 +467,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     resolvedDirections.insert(forward)
                     continue
                 }
-                try await waitForPage(in: snapshotNav)
+                try await waitForPage(in: snapshotNav, maximumAttempts: reused ? 500 : 1000)
                 if let location = try await model.previewCurlNeighbor(forward: forward, transaction: token) {
                     try await waitForPage()
                     result[forward ? 1 : -1] = ReadiumCurlSheet(slot: forward ? 1 : -1, image: try await snapshot(), location: location)
@@ -555,27 +555,51 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
         }
     }
-    private func waitForPage(in source: EPUBNavigatorViewController? = nil, maximumAttempts: Int = 180) async throws {
+    /// 等待可见 WebView 完成加载与排版稳定。
+    /// 部分 EPUB 的 CSS 包含缺失或非 HTTP 协议的 `@font-face`（如 `res:///`、`file:///`），
+    /// WebKit 在字体加载失败后会把 `document.fonts.status` 长期停留在 `loading`；
+    /// 因此检查是否仍有实际处于 `loading` 状态的 `FontFace`，并在文档 `complete` 后为字体等待设上限。
+    private func waitForPage(in source: EPUBNavigatorViewController? = nil, maximumAttempts: Int = 500) async throws {
         var previous = "", stable = 0
+        var fontWaitAttempts = 0
+        let maxFontWaitAttempts = 50
         for _ in 0..<maximumAttempts {
             try Task.checkCancellation()
             let webs = visibleWebViews(in: source)
             var loaded = !webs.isEmpty && webs.allSatisfy { !$0.isLoading && $0.url != nil && $0.scrollView.alpha > 0.01 && !$0.scrollView.isDecelerating }
             if loaded {
+                var waitingForFonts = false
                 for web in webs {
                     let urlKey = web.url?.absoluteString ?? ""
                     if !urlKey.isEmpty, (readyWebURLs.object(forKey: web) as String?) == urlKey {
                         continue
                     }
-                    let ready: Bool = await withCheckedContinuation { continuation in
-                        web.evaluateJavaScript("document.readyState !== 'loading' && (!document.fonts || document.fonts.status === 'loaded')") { result, _ in
-                            continuation.resume(returning: result as? Bool ?? false)
+                    let status: String = await withCheckedContinuation { continuation in
+                        web.evaluateJavaScript("""
+                        (function() {
+                            if (document.readyState === 'loading') return 'loading';
+                            var fonts = document.fonts;
+                            if (!fonts || fonts.status === 'loaded') return 'ready';
+                            var hasLoading = false;
+                            fonts.forEach(function(face) { if (face.status === 'loading') hasLoading = true; });
+                            if (!hasLoading) return 'ready';
+                            return document.readyState === 'complete' ? 'fonts' : 'loading';
+                        })()
+                        """) { result, _ in
+                            continuation.resume(returning: result as? String ?? "loading")
                         }
                     }
+                    let ready = status == "ready" || (status == "fonts" && fontWaitAttempts >= maxFontWaitAttempts)
+                    if status == "fonts" { waitingForFonts = true }
                     if ready, !urlKey.isEmpty {
                         readyWebURLs.setObject(urlKey as NSString, forKey: web)
                     }
                     loaded = loaded && ready
+                }
+                if waitingForFonts {
+                    fontWaitAttempts += 1
+                } else {
+                    fontWaitAttempts = 0
                 }
             }
             let state = webs.map { "\($0.url?.absoluteString ?? "")|\($0.scrollView.contentOffset)|\($0.bounds.size)" }.joined(separator: ";")
