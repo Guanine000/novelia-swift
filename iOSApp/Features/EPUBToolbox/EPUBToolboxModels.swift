@@ -118,6 +118,12 @@ struct EPUBToolboxOptions: Equatable, Sendable {
     var imageCompression: EPUBImageCompressionOption = .off
     /// 元数据与封面覆写。
     var metadataOverride: EPUBMetadataOverride?
+    /// 清理 CSS 中指向外部/设备协议（`res:///`、`file:///` 等）或缺失文件的失效 `@font-face`，保留包内有效内嵌字体。
+    var cleanBrokenFontFaces = false
+    /// 清理 CSS 中指向缺失文件或非包内协议的失效背景图 / 图片引用（`background`、`background-image` 等），保留有效图片。
+    var cleanBrokenCSSImages = false
+    /// 移除包内脚本文件、XHTML `<script>` / `on*` 事件属性与外链 `http(s)://` 资源引用（保留正文 `<a>` 链接）。
+    var removeScriptsAndExternalResources = false
     /// 移除内嵌字体文件并清理 CSS 中的 `@font-face`。
     var removeEmbeddedFonts = false
     /// 清理 CSS 与内联样式中写死的字色、底色、字号、行高与字体族。
@@ -142,6 +148,9 @@ struct EPUBToolboxOptions: Equatable, Sendable {
             || removeUnusedResources
             || imageCompression != .off
             || (metadataOverride?.hasAnyOverride == true)
+            || cleanBrokenFontFaces
+            || cleanBrokenCSSImages
+            || removeScriptsAndExternalResources
             || removeEmbeddedFonts
             || cleanForcedStyles
             || chineseConversion != .none
@@ -186,6 +195,7 @@ enum EPUBIssueCategory: String, Equatable, Sendable {
     case toc
     case cover
     case unusedResources
+    case styles
     case protection
 
     var title: String {
@@ -196,6 +206,7 @@ enum EPUBIssueCategory: String, Equatable, Sendable {
         case .toc: "目录"
         case .cover: "封面"
         case .unusedResources: "冗余资源"
+        case .styles: "样式与字体"
         case .protection: "保护与兼容"
         }
     }
@@ -278,6 +289,12 @@ struct EPUBToolboxResult: Equatable, Sendable {
     var compressedImagesSavedBytes: Int64 = 0
     var removedFontsCount: Int = 0
     var removedFontsBytes: Int64 = 0
+    var cleanedBrokenFontFacesCount: Int = 0
+    var cleanedBrokenFontURLsCount: Int = 0
+    var cleanedBrokenCSSImagesCount: Int = 0
+    var removedScriptsCount: Int = 0
+    var removedExternalResourcesCount: Int = 0
+    var renamedObfuscatedCount: Int = 0
     var cleanedStyleCount: Int = 0
     var convertedChinese: Bool = false
     var convertedWritingDirection: Bool = false
@@ -297,6 +314,10 @@ struct EPUBToolboxResult: Equatable, Sendable {
             + removedUnusedCount
             + compressedImagesCount
             + removedFontsCount
+            + (cleanedBrokenFontFacesCount > 0 ? cleanedBrokenFontFacesCount : cleanedBrokenFontURLsCount)
+            + cleanedBrokenCSSImagesCount
+            + removedScriptsCount
+            + removedExternalResourcesCount
             + cleanedStyleCount
             + (convertedChinese ? 1 : 0)
             + (convertedWritingDirection ? 1 : 0)
@@ -500,12 +521,29 @@ enum EPUBToolboxPath {
         }
     }
 
-    /// 清理用于文件名或 ZIP 条目名的非法字符，避免路径穿越或控制字符。
+    /// 判断文件名是否包含跨平台非法字符（如 `* : | ? < > "`）或属于纯符号混淆串（无字母/数字/汉字）。
+    static func isObfuscatedOrIllegalFilename(_ rawFilename: String) -> Bool {
+        let name = filename(of: rawFilename)
+        guard !name.isEmpty else { return true }
+        if name.range(of: #"[/\\:*?"<>|\x00-\x1F]"#, options: .regularExpression) != nil {
+            return true
+        }
+        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+        let hasReadableScalar = stem.unicodeScalars.contains {
+            CharacterSet.alphanumerics.contains($0)
+        }
+        return !hasReadableScalar
+    }
+
+    /// 清理用于文件名或 ZIP 条目名的非法字符，避免路径穿越、控制字符或全下划线混淆名。
     static func sanitizedFilename(_ raw: String, fallback: String) -> String {
         let cleaned = raw
             .replacingOccurrences(of: "[/\\\\:*?\"<>|\\x00-\\x1F]", with: "_", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-        return cleaned.isEmpty ? fallback : String(cleaned.prefix(120))
+        let hasReadableScalar = cleaned.unicodeScalars.contains {
+            CharacterSet.alphanumerics.contains($0)
+        }
+        return (cleaned.isEmpty || !hasReadableScalar) ? fallback : String(cleaned.prefix(120))
     }
 
     /// 归类资源到 Sigil 标准子目录。

@@ -730,7 +730,7 @@ struct EPUBToolboxView: View {
         toolboxSection("基础标准化与修复") {
             toolboxToggleRow(
                 title: "EPUB 目录结构标准化",
-                subtitle: "按 Sigil 规范整理目录结构，修复 mimetype 顺序并同步重写 HTML/CSS/目录相对路径。",
+                subtitle: "按 Sigil 规范整理目录结构，反混淆含 * : | 等非法字符的文件名并同步重写 HTML/CSS/目录路径。",
                 systemImage: "folder.badge.gearshape",
                 tint: NoveliaStyle.brandGreen,
                 isOn: $model.options.standardizeStructure
@@ -777,6 +777,30 @@ struct EPUBToolboxView: View {
                     ForEach(EPUBImageCompressionOption.allCases) { Text($0.title).tag($0) }
                 }
             }
+            toolboxDivider()
+            toolboxToggleRow(
+                title: "清理失效字体引用",
+                subtitle: "清除 CSS 中指向缺失文件或 res:///、file:/// 等设备路径的失效 @font-face，保留有效内嵌字体。",
+                systemImage: "textformat.alt",
+                tint: Color.cyan,
+                isOn: $model.options.cleanBrokenFontFaces
+            )
+            toolboxDivider()
+            toolboxToggleRow(
+                title: "清理失效 CSS 图片引用",
+                subtitle: "清除 CSS 中 background / background-image 等指向缺失图片或外部设备路径的死链，保留有效图片。",
+                systemImage: "photo.badge.minus",
+                tint: Color.mint,
+                isOn: $model.options.cleanBrokenCSSImages
+            )
+            toolboxDivider()
+            toolboxToggleRow(
+                title: "移除脚本与外链资源",
+                subtitle: "移除包内 JS、XHTML <script> / on* 事件与外链图片/样式，保留正文普通超链接。",
+                systemImage: "shield.slash",
+                tint: Color.red,
+                isOn: $model.options.removeScriptsAndExternalResources
+            )
             toolboxDivider()
             toolboxToggleRow(
                 title: "移除内嵌字体",
@@ -1079,6 +1103,24 @@ struct EPUBToolboxView: View {
         if outcome.compressedImagesCount > 0 {
             let saved = ByteCountFormatter.string(fromByteCount: outcome.compressedImagesSavedBytes, countStyle: .file)
             rows.append(("图片瘦身", "\(outcome.compressedImagesCount) 张（节省 \(saved)）"))
+        }
+        if outcome.renamedObfuscatedCount > 0 {
+            rows.append(("反混淆重命名", "\(outcome.renamedObfuscatedCount) 个文件"))
+        }
+        if outcome.cleanedBrokenFontFacesCount > 0 || outcome.cleanedBrokenFontURLsCount > 0 {
+            let detail = outcome.cleanedBrokenFontFacesCount > 0
+                ? "移除 \(outcome.cleanedBrokenFontFacesCount) 条失效规则（\(outcome.cleanedBrokenFontURLsCount) 处无效路径）"
+                : "清理 \(outcome.cleanedBrokenFontURLsCount) 处无效字体路径"
+            rows.append(("清理失效字体引用", detail))
+        }
+        if outcome.cleanedBrokenCSSImagesCount > 0 {
+            rows.append(("清理失效 CSS 图片", "\(outcome.cleanedBrokenCSSImagesCount) 处失效引用"))
+        }
+        if outcome.removedScriptsCount > 0 || outcome.removedExternalResourcesCount > 0 {
+            var parts: [String] = []
+            if outcome.removedScriptsCount > 0 { parts.append("\(outcome.removedScriptsCount) 处脚本/事件") }
+            if outcome.removedExternalResourcesCount > 0 { parts.append("\(outcome.removedExternalResourcesCount) 处外链资源") }
+            rows.append(("脚本与外链清理", parts.joined(separator: "、")))
         }
         if outcome.removedFontsCount > 0 {
             let saved = ByteCountFormatter.string(fromByteCount: outcome.removedFontsBytes, countStyle: .file)

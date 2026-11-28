@@ -99,6 +99,9 @@ struct EPUBToolboxBatchView: View {
                 Picker("图片瘦身", selection: $options.imageCompression) {
                     ForEach(EPUBImageCompressionOption.allCases) { Text($0.title).tag($0) }
                 }
+                Toggle("清理失效字体引用", isOn: $options.cleanBrokenFontFaces)
+                Toggle("清理失效 CSS 图片引用", isOn: $options.cleanBrokenCSSImages)
+                Toggle("移除脚本与外链资源", isOn: $options.removeScriptsAndExternalResources)
                 Toggle("移除内嵌字体", isOn: $options.removeEmbeddedFonts)
                 Toggle("清理强制样式", isOn: $options.cleanForcedStyles)
                 Picker("全书简繁转换", selection: $options.chineseConversion) {

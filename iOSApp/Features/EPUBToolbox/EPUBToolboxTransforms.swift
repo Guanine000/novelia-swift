@@ -86,6 +86,354 @@ enum EPUBToolboxTransforms {
         return regex.stringByReplacingMatches(in: css, range: range, withTemplate: "")
     }
 
+    struct BrokenFontFaceCleanupResult: Equatable, Sendable {
+        let css: String
+        let removedRules: Int
+        let removedURLs: Int
+    }
+
+    /// 清理 `@font-face` 中指向非包内协议（如 `res:///`、`file:///`、`http://`）或缺失文件的 `url(...)`；
+    /// 若某条 `@font-face` 过滤后已无任何有效包内字体源，则整条移除，同时保留包内真实存在的内嵌字体。
+    static func cleanBrokenFontFaces(
+        in css: String,
+        baseDirectory: String,
+        existingPaths: Set<String>
+    ) -> BrokenFontFaceCleanupResult {
+        guard css.range(of: "@font-face", options: .caseInsensitive) != nil,
+              let ruleRegex = try? NSRegularExpression(
+                  pattern: #"@font-face\s*\{([^}]*)\}"#,
+                  options: [.caseInsensitive, .dotMatchesLineSeparators]
+              ),
+              let srcRegex = try? NSRegularExpression(
+                  pattern: #"(?<=[{;\s]|^)src\s*:\s*([^;]+)(;?)"#,
+                  options: [.caseInsensitive, .dotMatchesLineSeparators]
+              ),
+              let commentRegex = try? NSRegularExpression(
+                  pattern: #"/\*.*?\*/"#,
+                  options: [.dotMatchesLineSeparators]
+              ),
+              let urlRegex = try? NSRegularExpression(
+                  pattern: #"url\(\s*(['"]?)([^)'"]+)\1\s*\)"#,
+                  options: [.caseInsensitive]
+              ) else {
+            return BrokenFontFaceCleanupResult(css: css, removedRules: 0, removedURLs: 0)
+        }
+
+        let nsCSS = css as NSString
+        let matches = ruleRegex.matches(in: css, range: NSRange(location: 0, length: nsCSS.length))
+        guard !matches.isEmpty else {
+            return BrokenFontFaceCleanupResult(css: css, removedRules: 0, removedURLs: 0)
+        }
+
+        let mutable = NSMutableString(string: css)
+        var totalRemovedRules = 0
+        var totalRemovedURLs = 0
+
+        for match in matches.reversed() {
+            let bodyRange = match.range(at: 1)
+            let body = nsCSS.substring(with: bodyRange)
+            let nsBody = body as NSString
+            let srcMatches = srcRegex.matches(in: body, range: NSRange(location: 0, length: nsBody.length))
+            guard !srcMatches.isEmpty else { continue }
+
+            var ruleValidURLCount = 0
+            var ruleBrokenURLCount = 0
+            let rewrittenBody = NSMutableString(string: body)
+
+            for srcMatch in srcMatches.reversed() {
+                let rawValue = nsBody.substring(with: srcMatch.range(at: 1))
+                let semicolon = nsBody.substring(with: srcMatch.range(at: 2))
+                let uncommented = commentRegex.stringByReplacingMatches(
+                    in: rawValue,
+                    range: NSRange(location: 0, length: (rawValue as NSString).length),
+                    withTemplate: ""
+                )
+                let items = splitCSSCommaList(uncommented)
+                var keptItems: [String] = []
+                var srcHasBroken = false
+
+                for item in items {
+                    let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let nsItem = trimmed as NSString
+                    if let urlMatch = urlRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: nsItem.length)) {
+                        let rawURL = nsItem.substring(with: urlMatch.range(at: 2))
+                        if isValidPackageFontURL(rawURL, baseDirectory: baseDirectory, existingPaths: existingPaths) {
+                            ruleValidURLCount += 1
+                            keptItems.append(trimmed)
+                        } else {
+                            ruleBrokenURLCount += 1
+                            srcHasBroken = true
+                        }
+                    } else {
+                        keptItems.append(trimmed)
+                    }
+                }
+
+                if srcHasBroken {
+                    let replacement = keptItems.isEmpty
+                        ? ""
+                        : "src: " + keptItems.joined(separator: ", ") + semicolon
+                    rewrittenBody.replaceCharacters(in: srcMatch.range, with: replacement)
+                }
+            }
+
+            guard ruleBrokenURLCount > 0 else { continue }
+            totalRemovedURLs += ruleBrokenURLCount
+
+            if ruleValidURLCount == 0 {
+                mutable.replaceCharacters(in: match.range, with: "")
+                totalRemovedRules += 1
+            } else {
+                let fullRule = nsCSS.substring(with: match.range)
+                let localBodyRange = NSRange(
+                    location: bodyRange.location - match.range.location,
+                    length: bodyRange.length
+                )
+                let mutableRule = NSMutableString(string: fullRule)
+                mutableRule.replaceCharacters(in: localBodyRange, with: rewrittenBody as String)
+                mutable.replaceCharacters(in: match.range, with: mutableRule as String)
+            }
+        }
+
+        return BrokenFontFaceCleanupResult(
+            css: mutable as String,
+            removedRules: totalRemovedRules,
+            removedURLs: totalRemovedURLs
+        )
+    }
+
+    /// 校验 `@font-face` 的 `url(...)` 是否为包内存在的有效字体文件（允许内联 `data:` 字体）。
+    private static func isValidPackageFontURL(
+        _ rawURL: String,
+        baseDirectory: String,
+        existingPaths: Set<String>
+    ) -> Bool {
+        let trimmed = rawURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("data:") { return true }
+        let decodedLower = (trimmed.removingPercentEncoding ?? trimmed).lowercased()
+        let forbiddenPrefixes = ["res:", "file:", "http:", "https:", "ftp:", "asset:", "content:", "//"]
+        if forbiddenPrefixes.contains(where: { lower.hasPrefix($0) || decodedLower.hasPrefix($0) }) {
+            return false
+        }
+        guard let resolved = EPUBToolboxPath.resolveRelative(trimmed, baseDirectory: baseDirectory) else {
+            return false
+        }
+        return existingPaths.contains(resolved.path)
+    }
+
+    /// 按顶层逗号拆分 CSS `src` 列表，忽略引号与圆括号内部的逗号。
+    private static func splitCSSCommaList(_ input: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var parenDepth = 0
+        var quote: Character?
+        for ch in input {
+            if let activeQuote = quote {
+                current.append(ch)
+                if ch == activeQuote { quote = nil }
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                current.append(ch)
+            } else if ch == "(" {
+                parenDepth += 1
+                current.append(ch)
+            } else if ch == ")" {
+                parenDepth = max(0, parenDepth - 1)
+                current.append(ch)
+            } else if ch == "," && parenDepth == 0 {
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    struct BrokenCSSImageCleanupResult: Equatable, Sendable {
+        let css: String
+        let removedURLs: Int
+    }
+
+    /// 清理 CSS 中 `background`、`background-image`、`list-style-image`、`border-image(-source)` 指向缺失图片或非包内协议的 `url(...)`，
+    /// 保留有效包内图片与内联 `data:` 图片，不触碰 `@font-face` 块。
+    static func cleanBrokenCSSImageURLs(
+        in css: String,
+        baseDirectory: String,
+        existingPaths: Set<String>
+    ) -> BrokenCSSImageCleanupResult {
+        guard css.range(of: "url(", options: .caseInsensitive) != nil,
+              let declRegex = try? NSRegularExpression(
+                  pattern: #"(?<=[{;\s]|^)(background-image|background|list-style-image|border-image-source|border-image)\s*:\s*([^;{}]+)(;?)"#,
+                  options: [.caseInsensitive, .dotMatchesLineSeparators]
+              ),
+              let urlRegex = try? NSRegularExpression(
+                  pattern: #"url\(\s*(['"]?)([^)'"]*)\1\s*\)"#,
+                  options: [.caseInsensitive]
+              ),
+              let fontFaceRegex = try? NSRegularExpression(
+                  pattern: #"@font-face\s*\{[^}]*\}"#,
+                  options: [.caseInsensitive, .dotMatchesLineSeparators]
+              ) else {
+            return BrokenCSSImageCleanupResult(css: css, removedURLs: 0)
+        }
+
+        let nsCSS = css as NSString
+        let fullRange = NSRange(location: 0, length: nsCSS.length)
+        let excludedRanges = fontFaceRegex.matches(in: css, range: fullRange).map(\.range)
+        let matches = declRegex.matches(in: css, range: fullRange)
+        guard !matches.isEmpty else {
+            return BrokenCSSImageCleanupResult(css: css, removedURLs: 0)
+        }
+
+        let mutable = NSMutableString(string: css)
+        var removedURLs = 0
+
+        for match in matches.reversed() {
+            if excludedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                continue
+            }
+            let propName = nsCSS.substring(with: match.range(at: 1))
+            let propLower = propName.lowercased()
+            let value = nsCSS.substring(with: match.range(at: 2))
+            let semicolon = nsCSS.substring(with: match.range(at: 3))
+            let nsValue = value as NSString
+            let urlMatches = urlRegex.matches(in: value, range: NSRange(location: 0, length: nsValue.length))
+            guard !urlMatches.isEmpty else { continue }
+
+            var brokenInDecl = 0
+            let rewrittenValue = NSMutableString(string: value)
+            for uMatch in urlMatches.reversed() {
+                let rawURL = nsValue.substring(with: uMatch.range(at: 2))
+                if !isValidPackageFontURL(rawURL, baseDirectory: baseDirectory, existingPaths: existingPaths) {
+                    brokenInDecl += 1
+                    rewrittenValue.replaceCharacters(in: uMatch.range, with: "")
+                }
+            }
+            guard brokenInDecl > 0 else { continue }
+            removedURLs += brokenInDecl
+
+            let cleanedValue = (rewrittenValue as String)
+                .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",")))
+
+            let isImageOnlyProperty = propLower == "background-image"
+                || propLower == "list-style-image"
+                || propLower == "border-image-source"
+            if cleanedValue.isEmpty || (isImageOnlyProperty && cleanedValue.range(of: "url(", options: .caseInsensitive) == nil && cleanedValue.range(of: "gradient(", options: .caseInsensitive) == nil) {
+                mutable.replaceCharacters(in: match.range, with: "")
+            } else {
+                mutable.replaceCharacters(in: match.range, with: "\(propName): \(cleanedValue)\(semicolon)")
+            }
+        }
+
+        return BrokenCSSImageCleanupResult(css: mutable as String, removedURLs: removedURLs)
+    }
+
+    /// 移除 CSS 中的外链 `@import`（指向 `http://`、`https://` 或 `//`），保留包内相对路径导入。
+    static func removeExternalCSSImports(in css: String) -> (css: String, removedCount: Int) {
+        guard css.range(of: "@import", options: .caseInsensitive) != nil,
+              let regex = try? NSRegularExpression(
+                  pattern: #"@import\s+(?:url\(\s*['"]?|['"])\s*(?:https?:)?//[^;]+;"#,
+                  options: [.caseInsensitive]
+              ) else {
+            return (css, 0)
+        }
+        let ns = css as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let matches = regex.matches(in: css, range: range)
+        guard !matches.isEmpty else { return (css, 0) }
+        let replaced = regex.stringByReplacingMatches(in: css, range: range, withTemplate: "")
+        return (replaced, matches.count)
+    }
+
+    /// 移除 XHTML 文档中的 `<script>`、`on*` 内联事件、`javascript:` 链接以及外链资源标签（`<link>`/`<img>`/`<iframe>`/`<audio>`/`<video>`/`<source>`），
+    /// 保留正文普通 `<a href="https://...">` 超链接。
+    static func removeScriptsAndExternalResources(in doc: Document) -> (removedScripts: Int, removedExternalResources: Int) {
+        var removedScripts = 0
+        var removedExternal = 0
+
+        if let scripts = try? doc.select("script").array() {
+            for script in scripts {
+                try? script.remove()
+                removedScripts += 1
+            }
+        }
+
+        if let allElements = try? doc.select("*").array() {
+            for el in allElements {
+                guard let attrs = el.getAttributes() else { continue }
+                var toRemove: [String] = []
+                for attr in attrs {
+                    let key = attr.getKey().lowercased()
+                    let val = attr.getValue().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if key.hasPrefix("on") && key.count > 2 {
+                        toRemove.append(attr.getKey())
+                    } else if (key == "href" || key == "src") && val.hasPrefix("javascript:") {
+                        toRemove.append(attr.getKey())
+                    }
+                }
+                for key in toRemove {
+                    _ = try? el.removeAttr(key)
+                    removedScripts += 1
+                }
+            }
+        }
+
+        func isExternalHTTPURL(_ raw: String) -> Bool {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
+        }
+
+        let resourceSelectors: [(selector: String, attrs: [String])] = [
+            ("link[href]", ["href"]),
+            ("img[src]", ["src"]),
+            ("image[href], image[xlink|href]", ["xlink:href", "href"]),
+            ("iframe[src]", ["src"]),
+            ("source[src]", ["src"]),
+            ("audio[src]", ["src"]),
+            ("video[src]", ["src"]),
+        ]
+        for entry in resourceSelectors {
+            guard let elements = try? doc.select(entry.selector).array() else { continue }
+            for el in elements {
+                let hasExternal = entry.attrs.contains { attr in
+                    guard let value = try? el.attr(attr), !value.isEmpty else { return false }
+                    return isExternalHTTPURL(value)
+                }
+                if hasExternal {
+                    try? el.remove()
+                    removedExternal += 1
+                }
+            }
+        }
+
+        return (removedScripts, removedExternal)
+    }
+
+    /// 供深度体检快速统计 HTML 中的外部网络资源标签数量（不含 `<a href>`）。
+    static func countExternalHTMLResources(in html: String) -> Int {
+        guard html.range(of: "http://", options: .caseInsensitive) != nil
+            || html.range(of: "https://", options: .caseInsensitive) != nil
+            || html.contains("//") else {
+            return 0
+        }
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<(?:img|image|link|iframe|script|source|audio|video)\b[^>]*\b(?:src|href|xlink:href)\s*=\s*['"](?:https?:)?//"#,
+            options: [.caseInsensitive]
+        ) else { return 0 }
+        let range = NSRange(location: 0, length: (html as NSString).length)
+        return regex.numberOfMatches(in: html, range: range)
+    }
+
     /// 清理写死的字色、底色、字号、行高与字体族声明，使阅读器主题与字号设置能正常生效。
     static func cleanForcedStyles(in css: String) -> String {
         guard let regex = try? NSRegularExpression(

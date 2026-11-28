@@ -102,6 +102,12 @@ enum EPUBToolboxProcessor {
         var compressedImagesSavedBytes: Int64 = 0
         var removedFontsCount = 0
         var removedFontsBytes: Int64 = 0
+        var cleanedBrokenFontFacesCount = 0
+        var cleanedBrokenFontURLsCount = 0
+        var cleanedBrokenCSSImagesCount = 0
+        var removedScriptsCount = 0
+        var removedExternalResourcesCount = 0
+        var renamedObfuscatedCount = 0
         var cleanedStyleCount = 0
         var convertedChinese = false
         var convertedWritingDirection = false
@@ -247,6 +253,22 @@ enum EPUBToolboxProcessor {
             }
         }
 
+        if options.removeScriptsAndExternalResources {
+            for item in opf.manifest where isScriptItem(item) {
+                if droppedPaths.insert(item.path).inserted {
+                    removedScriptsCount += 1
+                }
+            }
+            for path in entryByPath.keys where isScriptPath(path) {
+                if droppedPaths.insert(path).inserted {
+                    removedScriptsCount += 1
+                }
+            }
+            for idx in opf.manifest.indices where opf.manifest[idx].properties.contains("scripted") {
+                opf.manifest[idx].properties.remove("scripted")
+            }
+        }
+
         if options.removeUnusedResources {
             let reachable = await EPUBToolboxInspector.collectReachablePaths(
                 opf: opf,
@@ -378,6 +400,15 @@ enum EPUBToolboxProcessor {
         var usedTargetPaths = Set<String>(["mimetype", "META-INF/container.xml", targetOPFPath])
 
         if options.standardizeStructure {
+            let spineRankByID = Dictionary(
+                opf.spine.enumerated().map { ($0.element.idref, $0.offset + 1) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var obfuscatedStyleSeq = 0
+            var obfuscatedImageSeq = 0
+            var obfuscatedFontSeq = 0
+            var obfuscatedMiscSeq = 0
+
             for index in opf.manifest.indices {
                 let item = opf.manifest[index]
                 let oldPath = item.path
@@ -385,13 +416,48 @@ enum EPUBToolboxProcessor {
                 if item.isNCX {
                     newPath = uniqueTargetPath(folder: "OEBPS", filename: "toc.ncx", used: &usedTargetPaths)
                 } else {
-                    let folder = EPUBToolboxPath.sigilFolder(for: oldPath, mediaType: item.mediaType).rawValue
+                    let sigilFolder = EPUBToolboxPath.sigilFolder(for: oldPath, mediaType: item.mediaType)
+                    let folder = sigilFolder.rawValue
                     let rawName = EPUBToolboxPath.filename(of: oldPath)
+                    let isObfuscated = EPUBToolboxPath.isObfuscatedOrIllegalFilename(rawName)
                     let targetName: String
                     if item.isXHTML {
-                        let stem = URL(fileURLWithPath: rawName).deletingPathExtension().lastPathComponent
-                        targetName = EPUBToolboxPath.sanitizedFilename(stem, fallback: "section") + ".xhtml"
+                        if isObfuscated {
+                            if item.isNav {
+                                targetName = "nav.xhtml"
+                            } else if let rank = spineRankByID[item.id] {
+                                targetName = String(format: "chapter_%04d.xhtml", rank)
+                            } else {
+                                targetName = "section.xhtml"
+                            }
+                            renamedObfuscatedCount += 1
+                        } else {
+                            let stem = URL(fileURLWithPath: rawName).deletingPathExtension().lastPathComponent
+                            targetName = EPUBToolboxPath.sanitizedFilename(stem, fallback: "section") + ".xhtml"
+                        }
                         opf.manifest[index].mediaType = "application/xhtml+xml"
+                    } else if isObfuscated {
+                        let ext = EPUBToolboxPath.pathExtension(of: rawName)
+                        let suffix = ext.isEmpty ? "" : ".\(ext)"
+                        switch sigilFolder {
+                        case .styles:
+                            obfuscatedStyleSeq += 1
+                            targetName = String(format: "style_%02d%@", obfuscatedStyleSeq, suffix.isEmpty ? ".css" : suffix)
+                        case .images:
+                            if item.properties.contains("cover-image") {
+                                targetName = "cover\(suffix)"
+                            } else {
+                                obfuscatedImageSeq += 1
+                                targetName = String(format: "image_%04d%@", obfuscatedImageSeq, suffix)
+                            }
+                        case .fonts:
+                            obfuscatedFontSeq += 1
+                            targetName = String(format: "font_%02d%@", obfuscatedFontSeq, suffix)
+                        case .text, .misc:
+                            obfuscatedMiscSeq += 1
+                            targetName = String(format: "resource_%04d%@", obfuscatedMiscSeq, suffix)
+                        }
+                        renamedObfuscatedCount += 1
                     } else {
                         targetName = EPUBToolboxPath.sanitizedFilename(rawName, fallback: "resource")
                     }
@@ -513,12 +579,14 @@ enum EPUBToolboxProcessor {
 
         // 7e) 逐个处理并写入 manifest 资源（图片压缩可能更新 mediaType，因此 OPF 在资源循环后再写入）
         let reverseMap = Dictionary(pathMap.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+        let finalExistingPaths = Set(opf.manifest.map(\.path))
         let sortedIndices = opf.manifest.indices.sorted { opf.manifest[$0].path < opf.manifest[$1].path }
         let totalItems = max(sortedIndices.count, 1)
         let needsDOMTransform = options.mendXHTML
             || options.rubyHandling != .keep
             || options.standardizeFootnotes
             || options.cleanForcedStyles
+            || options.removeScriptsAndExternalResources
             || options.writingDirection != .keep
             || options.upgradeToEPUB3
 
@@ -560,16 +628,45 @@ enum EPUBToolboxProcessor {
                         oldDirectory: oldDir,
                         newDirectory: newDir,
                         pathMap: options.standardizeStructure ? pathMap : nil,
+                        existingPaths: finalExistingPaths,
                         options: options
                     )
                     if options.mendXHTML && wasMalformed { mendedXHTMLCount += 1 }
                     processedRubyCount += transformed.rubyCount
                     standardizedFootnotesCount += transformed.footnoteCount
                     if transformed.cleanedInlineStyles > 0 { cleanedStyleCount += 1 }
+                    cleanedBrokenFontFacesCount += transformed.cleanedBrokenFontFaces
+                    cleanedBrokenFontURLsCount += transformed.cleanedBrokenFontURLs
+                    cleanedBrokenCSSImagesCount += transformed.cleanedBrokenCSSImages
+                    removedScriptsCount += transformed.removedScripts
+                    removedExternalResourcesCount += transformed.removedExternalResources
                     html = transformed.html
-                } else if options.standardizeStructure {
-                    html = rewriteHTMLPathsRegex(html, oldDirectory: oldDir, newDirectory: newDir, pathMap: pathMap)
-                    html = rewriteCSSPaths(html, oldDirectory: oldDir, newDirectory: newDir, pathMap: pathMap)
+                } else {
+                    if options.standardizeStructure {
+                        html = rewriteHTMLPathsRegex(html, oldDirectory: oldDir, newDirectory: newDir, pathMap: pathMap)
+                        html = rewriteCSSPaths(html, oldDirectory: oldDir, newDirectory: newDir, pathMap: pathMap)
+                    }
+                    let effectiveDir = options.standardizeStructure ? newDir : oldDir
+                    if !options.removeEmbeddedFonts && options.cleanBrokenFontFaces
+                        && html.range(of: "@font-face", options: .caseInsensitive) != nil {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenFontFaces(
+                            in: html,
+                            baseDirectory: effectiveDir,
+                            existingPaths: finalExistingPaths
+                        )
+                        html = cleaned.css
+                        cleanedBrokenFontFacesCount += cleaned.removedRules
+                        cleanedBrokenFontURLsCount += cleaned.removedURLs
+                    }
+                    if options.cleanBrokenCSSImages && html.range(of: "url(", options: .caseInsensitive) != nil {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenCSSImageURLs(
+                            in: html,
+                            baseDirectory: effectiveDir,
+                            existingPaths: finalExistingPaths
+                        )
+                        html = cleaned.css
+                        cleanedBrokenCSSImagesCount += cleaned.removedURLs
+                    }
                 }
 
                 if options.chineseConversion != .none {
@@ -579,6 +676,9 @@ enum EPUBToolboxProcessor {
             } else if item.isCSS {
                 let rawData = try await EPUBToolboxInspector.extractData(from: archive, entry: entry, limit: EPUBToolboxInspector.maxTextEntryBytes)
                 let needsCSSRewrite = options.standardizeStructure
+                    || options.cleanBrokenFontFaces
+                    || options.cleanBrokenCSSImages
+                    || options.removeScriptsAndExternalResources
                     || options.removeEmbeddedFonts
                     || options.cleanForcedStyles
                     || options.writingDirection != .keep
@@ -587,8 +687,32 @@ enum EPUBToolboxProcessor {
                     if options.standardizeStructure {
                         updated = rewriteCSSPaths(updated, oldDirectory: oldDir, newDirectory: newDir, pathMap: pathMap)
                     }
+                    let effectiveDir = options.standardizeStructure ? newDir : oldDir
+                    if options.removeScriptsAndExternalResources {
+                        let importClean = EPUBToolboxTransforms.removeExternalCSSImports(in: updated)
+                        updated = importClean.css
+                        removedExternalResourcesCount += importClean.removedCount
+                    }
                     if options.removeEmbeddedFonts {
                         updated = EPUBToolboxTransforms.removeFontFaceRules(in: updated)
+                    } else if options.cleanBrokenFontFaces {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenFontFaces(
+                            in: updated,
+                            baseDirectory: effectiveDir,
+                            existingPaths: finalExistingPaths
+                        )
+                        updated = cleaned.css
+                        cleanedBrokenFontFacesCount += cleaned.removedRules
+                        cleanedBrokenFontURLsCount += cleaned.removedURLs
+                    }
+                    if options.cleanBrokenCSSImages {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenCSSImageURLs(
+                            in: updated,
+                            baseDirectory: effectiveDir,
+                            existingPaths: finalExistingPaths
+                        )
+                        updated = cleaned.css
+                        cleanedBrokenCSSImagesCount += cleaned.removedURLs
                     }
                     if options.cleanForcedStyles {
                         let cleaned = EPUBToolboxTransforms.cleanForcedStyles(in: updated)
@@ -687,6 +811,12 @@ enum EPUBToolboxProcessor {
             compressedImagesSavedBytes: compressedImagesSavedBytes,
             removedFontsCount: removedFontsCount,
             removedFontsBytes: removedFontsBytes,
+            cleanedBrokenFontFacesCount: cleanedBrokenFontFacesCount,
+            cleanedBrokenFontURLsCount: cleanedBrokenFontURLsCount,
+            cleanedBrokenCSSImagesCount: cleanedBrokenCSSImagesCount,
+            removedScriptsCount: removedScriptsCount,
+            removedExternalResourcesCount: removedExternalResourcesCount,
+            renamedObfuscatedCount: renamedObfuscatedCount,
             cleanedStyleCount: cleanedStyleCount,
             convertedChinese: convertedChinese,
             convertedWritingDirection: convertedWritingDirection,
@@ -716,6 +846,11 @@ enum EPUBToolboxProcessor {
         let rubyCount: Int
         let footnoteCount: Int
         let cleanedInlineStyles: Int
+        var cleanedBrokenFontFaces: Int = 0
+        var cleanedBrokenFontURLs: Int = 0
+        var cleanedBrokenCSSImages: Int = 0
+        var removedScripts: Int = 0
+        var removedExternalResources: Int = 0
     }
 
     private static func transformXHTMLDocument(
@@ -724,6 +859,7 @@ enum EPUBToolboxProcessor {
         oldDirectory: String,
         newDirectory: String,
         pathMap: [String: String]?,
+        existingPaths: Set<String>,
         options: EPUBToolboxOptions
     ) -> XHTMLTransformOutput {
         do {
@@ -776,12 +912,45 @@ enum EPUBToolboxProcessor {
             let rubyCount = EPUBToolboxTransforms.processRuby(in: doc, mode: options.rubyHandling)
             let footnoteCount = options.standardizeFootnotes ? EPUBToolboxTransforms.standardizeFootnotes(in: doc) : 0
             let cleanedInline = options.cleanForcedStyles ? EPUBToolboxTransforms.cleanInlineForcedStyles(in: doc) : 0
+            let scriptCleanup = options.removeScriptsAndExternalResources
+                ? EPUBToolboxTransforms.removeScriptsAndExternalResources(in: doc)
+                : (removedScripts: 0, removedExternalResources: 0)
 
-            if options.removeEmbeddedFonts || options.cleanForcedStyles {
+            var cleanedBrokenFontFaces = 0
+            var cleanedBrokenFontURLs = 0
+            var cleanedBrokenCSSImages = 0
+            var removedExternalStyleImports = 0
+            if options.removeEmbeddedFonts || options.cleanBrokenFontFaces || options.cleanBrokenCSSImages || options.removeScriptsAndExternalResources || options.cleanForcedStyles {
+                let effectiveDir = pathMap != nil ? newDirectory : oldDirectory
                 for styleEl in try doc.select("style").array() {
                     var css = styleEl.data()
                     let original = css
-                    if options.removeEmbeddedFonts { css = EPUBToolboxTransforms.removeFontFaceRules(in: css) }
+                    if options.removeScriptsAndExternalResources {
+                        let importClean = EPUBToolboxTransforms.removeExternalCSSImports(in: css)
+                        css = importClean.css
+                        removedExternalStyleImports += importClean.removedCount
+                    }
+                    if options.removeEmbeddedFonts {
+                        css = EPUBToolboxTransforms.removeFontFaceRules(in: css)
+                    } else if options.cleanBrokenFontFaces {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenFontFaces(
+                            in: css,
+                            baseDirectory: effectiveDir,
+                            existingPaths: existingPaths
+                        )
+                        css = cleaned.css
+                        cleanedBrokenFontFaces += cleaned.removedRules
+                        cleanedBrokenFontURLs += cleaned.removedURLs
+                    }
+                    if options.cleanBrokenCSSImages {
+                        let cleaned = EPUBToolboxTransforms.cleanBrokenCSSImageURLs(
+                            in: css,
+                            baseDirectory: effectiveDir,
+                            existingPaths: existingPaths
+                        )
+                        css = cleaned.css
+                        cleanedBrokenCSSImages += cleaned.removedURLs
+                    }
                     if options.cleanForcedStyles { css = EPUBToolboxTransforms.cleanForcedStyles(in: css) }
                     if css != original {
                         try styleEl.text("")
@@ -807,7 +976,12 @@ enum EPUBToolboxProcessor {
                 html: "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\(doctype)\n\(serializedHTML)\n",
                 rubyCount: rubyCount,
                 footnoteCount: footnoteCount,
-                cleanedInlineStyles: cleanedInline
+                cleanedInlineStyles: cleanedInline,
+                cleanedBrokenFontFaces: cleanedBrokenFontFaces,
+                cleanedBrokenFontURLs: cleanedBrokenFontURLs,
+                cleanedBrokenCSSImages: cleanedBrokenCSSImages,
+                removedScripts: scriptCleanup.removedScripts,
+                removedExternalResources: scriptCleanup.removedExternalResources + removedExternalStyleImports
             )
         } catch {
             if let pathMap {
@@ -822,6 +996,15 @@ enum EPUBToolboxProcessor {
     private static func isFontItem(_ item: EPUBToolboxManifestItem) -> Bool {
         let mt = item.mediaType.lowercased()
         return mt.hasPrefix("font/") || mt.contains("font") || isFontPath(item.path)
+    }
+
+    private static func isScriptItem(_ item: EPUBToolboxManifestItem) -> Bool {
+        let mt = item.mediaType.lowercased()
+        return mt.contains("javascript") || mt.contains("ecmascript") || isScriptPath(item.path)
+    }
+
+    private static func isScriptPath(_ path: String) -> Bool {
+        ["js", "mjs"].contains(EPUBToolboxPath.pathExtension(of: path))
     }
 
     private static func isFontPath(_ path: String) -> Bool {

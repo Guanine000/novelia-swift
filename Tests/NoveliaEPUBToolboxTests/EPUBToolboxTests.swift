@@ -642,4 +642,342 @@ final class EPUBToolboxTests: XCTestCase {
         let splitSpine = await splitContainer.spine
         XCTAssertEqual(splitSpine.count, 1)
     }
+
+    // MARK: - 7. 失效 @font-face 引用检测（仅深度体检）与精准清理
+
+    func testCleanBrokenFontFacesPreservesValidFontsAndOnlyWarnsInDeepMode() async throws {
+        let container = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+        </container>
+        """
+        let opf = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>字体清洗测试</dc:title>
+            <dc:language>zh-CN</dc:language>
+            <dc:identifier id="uid">urn:uuid:font-clean-test</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="ch1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="css" href="Styles/main.css" media-type="text/css"/>
+            <item id="font1" href="Fonts/%7C%3Avalid.ttf" media-type="font/ttf"/>
+          </manifest>
+          <spine toc="ncx"><itemref idref="ch1"/></spine>
+        </package>
+        """
+        let ncx = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+          <navMap><navPoint id="n1" playOrder="1"><navLabel><text>第一章</text></navLabel><content src="Text/ch1.xhtml"/></navPoint></navMap>
+        </ncx>
+        """
+        let css = """
+        @font-face {
+            font-family: "zw";
+            src:
+                local("宋体"),
+                url(../Fonts/zw.ttf),
+                url(res:///opt/sony/ebook/FONT/zw.ttf),
+                url(res%3A///mnt/sdcard/fonts/zw.ttf),
+                url(file:///mnt/us/DK_System/system/fonts/zw.ttf); /*Duokan*/
+        }
+        @font-face {
+            font-family: "validOnly";
+            src: url('../Fonts/%7C%3Avalid.ttf') format('truetype');
+        }
+        @font-face {
+            font-family: "mixed";
+            src: local("PingFang SC"), url("../Fonts/missing.ttf"), url('../Fonts/%7C%3Avalid.ttf'), url(res:///bad.ttf);
+        }
+        body { font-family: "zw", "validOnly", serif; }
+        """
+        let ch1 = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><link href="../Styles/main.css" rel="stylesheet" type="text/css"/></head><body><p>正文</p></body></html>
+        """
+
+        let sourceURL = try await makeArchive(name: "broken-fonts.epub", entries: [
+            ("mimetype", Data("application/epub+zip".utf8), false),
+            ("META-INF/container.xml", Data(container.utf8), true),
+            ("OEBPS/content.opf", Data(opf.utf8), true),
+            ("OEBPS/toc.ncx", Data(ncx.utf8), true),
+            ("OEBPS/Styles/main.css", Data(css.utf8), true),
+            ("OEBPS/Fonts/|:valid.ttf", Data([0, 1, 0, 0]), true),
+            ("OEBPS/Text/ch1.xhtml", Data(ch1.utf8), true),
+        ])
+
+        // 1) 轻量体检（导入链路）不报失效字体引用，避免高频弹窗打断
+        let lightReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .lightweight)
+        XCTAssertFalse(lightReport.issues.contains(where: { $0.category == .styles }))
+
+        // 2) 深度体检（工具箱页）准确检出 6 处失效字体 URL（含 1 条完全失效的 @font-face）
+        let deepReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .deep)
+        let styleIssue = try XCTUnwrap(deepReport.issues.first(where: { $0.category == .styles }))
+        XCTAssertTrue(styleIssue.title.contains("6"))
+        XCTAssertTrue(styleIssue.detail.contains("1 条完全失效"))
+
+        // 3) 仅勾选「清理失效字体引用」处理：移除完全失效的 zw 块与 mixed 中的死链，保留有效内置字体与 validOnly
+        var options = EPUBToolboxOptions(
+            standardizeStructure: false,
+            mendXHTML: false,
+            repairOPFTOCCover: false,
+            removeUnusedResources: false,
+            cleanBrokenFontFaces: true
+        )
+        let outURL = tempDir.appendingPathComponent("cleaned-fonts.epub")
+        let result = try await EPUBToolboxProcessor.process(source: sourceURL, destination: outURL, options: options)
+
+        XCTAssertEqual(result.cleanedBrokenFontFacesCount, 1)
+        XCTAssertEqual(result.cleanedBrokenFontURLsCount, 6)
+        XCTAssertEqual(result.removedFontsCount, 0)
+
+        let outArchiveOptional = try? await Archive(url: outURL, accessMode: .read)
+        let outArchive = try XCTUnwrap(outArchiveOptional)
+        let paths = Set((try await outArchive.entries()).map(\.path))
+        XCTAssertTrue(paths.contains("OEBPS/Fonts/|:valid.ttf"), "有效内嵌字体文件必须保留")
+
+        let outCSSOptional = try await outArchive.get("OEBPS/Styles/main.css")
+        let outCSSData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outCSSOptional), limit: 1024 * 1024)
+        let outCSS = try XCTUnwrap(String(data: outCSSData, encoding: .utf8))
+        XCTAssertFalse(outCSS.contains("res:///"))
+        XCTAssertFalse(outCSS.contains("res%3A"))
+        XCTAssertFalse(outCSS.contains("file:///"))
+        XCTAssertFalse(outCSS.contains("zw.ttf"))
+        XCTAssertFalse(outCSS.contains("missing.ttf"))
+        XCTAssertTrue(outCSS.contains("validOnly"))
+        XCTAssertTrue(outCSS.contains("mixed"))
+        XCTAssertTrue(outCSS.contains("%7C%3Avalid.ttf"))
+
+        // 4) 清理后重新深度体检，不再存在失效字体引用告警
+        let afterReport = try await EPUBToolboxInspector.inspect(url: outURL, mode: .deep)
+        XCTAssertFalse(afterReport.issues.contains(where: { $0.category == .styles }))
+        _ = options
+    }
+
+    // MARK: - 8. 混淆/非法文件名反混淆重命名 & CSS 失效背景图引用清理
+
+    func testDeobfuscateFilenamesAndCleanBrokenCSSImages() async throws {
+        let container = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+        </container>
+        """
+        let opf = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>反混淆测试</dc:title>
+            <dc:language>zh-CN</dc:language>
+            <dc:identifier id="uid">urn:uuid:deobf-test</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="c1" href="Text/%2A%7C%3A%3A%2A_.xhtml" media-type="application/xhtml+xml"/>
+            <item id="css1" href="Styles/%7C%3A%3A_%2A%7C.css" media-type="text/css"/>
+            <item id="img1" href="Images/%2A%3A_%7C%3A.jpg" media-type="image/jpeg"/>
+            <item id="font1" href="Fonts/%7C%3A_%2A%3A.ttf" media-type="font/ttf"/>
+          </manifest>
+          <spine toc="ncx"><itemref idref="c1"/></spine>
+        </package>
+        """
+        let ncx = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+          <navMap><navPoint id="n1" playOrder="1"><navLabel><text>第一章</text></navLabel><content src="Text/%2A%7C%3A%3A%2A_.xhtml"/></navPoint></navMap>
+        </ncx>
+        """
+        let css = """
+        @font-face { font-family: "keep"; src: url('../Fonts/%7C%3A_%2A%3A.ttf'); }
+        .ok-bg { background: #ffffff url('../Images/%2A%3A_%7C%3A.jpg') no-repeat center; }
+        .broken-bg { background: #ffffff url(../Images/fmjs007.jpg) no-repeat center; }
+        .broken-empty { background: #ffffff url(../Images/.jpg) no-repeat center; }
+        .broken-img { background-image: url(../Images/hl1.jpg); }
+        """
+        let ch1 = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><link href="../Styles/%7C%3A%3A_%2A%7C.css" rel="stylesheet" type="text/css"/></head><body><p class="ok-bg">正文</p><img src="../Images/%2A%3A_%7C%3A.jpg"/></body></html>
+        """
+
+        let sourceURL = try await makeArchive(name: "obfuscated-and-css-images.epub", entries: [
+            ("mimetype", Data("application/epub+zip".utf8), false),
+            ("META-INF/container.xml", Data(container.utf8), true),
+            ("OEBPS/content.opf", Data(opf.utf8), true),
+            ("OEBPS/toc.ncx", Data(ncx.utf8), true),
+            ("OEBPS/Styles/|::_*|.css", Data(css.utf8), true),
+            ("OEBPS/Images/*:_|:.jpg", Data([0xFF, 0xD8, 0xFF, 0xD9]), true),
+            ("OEBPS/Fonts/|:_*:.ttf", Data([0, 1, 0, 0]), true),
+            ("OEBPS/Text/*|::*_.xhtml", Data(ch1.utf8), true),
+        ])
+
+        // 1) 深度体检检出 4 个混淆文件名 + 3 处失效 CSS 背景图引用；轻量体检不报
+        let lightReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .lightweight)
+        XCTAssertFalse(lightReport.issues.contains(where: { $0.title.contains("混淆") || $0.title.contains("失效背景") }))
+
+        let deepReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .deep)
+        XCTAssertTrue(deepReport.issues.contains(where: { $0.category == .structure && $0.title.contains("4 个混淆") }))
+        XCTAssertTrue(deepReport.issues.contains(where: { $0.category == .styles && $0.title.contains("3 处失效背景") }))
+
+        // 2) 开启结构标准化 + 清理失效 CSS 图片引用
+        let options = EPUBToolboxOptions(
+            standardizeStructure: true,
+            mendXHTML: false,
+            repairOPFTOCCover: true,
+            removeUnusedResources: false,
+            cleanBrokenFontFaces: true,
+            cleanBrokenCSSImages: true
+        )
+        let outURL = tempDir.appendingPathComponent("deobfuscated-out.epub")
+        let result = try await EPUBToolboxProcessor.process(source: sourceURL, destination: outURL, options: options)
+
+        XCTAssertEqual(result.renamedObfuscatedCount, 4)
+        XCTAssertEqual(result.cleanedBrokenCSSImagesCount, 3)
+
+        let outArchiveOptional = try? await Archive(url: outURL, accessMode: .read)
+        let outArchive = try XCTUnwrap(outArchiveOptional)
+        let paths = Set((try await outArchive.entries()).map(\.path))
+        XCTAssertTrue(paths.contains("OEBPS/Text/chapter_0001.xhtml"))
+        XCTAssertTrue(paths.contains("OEBPS/Styles/style_01.css"))
+        XCTAssertTrue(paths.contains("OEBPS/Images/image_0001.jpg"))
+        XCTAssertTrue(paths.contains("OEBPS/Fonts/font_01.ttf"))
+
+        let outCSSOptional = try await outArchive.get("OEBPS/Styles/style_01.css")
+        let outCSSData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outCSSOptional), limit: 1024 * 1024)
+        let outCSS = try XCTUnwrap(String(data: outCSSData, encoding: .utf8))
+        XCTAssertTrue(outCSS.contains("../Fonts/font_01.ttf"))
+        XCTAssertTrue(outCSS.contains("../Images/image_0001.jpg"))
+        XCTAssertFalse(outCSS.contains("fmjs007.jpg"))
+        XCTAssertFalse(outCSS.contains("/.jpg"))
+        XCTAssertFalse(outCSS.contains("hl1.jpg"))
+        XCTAssertFalse(outCSS.contains("background-image:"))
+
+        let outChOptional = try await outArchive.get("OEBPS/Text/chapter_0001.xhtml")
+        let outChData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outChOptional), limit: 1024 * 1024)
+        let outCh = try XCTUnwrap(String(data: outChData, encoding: .utf8))
+        XCTAssertTrue(outCh.contains("../Styles/style_01.css"))
+        XCTAssertTrue(outCh.contains("../Images/image_0001.jpg"))
+
+        // 3) 处理后重新深度体检：不再出现混淆文件名或失效背景图告警
+        let afterReport = try await EPUBToolboxInspector.inspect(url: outURL, mode: .deep)
+        XCTAssertFalse(afterReport.issues.contains(where: { $0.title.contains("混淆") || $0.title.contains("失效背景") }))
+    }
+
+    // MARK: - 9. 移除内嵌脚本与外部网络资源引用
+
+    func testRemoveScriptsAndExternalResourcesPreservesNormalLinks() async throws {
+        let container = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+        </container>
+        """
+        let opf = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>脚本与外链清理测试</dc:title>
+            <dc:language>zh-CN</dc:language>
+            <dc:identifier id="uid">urn:uuid:script-ext-clean</dc:identifier>
+          </metadata>
+          <manifest>
+            <item id="nav" href="Text/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="ch1" href="Text/ch1.xhtml" media-type="application/xhtml+xml" properties="scripted"/>
+            <item id="css1" href="Styles/main.css" media-type="text/css"/>
+            <item id="js1" href="Misc/tracker.js" media-type="application/javascript"/>
+          </manifest>
+          <spine><itemref idref="ch1"/></spine>
+        </package>
+        """
+        let nav = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+        <body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">第一章</a></li></ol></nav></body>
+        </html>
+        """
+        let css = """
+        @import url("https://cdn.example.com/remote.css");
+        body { margin: 0; }
+        """
+        let ch1 = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head>
+          <link href="../Styles/main.css" rel="stylesheet" type="text/css"/>
+          <link href="https://cdn.example.com/ext.css" rel="stylesheet" type="text/css"/>
+          <script src="../Misc/tracker.js"></script>
+        </head>
+        <body onload="alert(1)">
+          <p onclick="track()">正文 <a href="https://example.org/book">参考链接</a></p>
+          <img src="https://tracker.example.com/pixel.gif" alt=""/>
+        </body>
+        </html>
+        """
+
+        let sourceURL = try await makeArchive(name: "scripts-and-external.epub", entries: [
+            ("mimetype", Data("application/epub+zip".utf8), false),
+            ("META-INF/container.xml", Data(container.utf8), true),
+            ("OEBPS/content.opf", Data(opf.utf8), true),
+            ("OEBPS/Text/nav.xhtml", Data(nav.utf8), true),
+            ("OEBPS/Styles/main.css", Data(css.utf8), true),
+            ("OEBPS/Misc/tracker.js", Data("console.log('hi');".utf8), true),
+            ("OEBPS/Text/ch1.xhtml", Data(ch1.utf8), true),
+        ])
+
+        // 1) 深度体检检出脚本与外链资源；轻量体检不报外链
+        let lightReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .lightweight)
+        XCTAssertFalse(lightReport.issues.contains(where: { $0.title.contains("外部网络资源") }))
+
+        let deepReport = try await EPUBToolboxInspector.inspect(url: sourceURL, mode: .deep)
+        XCTAssertTrue(deepReport.hasScripts)
+        XCTAssertTrue(deepReport.issues.contains(where: { $0.title.contains("外部网络资源") }))
+
+        // 2) 开启「移除脚本与外链资源」处理
+        let options = EPUBToolboxOptions(
+            standardizeStructure: false,
+            mendXHTML: false,
+            repairOPFTOCCover: false,
+            removeUnusedResources: false,
+            removeScriptsAndExternalResources: true
+        )
+        let outURL = tempDir.appendingPathComponent("cleaned-scripts.epub")
+        let result = try await EPUBToolboxProcessor.process(source: sourceURL, destination: outURL, options: options)
+
+        XCTAssertGreaterThanOrEqual(result.removedScriptsCount, 4) // tracker.js + <script> + onload + onclick
+        XCTAssertEqual(result.removedExternalResourcesCount, 3)   // @import + <link> + <img>
+
+        let outArchiveOptional = try? await Archive(url: outURL, accessMode: .read)
+        let outArchive = try XCTUnwrap(outArchiveOptional)
+        let paths = Set((try await outArchive.entries()).map(\.path))
+        XCTAssertFalse(paths.contains("OEBPS/Misc/tracker.js"))
+
+        let outChEntry = try await outArchive.get("OEBPS/Text/ch1.xhtml")
+        let outChData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outChEntry), limit: 1024 * 1024)
+        let outCh = try XCTUnwrap(String(data: outChData, encoding: .utf8))
+        XCTAssertFalse(outCh.contains("<script"))
+        XCTAssertFalse(outCh.contains("onload"))
+        XCTAssertFalse(outCh.contains("onclick"))
+        XCTAssertFalse(outCh.contains("tracker.example.com"))
+        XCTAssertFalse(outCh.contains("cdn.example.com"))
+        XCTAssertTrue(outCh.contains("https://example.org/book"), "正文普通超链接必须保留")
+
+        let outCSSEntry = try await outArchive.get("OEBPS/Styles/main.css")
+        let outCSSData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outCSSEntry), limit: 1024 * 1024)
+        let outCSS = try XCTUnwrap(String(data: outCSSData, encoding: .utf8))
+        XCTAssertFalse(outCSS.contains("cdn.example.com"))
+        XCTAssertTrue(outCSS.contains("margin: 0"))
+
+        let outOPFEntry = try await outArchive.get("OEBPS/content.opf")
+        let outOPFData = try await EPUBToolboxInspector.extractData(from: outArchive, entry: try XCTUnwrap(outOPFEntry), limit: 1024 * 1024)
+        let outOPF = try XCTUnwrap(String(data: outOPFData, encoding: .utf8))
+        XCTAssertFalse(outOPF.contains("scripted"))
+
+        // 3) 处理后重新深度体检：不再含脚本与外部网络资源告警
+        let afterReport = try await EPUBToolboxInspector.inspect(url: outURL, mode: .deep)
+        XCTAssertFalse(afterReport.hasScripts)
+        XCTAssertFalse(afterReport.issues.contains(where: { $0.title.contains("外部网络资源") }))
+    }
 }

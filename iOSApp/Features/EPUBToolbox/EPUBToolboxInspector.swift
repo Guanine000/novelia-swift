@@ -725,7 +725,7 @@ enum EPUBToolboxInspector {
                 category: .protection,
                 severity: .info,
                 title: "书籍包含内嵌脚本（JavaScript）",
-                detail: "冗余资源清理会保留脚本文件，但若脚本动态拼接了资源路径，重排目录后可能受影响。"
+                detail: "可在工具箱勾选「移除脚本与外链资源」清除内嵌脚本与事件属性；若保留脚本，重排目录后动态拼接路径可能受影响。"
             ))
         }
 
@@ -755,6 +755,94 @@ enum EPUBToolboxInspector {
                 title: "发现 \(result.unusedPaths.count) 个未被引用的冗余资源",
                 detail: "共占用约 \(sizeText)，可在处理时安全清理以减小文件体积。",
                 affectedPaths: Array(result.unusedPaths.prefix(10))
+            ))
+        }
+
+        // 3) 检查 CSS 中的失效 @font-face 与失效图片引用、以及混淆/非法文件名（仅在深度体检运行，不打断导入链路）
+        let existingPaths = Set(entryByPath.keys)
+        let obfuscatedPaths = opf.manifest.map(\.path).filter {
+            EPUBToolboxPath.isObfuscatedOrIllegalFilename(EPUBToolboxPath.filename(of: $0))
+        }
+        if !obfuscatedPaths.isEmpty {
+            result.issues.append(EPUBInspectionIssue(
+                category: .structure,
+                severity: .warning,
+                title: "发现 \(obfuscatedPaths.count) 个混淆或含非法字符的文件名",
+                detail: "包含 *、:、| 等跨平台非法字符或纯符号混淆名，在 Windows 或部分阅读器中可能异常；开启「EPUB 目录结构标准化」会自动规范重命名。",
+                affectedPaths: Array(obfuscatedPaths.prefix(10))
+            ))
+        }
+
+        var brokenFontRules = 0
+        var brokenFontURLs = 0
+        var affectedFontCSS: [String] = []
+        var brokenCSSImageURLs = 0
+        var affectedImageCSS: [String] = []
+        var externalResourceCount = 0
+        var affectedExternalPaths: [String] = []
+        for (path, html) in xhtmlTexts {
+            let count = EPUBToolboxTransforms.countExternalHTMLResources(in: html)
+            if count > 0 {
+                externalResourceCount += count
+                affectedExternalPaths.append(path)
+            }
+        }
+        for item in opf.manifest where item.isCSS {
+            guard let entry = entryByPath[item.path],
+                  let data = try? await extractData(from: archive, entry: entry, limit: maxTextEntryBytes),
+                  let css = decodeText(data).text else { continue }
+            let cssDir = EPUBToolboxPath.directory(of: item.path)
+            let fontCheck = EPUBToolboxTransforms.cleanBrokenFontFaces(
+                in: css,
+                baseDirectory: cssDir,
+                existingPaths: existingPaths
+            )
+            if fontCheck.removedRules > 0 || fontCheck.removedURLs > 0 {
+                brokenFontRules += fontCheck.removedRules
+                brokenFontURLs += fontCheck.removedURLs
+                affectedFontCSS.append(item.path)
+            }
+            let imageCheck = EPUBToolboxTransforms.cleanBrokenCSSImageURLs(
+                in: css,
+                baseDirectory: cssDir,
+                existingPaths: existingPaths
+            )
+            if imageCheck.removedURLs > 0 {
+                brokenCSSImageURLs += imageCheck.removedURLs
+                affectedImageCSS.append(item.path)
+            }
+            let importCheck = EPUBToolboxTransforms.removeExternalCSSImports(in: css)
+            if importCheck.removedCount > 0 {
+                externalResourceCount += importCheck.removedCount
+                affectedExternalPaths.append(item.path)
+            }
+        }
+        if brokenFontURLs > 0 {
+            let ruleNote = brokenFontRules > 0 ? "（含 \(brokenFontRules) 条完全失效的 @font-face 规则）" : ""
+            result.issues.append(EPUBInspectionIssue(
+                category: .styles,
+                severity: .warning,
+                title: "样式表包含 \(brokenFontURLs) 处失效字体引用",
+                detail: "存在指向缺失文件或 res:///、file:/// 等设备路径的 @font-face\(ruleNote)，可能拖慢章节加载或影响旧版阅读器；可在工具箱勾选「清理失效字体引用」安全清除并保留有效内嵌字体。",
+                affectedPaths: Array(affectedFontCSS.prefix(10))
+            ))
+        }
+        if brokenCSSImageURLs > 0 {
+            result.issues.append(EPUBInspectionIssue(
+                category: .styles,
+                severity: .warning,
+                title: "样式表包含 \(brokenCSSImageURLs) 处失效背景/图片引用",
+                detail: "CSS 中的 background / background-image 等属性指向不存在的图片或外部设备路径，可在工具箱勾选「清理失效 CSS 图片引用」安全清除。",
+                affectedPaths: Array(affectedImageCSS.prefix(10))
+            ))
+        }
+        if externalResourceCount > 0 {
+            result.issues.append(EPUBInspectionIssue(
+                category: .protection,
+                severity: .warning,
+                title: "发现 \(externalResourceCount) 处外部网络资源引用",
+                detail: "正文或样式表引用了外链图片、外链样式表或外部脚本，离线阅读可能超时或泄露请求；可在工具箱勾选「移除脚本与外链资源」清除（保留正文普通超链接）。",
+                affectedPaths: Array(affectedExternalPaths.sorted().prefix(10))
             ))
         }
         return result
