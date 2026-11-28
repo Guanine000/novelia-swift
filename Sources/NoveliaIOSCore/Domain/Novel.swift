@@ -227,6 +227,200 @@ public enum ReaderMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 官网正文插图标记。只识别段首四个字符 `<图片>`，其余内容当作地址；非 HTTPS 不当作插图。
+public enum ChapterIllustration {
+    public static let marker = "<图片>"
+    /// Pixiv 图床。只有这个主机在 HTTPS 443 上需要 Referer，其他图床不要带。
+    public static let pixivHost = "i.pximg.net"
+    public static let pixivReferer = "https://www.pixiv.net/"
+
+    /// 段首是官方标记且余下部分是无用户信息的 HTTPS 地址时返回该地址。
+    public static func httpsURL(in paragraph: String) -> URL? {
+        guard paragraph.hasPrefix(marker) else { return nil }
+        let remainder = paragraph.dropFirst(marker.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: String(remainder)),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// `i.pximg.net` 的默认 443 端口才返回 Pixiv Referer。
+    public static func referer(for url: URL) -> String? {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == pixivHost,
+              url.port == nil || url.port == 443 else { return nil }
+        return pixivReferer
+    }
+}
+
+/// 官网下载文件名使用中文标题还是日文标题。
+public enum WebNovelFilenameLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case chinese = "zh"
+    case japanese = "jp"
+
+    public var id: String { rawValue }
+    public var title: String { self == .chinese ? "中文文件名" : "日文文件名" }
+}
+
+/// 双语文件的段落顺序，对应官网 `zh-jp`（中日）和 `jp-zh`（日中）。
+public enum WebNovelBilingualFileOrder: String, Codable, CaseIterable, Identifiable, Sendable {
+    case chineseThenJapanese = "zh-jp"
+    case japaneseThenChinese = "jp-zh"
+
+    public var id: String { rawValue }
+    public var title: String { self == .chineseThenJapanese ? "中日" : "日中" }
+}
+
+/// 多译源打包方式，查询值与官网 `translationsMode` 相同。
+public enum WebNovelTranslationsPackaging: String, Codable, CaseIterable, Identifiable, Sendable {
+    case priority
+    case parallel
+
+    public var id: String { rawValue }
+    public var title: String { self == .priority ? "优先" : "并列" }
+}
+
+/// 官网文件接口的 EPUB／TXT 选择。书库记录仍使用 `WebNovelFileFormat`。
+public enum WebNovelGeneratedFileKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case epub
+    case txt
+
+    public var id: String { rawValue }
+    public var title: String { self == .epub ? "EPUB" : "TXT" }
+}
+
+/// 官网 `/novel/{provider}/{id}/file` 的生成参数。旧的单译源 EPUB 调用仍走 `legacy`。
+public struct WebNovelFileDownload: Equatable, Hashable, Codable, Sendable {
+    public var mode: WebNovelDownloadMode
+    public var translations: [NovelTranslationSource]
+    public var translationsMode: WebNovelTranslationsPackaging
+    public var bilingualOrder: WebNovelBilingualFileOrder
+    public var fileType: WebNovelGeneratedFileKind
+    public var filenameLanguage: WebNovelFilenameLanguage
+
+    public init(mode: WebNovelDownloadMode, translations: [NovelTranslationSource],
+                translationsMode: WebNovelTranslationsPackaging, bilingualOrder: WebNovelBilingualFileOrder,
+                fileType: WebNovelGeneratedFileKind, filenameLanguage: WebNovelFilenameLanguage) {
+        self.mode = mode
+        self.translations = translations
+        self.translationsMode = translationsMode
+        self.bilingualOrder = bilingualOrder
+        self.fileType = fileType
+        self.filenameLanguage = filenameLanguage
+    }
+
+    /// 与改动前的 iOS 请求一致：双语为并列、日中顺序，其余为优先，EPUB，中文文件名。
+    public static func legacy(mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?) -> Self {
+        WebNovelFileDownload(
+            mode: mode,
+            translations: mode == .original ? [] : (translationSource.map { [$0] } ?? []),
+            translationsMode: mode == .bilingual ? .parallel : .priority,
+            bilingualOrder: .japaneseThenChinese,
+            fileType: .epub,
+            filenameLanguage: .chinese
+        )
+    }
+
+    public var isValid: Bool { mode == .original || !translations.isEmpty }
+
+    public var effectiveTranslations: [NovelTranslationSource] {
+        mode == .original ? [] : translations
+    }
+
+    /// 官网 `mode` 查询值。原文为 `jp`，译文为 `zh`，双语使用所选顺序。
+    public var apiMode: String {
+        switch mode {
+        case .original: "jp"
+        case .translated: "zh"
+        case .bilingual: bilingualOrder.rawValue
+        }
+    }
+
+    public func displayTitle(chineseTitle: String, japaneseTitle: String?) -> String {
+        let chinese = chineseTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let japanese = japaneseTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch filenameLanguage {
+        case .japanese:
+            if let japanese, !japanese.isEmpty { return japanese }
+            return chinese
+        case .chinese:
+            if !chinese.isEmpty { return chinese }
+            return japanese ?? chinese
+        }
+    }
+
+    public func filename(chineseTitle: String, japaneseTitle: String?) -> String {
+        let safeTitle = Self.sanitized(displayTitle(chineseTitle: chineseTitle, japaneseTitle: japaneseTitle))
+        let sources = effectiveTranslations
+        let translatorToken = apiMode == "jp" || sources.isEmpty
+            ? nil
+            : (translationsMode == .parallel ? "B" : "Y") + sources.map { String($0.rawValue.prefix(1)) }.joined()
+        return [apiMode, translatorToken, safeTitle, fileType.rawValue].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ".")
+    }
+
+    public func queryItems(chineseTitle: String, japaneseTitle: String?) -> [URLQueryItem] {
+        var items = [
+            URLQueryItem(name: "mode", value: apiMode),
+            URLQueryItem(name: "translationsMode", value: translationsMode.rawValue),
+            URLQueryItem(name: "type", value: fileType.rawValue),
+            URLQueryItem(name: "filename", value: filename(chineseTitle: chineseTitle, japaneseTitle: japaneseTitle))
+        ]
+        for source in effectiveTranslations {
+            items.append(URLQueryItem(name: "translations", value: source.rawValue))
+        }
+        return items
+    }
+
+    /// 与官网 `createFileUrl` 相同的文件名清理。
+    public static func sanitized(_ title: String) -> String {
+        title.replacingOccurrences(of: "[/|\\\\:*?\"<>]", with: "", options: .regularExpression)
+    }
+}
+
+/// 作品评论的修改窗口与作者身份。编辑和删除都使用约 20 分钟，管理员不受窗口限制。
+public enum NovelCommentModeration {
+    public static let editWindow: TimeInterval = 20 * 60
+
+    public static func canModify(authorID: Int, createdAt: Date, viewerUserID: Int?, viewerRole: String?, now: Date = Date()) -> Bool {
+        if viewerRole == "admin" { return true }
+        guard let viewerUserID, viewerUserID == authorID else { return false }
+        let elapsed = now.timeIntervalSince(createdAt)
+        return elapsed >= 0 && elapsed < editWindow
+    }
+
+    public static func createdDate(from text: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: text) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: text)
+    }
+}
+
+/// 从小说或论坛访问令牌读取展示用声明。授权仍由服务器校验。
+public struct NoveliaAccountClaims: Equatable, Sendable {
+    public var username: String
+    public var role: String?
+    public var userID: Int?
+    public var createdAt: Date?
+
+    public static func parse(_ token: String) -> NoveliaAccountClaims? {
+        let segments = token.split(separator: ".")
+        guard segments.count >= 2 else { return nil }
+        var payload = String(segments[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let remainder = payload.count % 4
+        if remainder != 0 { payload += String(repeating: "=", count: 4 - remainder) }
+        guard let data = Data(base64Encoded: payload),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let subject = object["sub"] as? String, !subject.isEmpty else { return nil }
+        let userID = (object["uid"] as? NSNumber)?.intValue
+        let createdAt = (object["crat"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        return NoveliaAccountClaims(username: subject, role: object["role"] as? String, userID: userID, createdAt: createdAt)
+    }
+}
+
 /// API 适配与界面共用的来源显示信息；展示名称不依赖具体客户端。
 public enum NovelProviderMetadata {
     public static func name(_ id: String) -> String {

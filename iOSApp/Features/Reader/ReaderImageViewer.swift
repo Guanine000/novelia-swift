@@ -550,3 +550,105 @@ private struct ReaderImageThumbnail: View {
         }
     }
 }
+
+/// 在线章节插图查看。缩放和分享沿用书内图片查看器，图片来自远程地址而不是 EPUB。
+struct RemoteIllustrationViewer: View {
+    let urls: [URL]
+    let startIndex: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var index = 0
+    @State private var showsChrome = true
+    @State private var sharedImage: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(urls.indices, id: \.self) { position in
+                    RemoteIllustrationPage(url: urls[position]) {
+                        withAnimation(.easeInOut(duration: 0.15)) { showsChrome.toggle() }
+                    }
+                    .tag(position)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            if showsChrome {
+                VStack {
+                    HStack {
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("关闭")
+                        Spacer()
+                        if urls.count > 1 {
+                            Text("\(index + 1) / \(urls.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        Spacer()
+                        Button {
+                            guard urls.indices.contains(index) else { return }
+                            let url = urls[index]
+                            Task { sharedImage = await CoverImageLoader.shared.image(for: url, maxPixelSize: 4096) }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("分享或保存")
+                    }
+                    .padding(.horizontal, 16)
+                    Spacer()
+                }
+                .foregroundStyle(.white)
+                .tint(.white)
+                .environment(\.colorScheme, .dark)
+            }
+        }
+        .statusBarHidden(!showsChrome)
+        .onAppear { index = min(max(startIndex, 0), max(urls.count - 1, 0)) }
+        .sheet(isPresented: Binding(get: { sharedImage != nil }, set: { if !$0 { sharedImage = nil } })) {
+            if let sharedImage { ReaderActivityView(items: [sharedImage]) }
+        }
+    }
+}
+
+private struct RemoteIllustrationPage: View {
+    let url: URL
+    let onSingleTap: () -> Void
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        ZStack {
+            if let image {
+                ReaderZoomableImageView(image: image, onSingleTap: onSingleTap)
+            } else if failed {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.title2)
+                    Text("插图加载失败")
+                    Button("重试") { attempt += 1 }
+                        .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSingleTap)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: "\(url.absoluteString)#\(attempt)") {
+            failed = false
+            image = await CoverImageLoader.shared.image(for: url, maxPixelSize: 4096)
+            failed = image == nil
+        }
+    }
+}

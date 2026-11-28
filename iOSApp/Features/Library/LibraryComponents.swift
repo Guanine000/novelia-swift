@@ -366,6 +366,12 @@ struct LibraryBookMenuItems: View {
                 Label("移至网络小说", systemImage: "arrow.right.arrow.left")
             }
         }
+        if case .webNovel(let record) = book.origin, record.novel.isRemote, record.resolvedFileFormat == .txt {
+            Button { actions.pendingEPUBUpdate = record } label: {
+                Label("更新到最新章节", systemImage: "arrow.clockwise")
+            }
+            .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
+        }
         if case .webNovel(let record) = book.origin, record.novel.isRemote, record.resolvedFileFormat == .epub {
             Divider()
             Menu {

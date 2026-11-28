@@ -555,6 +555,17 @@ struct SettingsView: View {
     private var dataAndNetworkSection: some View {
         MeCardSection(title: "数据与连接") {
             NavigationLink {
+                ForumStrikesView(api: services.api.forum, isLoggedIn: auth.username != nil)
+            } label: {
+                MeNavigationRow(
+                    title: "处罚记录",
+                    systemImage: "exclamationmark.shield",
+                    iconTint: NoveliaStyle.warning
+                )
+            }
+            .buttonStyle(.plain)
+            MeRowDivider()
+            NavigationLink {
                 NetworkECHSettingsView()
             } label: {
                 MeNavigationRow(

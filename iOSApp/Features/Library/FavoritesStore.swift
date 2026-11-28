@@ -6,6 +6,7 @@ import Foundation
 @MainActor
 final class FavoritesStore: ObservableObject {
     @Published private(set) var novels: [Novel] = []
+    @Published private(set) var folders: [NoveliaCloudFolder] = []
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
 
@@ -44,6 +45,7 @@ final class FavoritesStore: ObservableObject {
 
         guard let account, !account.isEmpty else {
             novels = []
+            folders = []
             isLoading = false
             return
         }
@@ -76,6 +78,7 @@ final class FavoritesStore: ObservableObject {
                 if let saved = edit.saved { refreshed.insert(saved, at: 0) }
             }
             editsDuringRefresh = []
+            self.folders = folders
             novels = refreshed
             saveCache(novels, for: account)
         } catch {
@@ -85,7 +88,32 @@ final class FavoritesStore: ObservableObject {
     }
 
     func folders(account: String) async throws -> [NoveliaCloudFolder] {
-        try await service(for: account).cloudFavoriteFolders()
+        let loaded = try await service(for: account).cloudFavoriteFolders()
+        if activeAccount == account { folders = loaded }
+        return loaded
+    }
+
+    func createFolder(title: String, account: String) async throws {
+        guard folders.count < 20 else { throw NoveliaFavoritesError.folderLimit }
+        let id = try await service(for: account).createCloudFavoriteFolder(title: title)
+        guard activeAccount == account else { return }
+        folders.append(NoveliaCloudFolder(id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
+        errorMessage = nil
+    }
+
+    func renameFolder(id: String, title: String, account: String) async throws {
+        try await service(for: account).renameCloudFavoriteFolder(id: id, title: title)
+        guard activeAccount == account else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        folders = folders.map { $0.id == id ? NoveliaCloudFolder(id: id, title: trimmed) : $0 }
+        errorMessage = nil
+    }
+
+    func deleteFolder(id: String, account: String) async throws {
+        try await service(for: account).deleteCloudFavoriteFolder(id: id)
+        guard activeAccount == account else { return }
+        folders.removeAll { $0.id == id }
+        await refresh(account: account)
     }
 
     func add(_ novel: Novel, to folder: NoveliaCloudFolder, account: String) async throws {
@@ -206,12 +234,14 @@ private enum NoveliaFavoritesError: LocalizedError {
     case loginRequired
     case unsupportedNovel
     case favoriteFolderUnavailable
+    case folderLimit
 
     var errorDescription: String? {
         switch self {
         case .loginRequired: "请先登录 Novelia 账号，再同步网页收藏。"
         case .unsupportedNovel: "该作品不支持加入 Novelia 网页收藏。"
         case .favoriteFolderUnavailable: "缺少云端收藏夹信息，请刷新网页收藏后重试。"
+        case .folderLimit: "收藏夹最多只能创建20个。"
         }
     }
 }

@@ -116,7 +116,7 @@ API 失败时尝试同一仓库的 `/releases/latest` 网页重定向，只从�
 | 账号 | `Account/AccountAuth.swift`、`AccountLoginViews.swift`、`AccountCredentialStorage.swift` | 登录桥接、统一会话、Keychain 凭据适配与账号状态 |
 | 发现与详情 | `Discover/DiscoverViews.swift`、`DiscoverStore.swift`、`NovelDetailViews.swift`、`NovelCommentsView.swift` | 搜索、排行、标签、分页、详情和评论；调用目录/评论等服务 |
 | 书库 | `Library/LibraryViews.swift`、`LibraryStore.swift`、`LibraryComponents.swift`、`LibraryBookDetailView.swift`、`LibraryBookActions.swift`、`CharacterSeriesView.swift`、`CharacterCardSupportViews.swift` | 聚合本地记录、查询筛选、系列、排序、批量与菜单动作及跨卷人物资料界面 |
-| 收藏与历史 | `Library/FavoritesStore.swift`、`ReadingHistoryStore.swift`、`ShelfViews.swift` | 账号相关远端状态、收藏操作、历史与续读 |
+| 收藏与历史 | `Library/FavoritesStore.swift`、`ReadingHistoryStore.swift`、`ShelfViews.swift` | 账号相关远端状态、收藏夹、历史暂停与删除、续读 |
 | 文库 | `Wenku/WenkuStore.swift`、`WenkuViews.swift` | 远端文库查询、详情和收藏；本地文件另由书库 Store 管理 |
 | 下载与导入 | `Downloads/WebNovelDownloadStore.swift`、`Library/WenkuLocalLibraryStore.swift`、`Library/KindleImport/` | 下载、导入（含 AZW3／MOBI 转 EPUB 与 EPUB 轻量结构体检）、文件位置、记录写入及同步书籍接口 |
 | EPUB 工具箱 | `EPUBToolbox/EPUBToolboxModels.swift`、`EPUBToolboxInspector.swift`、`EPUBToolboxTransforms.swift`、`EPUBToolboxProcessor.swift`、`EPUBToolboxMultiBook.swift`、`EPUBToolboxViews.swift`、`EPUBToolboxEditors.swift`、`EPUBToolboxBatchAndMultiViews.swift` | EPUB 轻量／深度体检、目录标准化、XHTML 良构修复、OPF／目录／封面修复、冗余清理、图片瘦身、样式字体清洗、简繁／横竖排／EPUB 3 升级、Ruby 与注释处理、元数据与目录编辑、文件浏览器、TXT 导出、多卷合并拆分与批量处理 |
@@ -285,6 +285,10 @@ Readium 深浅色切换通过同一导航器的 `submitPreferences` 更新，不
 Readium 的 HTML 根背景设为透明，阅读背景由宿主绘制在导航器之下。导航器根视图在 viewDidLoad 时会涂成主题底色，而首次打开不会触发 `presentationDidChange`，因此 `makeWebViewsTransparent` 在每次位置变化时一并清空根视图，否则 WebView 四周的边距会露出白底。WebView 只占去掉上下边距后的区域，外面包着整屏高的章节视图（`EPUBSpreadView`）。书籍给 html/body 设了不透明底色（例如标题页的整页配色）时，每个 WebView 加载完成后（观察 `isLoading`，相邻章节预加载时即完成）读取计算底色，并涂在它所在的章节视图上；边距颜色因此随书页一起滑入滑出，不等位置回报。不能在 `setupUserScripts` 注入脚本取色：该回调时 WebView 已开始加载，脚本不保证作用于当页。是否铺满由 `ReaderBookBackgroundFollow`（`SettingsKey.readerBookBackgroundFollow`，“我的 → 阅读体验 → 书页底色与阅读背景”）决定：默认 `ignoreNearWhite` 忽略三个分量都不低于 240 的白色／米白底色；`keepBackgroundImage` 在当前深浅色与横竖屏设有阅读背景图片时不铺满。该设置只存本机，不参与同步。
 
 在线章节缓存需要保持相同请求的合并、成功内容复用和失败后的重试。长 TXT/章节采用拆分与导航索引，修改时关注首屏耗时、索引构建次数和内存，避免每次翻页重复扫描全书。
+
+在线滚动阅读在文字投影前识别段首 `<图片>`。只有 HTTPS 地址会加载；`ChapterIllustration.referer` 只给 `i.pximg.net` 的 443 端口返回 Pixiv Referer。`CoverImageLoader` 把原始字节放在封面磁盘缓存里，内存按像素尺寸分开，失败不写入缓存。折叠开关是 `SettingsKey.readerFoldIllustrations`。分页、Readium 和生成文件不把标记换成图片。
+
+网络小说下载的新参数在 `WebNovelFileDownload`，请求官网 `/novel/{provider}/{id}/file`。旧记录没有这些可选字段时，更新仍调用原来的单译源 EPUB 方法。收藏夹创建、改名、删除和阅读历史的暂停、清空、单本删除都在对应服务协议上，页面不直接发 HTTP。作品评论的编辑、删除和屏蔽使用小说会话访问论坛来源；处罚记录使用论坛令牌访问认证服务的 `me/strikes`。作者编辑窗口是发表后 20 分钟，身份优先用令牌里的 `uid`。
 
 阅读位置有内容身份与引擎位置两个层次。持久化模型位于 Domain，进度由 `ReadingPositionStore` 管理；TXT 分页单元、EPUB spine/offset 和 Readium locator 的转换留在阅读实现。改变拆分策略或 locator 映射时检查旧进度、字号变化、旋转、目录跳转和引擎切换后的定位。
 

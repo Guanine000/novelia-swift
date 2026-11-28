@@ -64,6 +64,8 @@ struct ReaderView: View {
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
+    @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
+    @State private var illustrationViewer: IllustrationViewerPresentation?
     @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
     @State private var loadedChapters: [String: NovelChapter] = [:]
@@ -324,6 +326,7 @@ struct ReaderView: View {
                                 Text(source.title).tag(source.rawValue)
                             }
                         }
+                        Toggle("折叠插图", isOn: $foldIllustrations)
                         Divider()
                         NavigationLink("阅读背景") { ReaderBackgroundSettingsView() }
                         Picker("阅读外观", selection: $settings.appearanceRaw) {
@@ -384,6 +387,9 @@ struct ReaderView: View {
             }), appearance: appearance)
                 .keyboardDismissible()
         }
+        .sheet(item: $illustrationViewer) { presentation in
+            RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
+        }
         .environment(\.readerSearchRange, selectedSearchHit.flatMap { $0.chapterIndex == chapterIndex ? $0.utf16Offset..<($0.utf16Offset + $0.match.utf16.count) : nil })
         .environment(\.speechChapterIndex, chapterIndex)
         .onValueChange(of: modeRaw) { _, _ in speech.stop() }
@@ -417,46 +423,30 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var readerText: some View {
-        switch mode {
-        case .original:
-            Paragraphs(text: settings.projection.apply(chapter.originalText), fontSize: fontSize, color: readerPrimaryText, speechRange: speechHighlightRange)
-        case .translated:
-            if displayedTranslation.allSatisfy(\.isEmpty) {
-                unavailableTranslationMessage
-            } else {
-                Paragraphs(paragraphs: displayedTranslation, fontSize: fontSize, color: readerPrimaryText, speechRange: speechHighlightRange)
-            }
-        case .bilingual:
-            bilingualReaderText
-        }
-    }
-
-    private var bilingualReaderText: some View {
-        let paragraphs = bilingualParagraphs
-        let ranges = ReaderTextRanges.sourceRanges(of: paragraphs.flatMap { bilingualOrder.ordered(original: $0.original, translation: $0.translation) }, in: displayedText(chapter))
-        return LazyVStack(alignment: .leading, spacing: 35) {
-            ForEach(paragraphs.indices, id: \.self) { index in
-                let paragraph = paragraphs[index]
-                let pieces = bilingualOrder.ordered(
-                    original: (text: paragraph.original, isOriginal: true),
-                    translation: (text: paragraph.translation, isOriginal: false))
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(pieces.indices, id: \.self) { pieceIndex in
-                        let piece = pieces[pieceIndex]
-                        let range = ranges[index * 2 + pieceIndex]
-                        if !piece.text.isEmpty {
-                            ReaderTextBlock(text: piece.text, fontSize: fontSize,
-                                            color: piece.isOriginal ? readerSecondaryText : readerPrimaryText,
-                                            speechRange: range.flatMap { ReaderTextRanges.localRange(speechHighlightRange, in: $0) },
-                                            baseOffset: range?.lowerBound)
-                                .id("text-block-\(range?.lowerBound ?? -1)")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+        let pieces = scrollPieces(for: chapter)
+        let texts = pieces.compactMap(\.text)
+        let ranges = ReaderTextRanges.sourceRanges(of: texts, in: texts.joined(separator: "\n\n"))
+        let imageURLs = pieces.compactMap(\.imageURL)
+        let missingTranslation = mode != .original && (texts.isEmpty || selectedTranslationParagraphs?.allSatisfy(\.isEmpty) == true) && imageURLs.isEmpty
+        LazyVStack(alignment: mode == .bilingual ? .leading : .leading, spacing: mode == .bilingual ? 35 : 15) {
+            if missingTranslation { unavailableTranslationMessage }
+            let layout = OnlineScrollLayout(pieces: pieces, ranges: ranges)
+            ForEach(Array(layout.rows.enumerated()), id: \.element.id) { _, row in
+                switch row.kind {
+                case let .text(text, isOriginal, range):
+                    if !text.isEmpty {
+                        ReaderTextBlock(text: text, fontSize: fontSize,
+                                        color: isOriginal && mode == .bilingual ? readerSecondaryText : readerPrimaryText,
+                                        speechRange: range.flatMap { ReaderTextRanges.localRange(speechHighlightRange, in: $0) },
+                                        baseOffset: range?.lowerBound)
+                            .id("text-block-\(range?.lowerBound ?? -1)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case let .image(url):
+                    OnlineIllustrationBlock(url: url, folded: foldIllustrations) {
+                        illustrationViewer = IllustrationViewerPresentation(urls: imageURLs, start: url)
                     }
                 }
-            }
-            if paragraphs.isEmpty || selectedTranslationParagraphs?.allSatisfy({ $0.isEmpty }) == true {
-                unavailableTranslationMessage
             }
         }
     }
@@ -482,16 +472,39 @@ struct ReaderView: View {
         bookmarkIDsJSON = String(data: (try? JSONEncoder().encode(Array(next).sorted())) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
     }
 
-    /// 与当前显示模式/译源一致，字符偏移才能映射回正文。
+    /// 与当前显示模式/译源一致，字符偏移才能映射回正文。插图不进入正文偏移。
     private func displayedText(_ raw: NovelChapter) -> String {
-        let chapter = raw.projected(settings.projection)
-        switch mode {
-        case .original: return chapter.originalText
-        case .translated: return chapter.displayedTranslation(source: translationSource).joined(separator: "\n\n")
-        case .bilingual:
-            return chapter.bilingualParagraphs(source: translationSource)
-                .flatMap { bilingualOrder.ordered(original: $0.original, translation: $0.translation) }.joined(separator: "\n\n")
+        scrollPieces(for: raw).compactMap(\.text).joined(separator: "\n\n")
+    }
+
+    private func scrollPieces(for raw: NovelChapter) -> [OnlineScrollPiece] {
+        // 插图标记在文字投影之前识别，避免简繁或标点处理改掉 `<图片>`。
+        let originals = raw.originalText.components(separatedBy: "\n\n")
+        let translations = raw.displayedTranslation(source: translationSource)
+        let count = mode == .original ? originals.count : max(originals.count, translations.count)
+        var pieces: [OnlineScrollPiece] = []
+        for index in 0..<count {
+            let original = originals.indices.contains(index) ? originals[index] : ""
+            if let url = ChapterIllustration.httpsURL(in: original) {
+                pieces.append(.image(url))
+                continue
+            }
+            let projectedOriginal = settings.projection.apply(original)
+            let projectedTranslation = settings.projection.apply(translations.indices.contains(index) ? translations[index] : "")
+            switch mode {
+            case .original:
+                pieces.append(.text(projectedOriginal, isOriginal: false))
+            case .translated:
+                pieces.append(.text(projectedTranslation, isOriginal: false))
+            case .bilingual:
+                for item in bilingualOrder.ordered(
+                    original: (text: projectedOriginal, isOriginal: true),
+                    translation: (text: projectedTranslation, isOriginal: false)) {
+                    pieces.append(.text(item.text, isOriginal: item.isOriginal))
+                }
+            }
         }
+        return pieces
     }
 
     private var speechHighlightRange: Range<Int>? {
@@ -503,12 +516,7 @@ struct ReaderView: View {
         if !force, !speech.settings.followsReadingPosition { return }
         guard let position = speechPosition, position.chapterIndex == chapterIndex else { return }
         let text = displayedText(chapter)
-        let pieces: [String]
-        switch mode {
-        case .original: pieces = settings.projection.apply(chapter.originalText).components(separatedBy: "\n\n")
-        case .translated: pieces = displayedTranslation
-        case .bilingual: pieces = bilingualParagraphs.flatMap { bilingualOrder.ordered(original: $0.original, translation: $0.translation) }
-        }
+        let pieces = scrollPieces(for: chapter).compactMap(\.text)
         let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
         guard let index = ranges.firstIndex(where: { $0?.contains(position.currentOffset) == true }),
               let range = ranges[index] else { return }
@@ -520,12 +528,7 @@ struct ReaderView: View {
 
     private func scrollToFind(_ proxy: ScrollViewProxy, offset: Int) {
         let text = displayedText(chapter)
-        let pieces: [String]
-        switch mode {
-        case .original: pieces = settings.projection.apply(chapter.originalText).components(separatedBy: "\n\n")
-        case .translated: pieces = displayedTranslation
-        case .bilingual: pieces = bilingualParagraphs.flatMap { bilingualOrder.ordered(original: $0.original, translation: $0.translation) }
-        }
+        let pieces = scrollPieces(for: chapter).compactMap(\.text)
         let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
         guard let index = ranges.firstIndex(where: { $0?.contains(offset) == true }),
               let range = ranges[index] else { return }
@@ -685,6 +688,120 @@ private struct ChapterDirectoryView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct IllustrationViewerPresentation: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+    let startIndex: Int
+
+    init(urls: [URL], start: URL) {
+        self.urls = urls
+        startIndex = urls.firstIndex(of: start) ?? 0
+    }
+}
+
+private enum OnlineScrollPiece {
+    case text(String, isOriginal: Bool)
+    case image(URL)
+
+    var text: String? {
+        if case let .text(value, _) = self { return value }
+        return nil
+    }
+
+    var imageURL: URL? {
+        if case let .image(url) = self { return url }
+        return nil
+    }
+}
+
+private struct OnlineScrollRow: Identifiable {
+    enum Kind {
+        case text(String, isOriginal: Bool, range: Range<Int>?)
+        case image(URL)
+    }
+
+    let id: String
+    let kind: Kind
+}
+
+private struct OnlineScrollLayout {
+    let rows: [OnlineScrollRow]
+
+    init(pieces: [OnlineScrollPiece], ranges: [Range<Int>?]) {
+        var rows: [OnlineScrollRow] = []
+        var textIndex = 0
+        for (index, piece) in pieces.enumerated() {
+            switch piece {
+            case let .text(text, isOriginal):
+                let range = ranges.indices.contains(textIndex) ? ranges[textIndex] : nil
+                rows.append(OnlineScrollRow(id: "t-\(range?.lowerBound ?? index)", kind: .text(text, isOriginal: isOriginal, range: range)))
+                textIndex += 1
+            case let .image(url):
+                rows.append(OnlineScrollRow(id: "i-\(index)-\(url.absoluteString)", kind: .image(url)))
+            }
+        }
+        self.rows = rows
+    }
+}
+
+private struct OnlineIllustrationBlock: View {
+    let url: URL
+    let folded: Bool
+    let onOpen: () -> Void
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if folded {
+                DisclosureGroup("插图（点击展开）") { illustration }
+                    .font(NoveliaStyle.fontBody)
+            } else {
+                illustration
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var illustration: some View {
+        Button {
+            if failed { attempt += 1 }
+            else if image != nil { onOpen() }
+        } label: {
+            ZStack {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 520)
+                } else if failed {
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                        Text("插图加载失败")
+                            .font(NoveliaStyle.fontFootnote)
+                        Text("重试")
+                            .font(NoveliaStyle.fontCaption)
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看插图")
+        .task(id: "\(url.absoluteString)#\(attempt)") {
+            failed = false
+            image = await CoverImageLoader.shared.image(for: url, maxPixelSize: 2048)
+            failed = image == nil
         }
     }
 }

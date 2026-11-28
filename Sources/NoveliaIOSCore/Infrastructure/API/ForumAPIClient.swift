@@ -4,17 +4,23 @@ import Foundation
 /// 此 iOS 适配由本仓库独立维护，采用 GPL-3.0-only 许可证。
 public struct ForumAPIClient: Sendable {
     public static let defaultBaseURL = APIConfiguration.production.forumAPI
+    /// 处罚记录在认证服务上，使用论坛访问令牌。
+    public static let defaultAuthAPI = APIConfiguration.production.authentication.origin
+        .appendingPathComponent("api").appendingPathComponent("v1")
 
     private let baseURL: URL
+    private let authAPI: URL
     private let session: URLSession
     private let tokenProvider: @Sendable () -> String?
 
     public init(
         baseURL: URL = ForumAPIClient.defaultBaseURL,
+        authAPI: URL = ForumAPIClient.defaultAuthAPI,
         session: URLSession = .shared,
         tokenProvider: @escaping @Sendable () -> String? = { nil }
     ) {
         self.baseURL = baseURL
+        self.authAPI = authAPI
         self.session = session
         self.tokenProvider = tokenProvider
     }
@@ -122,6 +128,22 @@ public struct ForumAPIClient: Sendable {
         _ = try await request(path: ["post", String(postID), "favorite"], method: isFavorite ? "PUT" : "DELETE", as: EmptyResponse.self)
     }
 
+    /// 账号处罚记录。`page` 从 0 起，请求时换成官网的 1 起页码。
+    public func accountStrikes(page: Int) async throws -> ForumStrikePage {
+        guard page >= 0 else { throw ForumAPIError.invalidInput("处罚记录分页参数无效。") }
+        return try await request(path: ["me", "strikes"], method: "GET", query: [
+            URLQueryItem(name: "page", value: String(page + 1)),
+            URLQueryItem(name: "page_size", value: "20")
+        ], as: ForumStrikePage.self, baseURL: authAPI)
+    }
+
+    public func markAccountStrikesRead(throughID: Int64) async throws -> ForumStrikeReadState {
+        guard throughID >= 0 else { throw ForumAPIError.invalidInput("处罚记录无效。") }
+        let body = try JSONSerialization.data(withJSONObject: ["throughId": throughID])
+        return try await request(path: ["me", "strikes", "read-state"], method: "PUT", body: body,
+                                 as: ForumStrikeReadState.self, baseURL: authAPI)
+    }
+
     private func paging(page: Int, pageSize: Int) -> [URLQueryItem] {
         [URLQueryItem(name: "page", value: String(page + 1)), URLQueryItem(name: "page_size", value: String(pageSize))]
     }
@@ -136,9 +158,10 @@ public struct ForumAPIClient: Sendable {
         method: String,
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        as type: T.Type
+        as type: T.Type,
+        baseURL requestBaseURL: URL? = nil
     ) async throws -> T {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+        guard var components = URLComponents(url: requestBaseURL ?? baseURL, resolvingAgainstBaseURL: false) else {
             throw ForumAPIError.invalidURL
         }
         var basePath = components.percentEncodedPath
@@ -193,6 +216,42 @@ public enum ForumAPIError: LocalizedError {
         case let .decoding(message): return "无法解析论坛响应：\(message)"
         }
     }
+}
+
+public struct ForumStrike: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let reason: String
+    public let evidence: String
+    public let point: Int
+    public let createdAt: String
+    public let revokedAt: String?
+
+    public init(id: Int64, reason: String, evidence: String, point: Int, createdAt: String, revokedAt: String? = nil) {
+        self.id = id
+        self.reason = reason
+        self.evidence = evidence
+        self.point = point
+        self.createdAt = createdAt
+        self.revokedAt = revokedAt
+    }
+}
+
+public struct ForumStrikePage: Codable, Hashable, Sendable {
+    public let total: Int64
+    public let items: [ForumStrike]
+    public let latestStrikeId: Int64?
+
+    public init(total: Int64, items: [ForumStrike], latestStrikeId: Int64? = nil) {
+        self.total = total
+        self.items = items
+        self.latestStrikeId = latestStrikeId
+    }
+}
+
+public struct ForumStrikeReadState: Codable, Hashable, Sendable {
+    public let hasUnread: Bool
+
+    public init(hasUnread: Bool) { self.hasUnread = hasUnread }
 }
 
 public struct ForumPage<Item: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {

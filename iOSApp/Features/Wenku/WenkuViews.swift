@@ -97,6 +97,7 @@ struct WenkuView: View {
 struct WenkuFavoritesView: View {
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var store: WenkuStore
+    @State private var showsFolders = false
 
     var body: some View {
         Group {
@@ -122,6 +123,19 @@ struct WenkuFavoritesView: View {
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("文库收藏")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if auth.username != nil {
+                ToolbarItem(placement: .compatTopBarTrailing) {
+                    Button("收藏夹") { showsFolders = true }
+                }
+            }
+        }
+        .sheet(isPresented: $showsFolders) {
+            CloudFolderEditor(folders: store.folders,
+                              create: { try await store.createFolder(title: $0) },
+                              rename: { try await store.renameFolder(id: $0, title: $1) },
+                              delete: { try await store.deleteFolder(id: $0, account: auth.username) })
+        }
         .task(id: auth.username) { await store.refreshFavorites(account: auth.username) }
     }
 }

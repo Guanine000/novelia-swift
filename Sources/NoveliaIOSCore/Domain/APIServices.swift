@@ -61,6 +61,12 @@ public protocol FavoritesService: Sendable {
     func cloudFavorites(folderId: String, page: Int) async throws -> [Novel]
     func addCloudFavorite(providerId: String, novelId: String, folderId: String) async throws
     func removeCloudFavorite(providerId: String, novelId: String, folderId: String) async throws
+    func createCloudFavoriteFolder(title: String) async throws -> String
+    func renameCloudFavoriteFolder(id: String, title: String) async throws
+    func deleteCloudFavoriteFolder(id: String) async throws
+    func createCloudWenkuFavoriteFolder(title: String) async throws -> String
+    func renameCloudWenkuFavoriteFolder(id: String, title: String) async throws
+    func deleteCloudWenkuFavoriteFolder(id: String) async throws
 }
 
 /// 云端阅读历史、上报与续读；本地阅读位置通过独立进度接口保存。
@@ -68,6 +74,10 @@ public protocol ReadingHistoryService: Sendable {
     func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem]
     func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws
     func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail
+    func readingHistoryPaused() async throws -> Bool
+    func setReadingHistoryPaused(_ paused: Bool) async throws
+    func clearReadingHistory() async throws
+    func deleteReadingHistory(providerId: String, novelId: String) async throws
 }
 
 /// 将 EPUB 交付到指定目标；文件入库、索引和下载界面状态由本地 Store 负责。
@@ -80,6 +90,7 @@ public protocol NovelDownloadService: Sendable {
         translationSource: NovelTranslationSource?,
         mode: WebNovelDownloadMode
     ) async throws
+    func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws
     func downloadWenkuEPUB(
         to destinationURL: URL,
         novelId: String,
@@ -97,6 +108,9 @@ public protocol BookCommentsService: Sendable {
     func novelComments(subjectKey: String, page: Int, pageSize: Int) async throws -> NoveliaCommentPage
     func novelCommentReplies(subjectKey: String, rootID: Int, page: Int, pageSize: Int) async throws -> NoveliaCommentPage
     func postNovelComment(subjectKey: String, content: String, rootID: Int?) async throws -> NoveliaComment
+    func updateNovelComment(id: Int, content: String) async throws -> NoveliaComment
+    func deleteNovelComment(id: Int) async throws
+    func setNovelCommentAuthorBlocked(userID: Int, blocked: Bool) async throws
 }
 
 /// 论坛查询与写操作；分类筛选、分页状态和导航留在社区功能内。
@@ -119,6 +133,8 @@ public protocol ForumService: Sendable {
     func createPost(categoryID: Int64, title: String, content: String, tagIDs: [Int64]) async throws -> ForumPost
     func updatePost(id: Int64, categoryID: Int64, title: String, content: String, tagIDs: [Int64]) async throws -> ForumPost
     func setFavorite(postID: Int64, isFavorite: Bool) async throws
+    func accountStrikes(page: Int) async throws -> ForumStrikePage
+    func markAccountStrikesRead(throughID: Int64) async throws -> ForumStrikeReadState
 }
 
 /// 在主执行域提供消费方所需的账号状态与操作；实例由 App 注入。

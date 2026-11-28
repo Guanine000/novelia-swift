@@ -29,6 +29,30 @@ struct DownloadedWebNovel: Codable, Identifiable, Hashable, Sendable {
     let downloadMode: WebNovelDownloadMode?
     /// 使用可选字段，使旧版应用创建的书库索引仍可读取。
     let fileFormat: WebNovelFileFormat?
+    /// 多译源、顺序和文件名语言。全部缺省时表示沿用旧的单译源 EPUB 请求。
+    let downloadTranslations: [NovelTranslationSource]?
+    let downloadTranslationsMode: WebNovelTranslationsPackaging?
+    let downloadBilingualOrder: WebNovelBilingualFileOrder?
+    let downloadFilenameLanguage: WebNovelFilenameLanguage?
+
+    init(novel: Novel, fileFilename: String, downloadedAt: Date,
+         translationSource: NovelTranslationSource?, downloadMode: WebNovelDownloadMode?,
+         fileFormat: WebNovelFileFormat?,
+         downloadTranslations: [NovelTranslationSource]? = nil,
+         downloadTranslationsMode: WebNovelTranslationsPackaging? = nil,
+         downloadBilingualOrder: WebNovelBilingualFileOrder? = nil,
+         downloadFilenameLanguage: WebNovelFilenameLanguage? = nil) {
+        self.novel = novel
+        self.fileFilename = fileFilename
+        self.downloadedAt = downloadedAt
+        self.translationSource = translationSource
+        self.downloadMode = downloadMode
+        self.fileFormat = fileFormat
+        self.downloadTranslations = downloadTranslations
+        self.downloadTranslationsMode = downloadTranslationsMode
+        self.downloadBilingualOrder = downloadBilingualOrder
+        self.downloadFilenameLanguage = downloadFilenameLanguage
+    }
 
     var id: String { novel.id }
     var resolvedFileFormat: WebNovelFileFormat {
@@ -41,6 +65,57 @@ struct DownloadedWebNovel: Codable, Identifiable, Hashable, Sendable {
     }
     var resolvedDownloadMode: WebNovelDownloadMode {
         downloadMode ?? (translationSource == nil ? .original : .translated)
+    }
+
+    /// 新下载记下的完整生成参数。旧记录返回 nil，更新时继续使用原来的单译源 EPUB 请求。
+    var generatedFileDownload: WebNovelFileDownload? {
+        guard downloadTranslations != nil || downloadTranslationsMode != nil
+                || downloadBilingualOrder != nil || downloadFilenameLanguage != nil
+                || resolvedFileFormat == .txt else { return nil }
+        guard let downloadMode else { return nil }
+        let sources = downloadTranslations ?? (translationSource.map { [$0] } ?? [])
+        let request = WebNovelFileDownload(
+            mode: downloadMode,
+            translations: downloadMode == .original ? [] : sources,
+            translationsMode: downloadTranslationsMode ?? (downloadMode == .bilingual ? .parallel : .priority),
+            bilingualOrder: downloadBilingualOrder ?? .japaneseThenChinese,
+            fileType: resolvedFileFormat == .txt ? .txt : .epub,
+            filenameLanguage: downloadFilenameLanguage ?? .chinese
+        )
+        return request.isValid ? request : nil
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case novel, fileFilename, downloadedAt, translationSource, downloadMode, fileFormat
+        case downloadTranslations, downloadTranslationsMode, downloadBilingualOrder, downloadFilenameLanguage
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        novel = try values.decode(Novel.self, forKey: .novel)
+        fileFilename = try values.decode(String.self, forKey: .fileFilename)
+        downloadedAt = try values.decode(Date.self, forKey: .downloadedAt)
+        translationSource = try values.decodeIfPresent(NovelTranslationSource.self, forKey: .translationSource)
+        downloadMode = try values.decodeIfPresent(WebNovelDownloadMode.self, forKey: .downloadMode)
+        fileFormat = try values.decodeIfPresent(WebNovelFileFormat.self, forKey: .fileFormat)
+        downloadTranslations = try values.decodeIfPresent([NovelTranslationSource].self, forKey: .downloadTranslations)
+        downloadTranslationsMode = try values.decodeIfPresent(WebNovelTranslationsPackaging.self, forKey: .downloadTranslationsMode)
+        downloadBilingualOrder = try values.decodeIfPresent(WebNovelBilingualFileOrder.self, forKey: .downloadBilingualOrder)
+        downloadFilenameLanguage = try values.decodeIfPresent(WebNovelFilenameLanguage.self, forKey: .downloadFilenameLanguage)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(novel, forKey: .novel)
+        try values.encode(fileFilename, forKey: .fileFilename)
+        try values.encode(downloadedAt, forKey: .downloadedAt)
+        try values.encodeIfPresent(translationSource, forKey: .translationSource)
+        try values.encodeIfPresent(downloadMode, forKey: .downloadMode)
+        try values.encodeIfPresent(fileFormat, forKey: .fileFormat)
+        try values.encodeIfPresent(downloadTranslations, forKey: .downloadTranslations)
+        try values.encodeIfPresent(downloadTranslationsMode, forKey: .downloadTranslationsMode)
+        try values.encodeIfPresent(downloadBilingualOrder, forKey: .downloadBilingualOrder)
+        try values.encodeIfPresent(downloadFilenameLanguage, forKey: .downloadFilenameLanguage)
     }
 }
 
