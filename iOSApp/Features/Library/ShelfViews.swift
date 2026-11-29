@@ -209,20 +209,30 @@ struct CloudFavoritesListView: View {
                 }
 
                 ForEach(favorites.novels) { novel in
-                    BrowseDetailLink(destination: .novel(novel)) {
-                        NovelRow(novel: novel)
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            guard let account = auth.username else { return }
-                            Task {
-                                do { try await favorites.remove(novel, account: account) }
-                                catch { favorites.report(error) }
-                            }
-                        } label: {
-                            Label("取消收藏", systemImage: "heart.slash")
+                    VStack(alignment: .leading, spacing: 4) {
+                        BrowseDetailLink(destination: .novel(novel)) {
+                            NovelRow(novel: novel)
                         }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                removeFavorite(novel)
+                            } label: {
+                                Label("取消收藏", systemImage: "heart.slash")
+                            }
+                        }
+                        HStack {
+                            Spacer()
+                            Button(role: .destructive) {
+                                removeFavorite(novel)
+                            } label: {
+                                Label("取消收藏", systemImage: "heart.slash")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(NoveliaStyle.muted)
+                        }
+                        .padding(.horizontal, 12)
                     }
                 }
 
@@ -271,6 +281,14 @@ struct CloudFavoritesListView: View {
                               delete: { try await favorites.deleteFolder(id: $0, account: auth.username ?? "") })
         }
         .task(id: auth.username) { await favorites.refreshIfNeeded(account: auth.username) }
+    }
+
+    private func removeFavorite(_ novel: Novel) {
+        guard let account = auth.username else { return }
+        Task {
+            do { try await favorites.remove(novel, account: account) }
+            catch { favorites.report(error) }
+        }
     }
 }
 

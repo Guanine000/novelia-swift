@@ -900,9 +900,11 @@ struct ForumStrikesView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let readMessage {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Color.clear.frame(height: 0).id("strikes-top")
+                            if let readMessage {
                             HStack(spacing: 10) {
                                 Image(systemName: "bell.badge.fill")
                                     .foregroundStyle(NoveliaStyle.warning)
@@ -949,8 +951,12 @@ struct ForumStrikesView: View {
                     .padding(.vertical, 14)
                     .frame(maxWidth: 760)
                     .frame(maxWidth: .infinity)
+                    }
+                    .refreshable { await load() }
+                    .onValueChange(of: page) { _, _ in
+                        proxy.scrollTo("strikes-top", anchor: .top)
+                    }
                 }
-                .refreshable { await load() }
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
