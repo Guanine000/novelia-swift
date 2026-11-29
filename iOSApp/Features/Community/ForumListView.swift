@@ -850,20 +850,44 @@ struct ForumErrorOverlay: View {
 
 struct ForumStrikesView: View {
     let api: any ForumService
-    let isLoggedIn: Bool
+    var isLoggedIn: Bool = false
+    @EnvironmentObject private var forumAuth: ForumAuthStore
     @State private var page = 0
     @State private var result: ForumStrikePage?
     @State private var errorMessage: String?
     @State private var isLoading = false
     @State private var readMessage: String?
 
+    private var effectiveLoggedIn: Bool { forumAuth.username != nil || isLoggedIn }
+    private var totalPages: Int {
+        guard let total = result?.total, total > 0 else { return 1 }
+        return Int((total + 19) / 20)
+    }
+
     var body: some View {
         Group {
-            if !isLoggedIn {
-                CompatUnavailable("登录后查看处罚记录", systemImage: "exclamationmark.shield",
-                                  description: Text("使用论坛账号查看处罚依据和撤销状态。"))
+            if !effectiveLoggedIn {
+                CompatUnavailable {
+                    Label("登录后查看处罚记录", systemImage: "exclamationmark.shield")
+                } description: {
+                    Text("使用论坛账号查看处罚原因、依据、扣分与撤销状态。")
+                } actions: {
+                    Button("登录论坛账号") { forumAuth.isLoginPresented = true }
+                        .buttonStyle(.borderedProminent)
+                        .tint(NoveliaStyle.brandGreen)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isLoading && result == nil {
-                ProgressView("正在加载处罚记录…")
+                ScrollView {
+                    VStack(spacing: 12) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            NoveliaListSkeletonCard(showsCover: false)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
+                }
             } else if let errorMessage, result == nil {
                 CompatUnavailable {
                     Label("无法加载处罚记录", systemImage: "wifi.exclamationmark")
@@ -871,58 +895,228 @@ struct ForumStrikesView: View {
                     Text(errorMessage)
                 } actions: {
                     Button("重试") { Task { await load() } }
+                        .buttonStyle(.borderedProminent)
+                        .tint(NoveliaStyle.brandGreen)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    if let readMessage {
-                        Text(readMessage).font(NoveliaStyle.fontFootnote).foregroundStyle(NoveliaStyle.muted)
-                    }
-                    if result?.items.isEmpty == true {
-                        Text("你的账号目前没有处罚记录。").foregroundStyle(.secondary)
-                    }
-                    ForEach(result?.items ?? []) { strike in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(strike.reason).font(.headline)
-                            HStack {
-                                Text(strike.revokedAt == nil ? "生效中" : "已撤销")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background((strike.revokedAt == nil ? Color.red : Color.secondary).opacity(0.15), in: Capsule())
-                                Text("\(strike.point) 分").font(.caption)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let readMessage {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bell.badge.fill")
+                                    .foregroundStyle(NoveliaStyle.warning)
+                                Text(readMessage)
+                                    .font(NoveliaStyle.fontFootnote)
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                Spacer()
+                                Button("刷新") { Task { await load() } }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .tint(NoveliaStyle.brandGreen)
                             }
-                            Text(strike.evidence.isEmpty ? "未提供处罚依据" : strike.evidence)
-                                .font(.subheadline)
-                            Text(strike.createdAt).font(.caption).foregroundStyle(.secondary)
-                            if let revoked = strike.revokedAt {
-                                Text("撤销于 \(revoked)").font(.caption).foregroundStyle(.secondary)
+                            .padding(12)
+                            .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+                        }
+
+                        if let errorMessage, result != nil {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(NoveliaStyle.warning)
+                                Text(errorMessage)
+                                    .font(NoveliaStyle.fontFootnote)
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                Spacer()
+                                Button("重试") { Task { await load() } }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .tint(NoveliaStyle.brandGreen)
+                            }
+                            .padding(12)
+                            .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+                        }
+
+                        if let loaded = result {
+                            if loaded.items.isEmpty && loaded.total == 0 {
+                                emptyCard
+                            } else {
+                                summaryCard(for: loaded)
+                                ForEach(loaded.items) { strike in
+                                    strikeCard(strike)
+                                }
                             }
                         }
-                        .padding(.vertical, 4)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
                 }
+                .refreshable { await load() }
             }
         }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             if let total = result?.total, total > 20 {
-                HStack {
-                    Button("上一页") { page = max(0, page - 1) }.disabled(page == 0 || isLoading)
+                HStack(spacing: 12) {
+                    Button {
+                        page = max(0, page - 1)
+                    } label: {
+                        Label("上一页", systemImage: "chevron.left")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(minHeight: 36)
+                            .padding(.horizontal, 10)
+                    }
+                    .disabled(page == 0 || isLoading)
                     Spacer()
-                    Text("第 \(page + 1) 页").font(NoveliaStyle.fontFootnote)
+                    Text("第 \(page + 1) / \(totalPages) 页 · 共 \(total) 条")
+                        .font(NoveliaStyle.fontFootnote)
+                        .monospacedDigit()
+                        .foregroundStyle(NoveliaStyle.muted)
                     Spacer()
-                    Button("下一页") { page += 1 }.disabled(isLoading || Int64(page + 1) * 20 >= total)
+                    Button {
+                        page += 1
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("下一页")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(minHeight: 36)
+                        .padding(.horizontal, 10)
+                    }
+                    .disabled(isLoading || Int64(page + 1) * 20 >= total)
                 }
+                .tint(NoveliaStyle.brandGreen)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
                 .background(.bar)
             }
         }
         .navigationTitle("处罚记录")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(isLoggedIn)-\(page)") { await load() }
+        .task(id: "\(effectiveLoggedIn)-\(page)") { await load() }
+    }
+
+    private var emptyCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 38))
+                .foregroundStyle(Color.blue)
+            Text("账号状态良好")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(NoveliaStyle.ink)
+            Text("你的账号目前没有处罚记录，请继续遵守社区规范。")
+                .font(NoveliaStyle.fontFootnote)
+                .foregroundStyle(NoveliaStyle.muted)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .padding(.horizontal, 20)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+    }
+
+    private func summaryCard(for loaded: ForumStrikePage) -> some View {
+        let activeItems = loaded.items.filter { $0.revokedAt == nil }
+        let activePoints = activeItems.reduce(0) { $0 + $1.point }
+        let hasActive = !activeItems.isEmpty
+        let accent = hasActive ? NoveliaStyle.warning : Color.blue
+        return HStack(spacing: 12) {
+            MeIconBadge(systemImage: hasActive ? "exclamationmark.shield.fill" : "checkmark.shield.fill", tint: accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("共 \(loaded.total) 条处罚记录")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Text(hasActive
+                     ? "本页生效中 \(activeItems.count) 条（合计 \(activePoints) 分）"
+                     : "本页记录均已撤销")
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.muted)
+            }
+            Spacer()
+            if isLoading {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(14)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+    }
+
+    private func strikeCard(_ strike: ForumStrike) -> some View {
+        let isActive = strike.revokedAt == nil
+        let statusTint = isActive ? NoveliaStyle.danger : NoveliaStyle.muted
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(isActive ? "生效中" : "已撤销")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(statusTint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(statusTint.opacity(0.13), in: Capsule())
+
+                Text(strike.point > 0 ? "扣 \(strike.point) 分" : "\(strike.point) 分")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isActive && strike.point > 0 ? NoveliaStyle.warning : NoveliaStyle.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((isActive && strike.point > 0 ? NoveliaStyle.warning : NoveliaStyle.muted).opacity(0.12), in: Capsule())
+
+                Spacer(minLength: 8)
+
+                Text(Self.formattedTimestamp(strike.createdAt))
+                    .font(NoveliaStyle.fontMicro)
+                    .monospacedDigit()
+                    .foregroundStyle(NoveliaStyle.muted)
+            }
+
+            Text(strike.reason.isEmpty ? "未填写处罚原因" : strike.reason)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isActive ? NoveliaStyle.ink : NoveliaStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("处罚依据")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.muted)
+                Text(strike.evidence.isEmpty ? "未提供处罚依据" : strike.evidence)
+                    .font(NoveliaStyle.fontBody)
+                    .foregroundStyle(strike.evidence.isEmpty ? NoveliaStyle.muted : NoveliaStyle.ink)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(NoveliaStyle.paper.opacity(0.75), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                    .stroke(NoveliaStyle.hairline, lineWidth: 0.5)
+            )
+
+            if let revoked = strike.revokedAt {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.uturn.backward.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.blue)
+                    Text("已于 \(Self.formattedTimestamp(revoked)) 撤销")
+                        .font(NoveliaStyle.fontCaption)
+                        .foregroundStyle(NoveliaStyle.muted)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+    }
+
+    private static func formattedTimestamp(_ value: String) -> String {
+        guard let date = NovelCommentModeration.createdDate(from: value) else { return value }
+        return date.formatted(date: .numeric, time: .shortened)
     }
 
     private func load() async {
-        guard isLoggedIn else { return }
+        guard effectiveLoggedIn else { return }
         isLoading = true
         defer { isLoading = false }
         do {
