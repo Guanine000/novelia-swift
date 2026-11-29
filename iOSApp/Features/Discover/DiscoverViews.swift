@@ -436,22 +436,23 @@ private struct DiscoverContentView: View {
                 }
 
                 // 列数取自内容区可用宽度；分屏变窄时回到单列，不按设备型号判断。
+                // 每页仅约 20 部作品，使用非 Lazy 行列布局避免 ScrollView > VStack > LazyVGrid
+                // 在滚动到底部时因高度重算导致底部 PageNavigator 上下跳动。
                 let cardWidth = min(1120, max(0, geometry.size.width - 32))
                 let cardColumns = dynamicTypeSize.isAccessibilitySize ? 1 : max(1, Int((cardWidth + 14) / 360))
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: cardColumns), spacing: 12) {
-                    if store.isLoading && store.novels.isEmpty && store.errorMessage == nil {
-                        ForEach(0..<4, id: \.self) { _ in
-                            NoveliaListSkeletonCard(showsCover: true)
+                let visibleNovels = store.novels.filter { !blocked.hides($0.genres) }
+                if store.isLoading && store.novels.isEmpty && store.errorMessage == nil {
+                    discoverCardGrid(columns: cardColumns, items: Array(0..<4)) { _ in
+                        NoveliaListSkeletonCard(showsCover: true)
+                    }
+                } else {
+                    discoverCardGrid(columns: cardColumns, items: visibleNovels) { novel in
+                        BrowseDetailLink(destination: .novel(novel)) {
+                            FeaturedNovelCard(novel: novel)
                         }
-                    } else {
-                        ForEach(store.novels.filter { !blocked.hides($0.genres) }) { novel in
-                            BrowseDetailLink(destination: .novel(novel)) {
-                                FeaturedNovelCard(novel: novel)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("discover-card-\(novel.id)")
-                            .id("novel:" + novel.id)
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("discover-card-\(novel.id)")
+                        .id("novel:" + novel.id)
                     }
                 }
                 if !store.novels.isEmpty || store.page > 1 {
@@ -537,6 +538,41 @@ private struct DiscoverContentView: View {
                 }
             } catch {
                 resumeErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func discoverCardGrid<Item, Card: View>(
+        columns: Int,
+        items: [Item],
+        @ViewBuilder card: @escaping (Item) -> Card
+    ) -> some View {
+        if columns <= 1 {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(items.indices, id: \.self) { index in
+                    card(items[index])
+                }
+            }
+        } else {
+            let rows = stride(from: 0, to: items.count, by: columns).map { start in
+                Array(items[start..<min(start + columns, items.count)])
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(rows.indices, id: \.self) { rowIndex in
+                    let row = rows[rowIndex]
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(row.indices, id: \.self) { colIndex in
+                            card(row[colIndex])
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        if row.count < columns {
+                            ForEach(0..<(columns - row.count), id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
