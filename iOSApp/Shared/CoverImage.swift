@@ -17,7 +17,7 @@ final class CoverImageLoader: @unchecked Sendable {
     private let directory: URL
     private let session: URLSession
     private let lock = NSLock()
-    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CoverImages", isDirectory: true),
@@ -31,59 +31,88 @@ final class CoverImageLoader: @unchecked Sendable {
 
     /// 同步查询内存缓存，使已缓存的封面在首帧即可显示。
     func cachedImage(for url: URL) -> UIImage? {
-        memory.object(forKey: url as NSURL)
+        memory.object(forKey: memoryKey(url, maxPixelSize: Self.maxPixelSize))
     }
 
     func image(for url: URL) async -> UIImage? {
-        if let cached = cachedImage(for: url) { return cached }
+        await image(for: url, maxPixelSize: Self.maxPixelSize)
+    }
+
+    /// 封面与正文插图共用磁盘上的原始字节和 ECH 会话。内存按显示尺寸分开。
+    /// 只有 `i.pximg.net` 会附带 Pixiv Referer。
+    func image(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        let key = memoryKey(url, maxPixelSize: maxPixelSize)
+        if let cached = memory.object(forKey: key) { return cached }
+        let flightKey = "\(url.absoluteString)#\(Int(maxPixelSize.rounded()))"
         let task: Task<UIImage?, Never> = lock.withLock {
-            if let existing = inFlight[url] { return existing }
-            let task = Task.detached(priority: .userInitiated) { [self] in await load(url) }
-            inFlight[url] = task
+            if let existing = inFlight[flightKey] { return existing }
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                await load(url, maxPixelSize: maxPixelSize)
+            }
+            inFlight[flightKey] = task
             return task
         }
         let image = await task.value
-        lock.withLock { inFlight[url] = nil }
+        lock.withLock { inFlight[flightKey] = nil }
         return image
     }
 
-    private func load(_ url: URL) async -> UIImage? {
+    private func load(_ url: URL, maxPixelSize: CGFloat) async -> UIImage? {
         if url.isFileURL {
-            guard let image = Self.downsampledFile(url) else { return nil }
-            memory.setObject(image, forKey: url as NSURL,
-                             cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+            guard let image = Self.downsampledFile(url, maxPixelSize: maxPixelSize) else { return nil }
+            store(image, for: url, maxPixelSize: maxPixelSize)
             return image
         }
         let file = directory.appendingPathComponent(Self.filename(for: url))
         var data = try? Data(contentsOf: file)
         if data == nil {
-            guard let (downloaded, response) = try? await session.data(from: url),
-                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+            var request = URLRequest(url: url)
+            if let referer = ChapterIllustration.referer(for: url) {
+                request.setValue(referer, forHTTPHeaderField: "Referer")
+            }
+            guard let (downloaded, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   !downloaded.isEmpty else { return nil }
             data = downloaded
             try? downloaded.write(to: file, options: .atomic)
         }
-        guard let data, let image = Self.downsampled(data) else { return nil }
-        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
-        memory.setObject(image, forKey: url as NSURL, cost: cost)
+        guard let data, let image = Self.downsampled(data, maxPixelSize: maxPixelSize) else { return nil }
+        store(image, for: url, maxPixelSize: maxPixelSize)
         return image
+    }
+
+    private func store(_ image: UIImage, for url: URL, maxPixelSize: CGFloat) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        memory.setObject(image, forKey: memoryKey(url, maxPixelSize: maxPixelSize), cost: cost)
+    }
+
+    private func memoryKey(_ url: URL, maxPixelSize: CGFloat) -> NSURL {
+        guard Int(maxPixelSize.rounded()) != Int(Self.maxPixelSize.rounded()) else { return url as NSURL }
+        var parts = URLComponents()
+        parts.scheme = "novelia-image"
+        parts.host = "cache"
+        parts.queryItems = [
+            URLQueryItem(name: "u", value: url.absoluteString),
+            URLQueryItem(name: "s", value: String(Int(maxPixelSize.rounded())))
+        ]
+        return (parts.url ?? url) as NSURL
     }
 
     private static func filename(for url: URL) -> String {
         SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func downsampled(_ data: Data) -> UIImage? {
+    private static func downsampled(_ data: Data, maxPixelSize: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        return thumbnail(source)
+        return thumbnail(source, maxPixelSize: maxPixelSize)
     }
 
-    private static func downsampledFile(_ url: URL) -> UIImage? {
+    private static func downsampledFile(_ url: URL, maxPixelSize: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        return thumbnail(source)
+        return thumbnail(source, maxPixelSize: maxPixelSize)
     }
 
-    private static func thumbnail(_ source: CGImageSource) -> UIImage? {
+    private static func thumbnail(_ source: CGImageSource, maxPixelSize: CGFloat) -> UIImage? {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,

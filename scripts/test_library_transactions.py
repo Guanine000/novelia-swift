@@ -70,11 +70,15 @@ actor TXTBookCache {
 protocol NovelDownloadService {
  func downloadWebNovelEPUB(to: URL, providerId: String, novelId: String, title: String,
                           translationSource: NovelTranslationSource?, mode: WebNovelDownloadMode) async throws
+ func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws
 }
 struct FakeAPI: NovelDownloadService {
  func downloadWebNovelEPUB(to: URL, providerId: String, novelId: String, title: String,
                           translationSource: NovelTranslationSource?, mode: WebNovelDownloadMode) async throws {
   try Data("PKsynthetic".utf8).write(to: to)
+ }
+ func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
+  try Data("PKsynthetic".utf8).write(to: destinationURL)
  }
 }
 actor UpdatingAPI: NovelDownloadService {
@@ -93,6 +97,12 @@ actor UpdatingAPI: NovelDownloadService {
   if waits { try await Task.sleep(nanoseconds: 30_000_000_000) }
   if fails { throw CocoaError(.fileReadCorruptFile) }
   try data.write(to: to)
+ }
+ func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
+  entered = true
+  if waits { try await Task.sleep(nanoseconds: 30_000_000_000) }
+  if fails { throw CocoaError(.fileReadCorruptFile) }
+  try data.write(to: destinationURL)
  }
 }
 @MainActor final class LibraryStateStore {

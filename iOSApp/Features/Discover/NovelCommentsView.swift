@@ -11,6 +11,10 @@ struct NovelCommentsView: View {
     @State private var page = 1
     @State private var draft = ""
     @State private var replyRoot: NoveliaComment?
+    @State private var editing: NoveliaComment?
+    @State private var pendingDelete: NoveliaComment?
+    @State private var pendingBlock: NoveliaComment?
+    @State private var hiddenAuthors: Set<Int> = []
     @State private var extraReplies: [Int: NoveliaCommentPage] = [:]
     @State private var loadingReplyIDs: Set<Int> = []
     @State private var replyPaging: [Int: ReplyPaging] = [:]
@@ -76,7 +80,7 @@ struct NovelCommentsView: View {
                 } else if let commentPage, commentPage.items.isEmpty {
                     CompatUnavailable("还没有评论", systemImage: "text.bubble", description: Text("来发表第一条评论吧。"))
                 } else if let commentPage {
-                    ForEach(commentPage.items) { comment in
+                    ForEach(commentPage.items.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }) { comment in
                         commentThread(comment)
                     }
 
@@ -105,6 +109,18 @@ struct NovelCommentsView: View {
         .forumInAppLinkDestinations()
         .navigationBarTitleDisplayMode(.inline)
         .task(id: subjectKey) { await loadComments() }
+        .alert("删除这条评论？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            Button("删除", role: .destructive) {
+                if let comment = pendingDelete { Task { await delete(comment) } }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: { Text("删除后不能恢复。作者只能在发表后的约 20 分钟内删除。") }
+        .alert("屏蔽该用户？", isPresented: Binding(get: { pendingBlock != nil }, set: { if !$0 { pendingBlock = nil } })) {
+            Button("屏蔽", role: .destructive) {
+                if let comment = pendingBlock { Task { await block(comment) } }
+            }
+            Button("取消", role: .cancel) { pendingBlock = nil }
+        } message: { Text("屏蔽后不再显示这个账号在作品评论里的发言。") }
         .alert("操作未完成", isPresented: Binding(get: { sendError != nil }, set: { if !$0 { sendError = nil } })) {
             Button("好", role: .cancel) { sendError = nil }
             if auth.username == nil { Button("登录") { auth.isLoginPresented = true } }
@@ -115,7 +131,16 @@ struct NovelCommentsView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let replyRoot {
+            if let editing {
+                HStack {
+                    Text("编辑评论")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                    Spacer()
+                    Button("取消编辑") { self.editing = nil; draft = "" }
+                        .font(.system(size: 12, weight: .medium))
+                }
+            } else if let replyRoot {
                 HStack {
                     Text("回复 @\(replyRoot.authorUsername)")
                         .font(.system(size: 12, weight: .semibold))
@@ -186,20 +211,14 @@ struct NovelCommentsView: View {
                 .lineSpacing(4)
                 .textSelection(.enabled)
 
-            if auth.username != nil {
-                Button {
-                    replyRoot = comment
-                } label: {
-                    Label("回复", systemImage: "arrowshape.turn.up.left")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(NoveliaStyle.brandGreen)
+            if auth.username != nil, comment.status == 0 {
+                commentActions(comment, replyTarget: comment)
             }
 
-            if !visibleReplies.isEmpty {
+            let filteredReplies = visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }
+            if !filteredReplies.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(visibleReplies) { reply in
+                    ForEach(filteredReplies) { reply in
                         HStack(alignment: .top, spacing: 8) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(NoveliaStyle.brandGreen.opacity(0.35))
@@ -216,6 +235,9 @@ struct NovelCommentsView: View {
                                 ForumMarkdownBody(markdown: reply.content, mode: .comment)
                                     .font(NoveliaStyle.fontFootnote)
                                     .lineSpacing(3)
+                                if auth.username != nil, reply.status == 0 {
+                                    commentActions(reply, replyTarget: comment)
+                                }
                             }
                         }
                         .foregroundStyle(NoveliaStyle.ink)
@@ -273,10 +295,19 @@ struct NovelCommentsView: View {
         defer { isSending = false }
         do {
             let api = services.api.bookComments
-            try await api.postNovelComment(subjectKey: subjectKey, content: content, rootID: replyRoot?.id)
+            let wasEditing = editing != nil
+            if let editing {
+                guard canModify(editing) else { throw NoveliaAPIError.invalidInput("评论修改时限已过。") }
+                _ = try await api.updateNovelComment(id: editing.id, content: content)
+            } else {
+                try await api.postNovelComment(subjectKey: subjectKey, content: content, rootID: replyRoot?.id)
+            }
             draft = ""
             replyRoot = nil
-            await loadComments(page: 1)
+            editing = nil
+            extraReplies.removeAll()
+            replyPaging.removeAll()
+            await loadComments(page: wasEditing ? page : 1)
         } catch {
             sendError = error.localizedDescription
         }
@@ -303,6 +334,64 @@ struct NovelCommentsView: View {
         } catch {
             sendError = error.localizedDescription
         }
+    }
+
+    private var viewer: NoveliaAccountClaims? {
+        auth.accessToken.flatMap(NoveliaAccountClaims.parse)
+    }
+
+    private func canModify(_ comment: NoveliaComment) -> Bool {
+        guard let created = NovelCommentModeration.createdDate(from: comment.createdAt) else {
+            return viewer?.role == "admin"
+        }
+        let userID = viewer?.userID ?? (viewer?.username == comment.authorUsername ? comment.authorId : nil)
+        return NovelCommentModeration.canModify(
+            authorID: comment.authorId, createdAt: created,
+            viewerUserID: userID, viewerRole: viewer?.role)
+    }
+
+    private func commentActions(_ comment: NoveliaComment, replyTarget: NoveliaComment) -> some View {
+        HStack(spacing: 14) {
+            Button { replyRoot = replyTarget; editing = nil } label: {
+                Label("回复", systemImage: "arrowshape.turn.up.left")
+            }
+            if canModify(comment) {
+                Button {
+                    editing = comment
+                    replyRoot = nil
+                    draft = comment.content
+                } label: { Label("编辑", systemImage: "pencil") }
+                Button { pendingDelete = comment } label: { Label("删除", systemImage: "trash") }
+            }
+            if viewer?.userID != comment.authorId && viewer?.username != comment.authorUsername {
+                Button { pendingBlock = comment } label: { Label("屏蔽", systemImage: "hand.raised") }
+            }
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .buttonStyle(.plain)
+        .foregroundStyle(NoveliaStyle.brandGreen)
+    }
+
+    @MainActor
+    private func delete(_ comment: NoveliaComment) async {
+        pendingDelete = nil
+        guard canModify(comment) else { sendError = "评论删除时限已过。"; return }
+        do {
+            try await services.api.bookComments.deleteNovelComment(id: comment.id)
+            extraReplies.removeAll()
+            replyPaging.removeAll()
+            await loadComments(page: page)
+        } catch { sendError = error.localizedDescription }
+    }
+
+    @MainActor
+    private func block(_ comment: NoveliaComment) async {
+        pendingBlock = nil
+        do {
+            try await services.api.bookComments.setNovelCommentAuthorBlocked(userID: comment.authorId, blocked: true)
+            hiddenAuthors.insert(comment.authorId)
+            await loadComments(page: page)
+        } catch { sendError = error.localizedDescription }
     }
 
     private func formattedDate(_ value: String) -> String {

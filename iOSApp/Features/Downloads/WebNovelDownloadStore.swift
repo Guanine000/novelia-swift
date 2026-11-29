@@ -84,6 +84,7 @@ final class WebNovelDownloadStore: ObservableObject {
     }
 
     func download(_ novel: Novel, mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?,
+                  file: WebNovelFileDownload? = nil,
                   prepareForIntake: @MainActor (URL) async throws -> URL?) async -> Bool {
         guard novel.isRemote,
               let providerId = novel.providerId,
@@ -97,22 +98,35 @@ final class WebNovelDownloadStore: ObservableObject {
         do {
             try await loadIfNeeded()
             try Task.checkCancellation()
-            let effectiveSource = mode == .original ? nil : translationSource
-            let filename = Self.websiteDownloadFilename(title: novel.title, mode: mode,
-                                                         translationSource: effectiveSource)
+            let request = file ?? WebNovelFileDownload.legacy(mode: mode, translationSource: translationSource)
+            let effectiveSource = request.effectiveTranslations.first
+            let filename = file == nil
+                ? Self.websiteDownloadFilename(title: novel.title, mode: mode, translationSource: effectiveSource)
+                : request.filename(chineseTitle: novel.title, japaneseTitle: novel.originalTitle)
             let staging = fileManager.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? fileManager.removeItem(at: staging) }
             let downloaded = staging.appendingPathComponent(filename)
-            try await api.downloadWebNovelEPUB(
-                to: downloaded,
-                providerId: providerId,
-                novelId: novelId,
-                title: novel.title,
-                translationSource: effectiveSource,
-                mode: mode
-            )
+            if file == nil {
+                try await api.downloadWebNovelEPUB(
+                    to: downloaded,
+                    providerId: providerId,
+                    novelId: novelId,
+                    title: novel.title,
+                    translationSource: effectiveSource,
+                    mode: mode
+                )
+            } else {
+                try await api.downloadWebNovelFile(
+                    to: downloaded,
+                    providerId: providerId,
+                    novelId: novelId,
+                    title: novel.title,
+                    japaneseTitle: novel.originalTitle,
+                    request: request
+                )
+            }
             progress[novel.id] = WebNovelDownloadProgress(completed: 1, total: 1)
 
             guard let prepared = try await prepareForIntake(downloaded) else { return false }
@@ -126,8 +140,12 @@ final class WebNovelDownloadStore: ObservableObject {
                 fileFilename: dataURL.lastPathComponent,
                 downloadedAt: Date(),
                 translationSource: effectiveSource,
-                downloadMode: mode,
-                fileFormat: .epub
+                downloadMode: request.mode,
+                fileFormat: request.fileType == .txt ? .txt : .epub,
+                downloadTranslations: file == nil ? nil : request.effectiveTranslations,
+                downloadTranslationsMode: file == nil ? nil : request.translationsMode,
+                downloadBilingualOrder: file == nil ? nil : request.bilingualOrder,
+                downloadFilenameLanguage: file == nil ? nil : request.filenameLanguage
             )
             let old: DownloadedWebNovel?
             do {
@@ -152,7 +170,7 @@ final class WebNovelDownloadStore: ObservableObject {
     /// 提交时复核旧记录，防止网络等待期间的删除或移动被重新添加；失败仅清理新临时文件。
     @discardableResult
     func updateEPUB(_ book: DownloadedWebNovel, configuration: WebNovelEPUBUpdateConfiguration? = nil) async throws -> Bool {
-        guard book.novel.isRemote, book.resolvedFileFormat == .epub,
+        guard book.novel.isRemote, book.resolvedFileFormat == .epub || book.generatedFileDownload?.fileType == .txt,
               let provider = book.novel.providerId, let novel = book.novel.novelId else {
             throw WebNovelEPUBUpdateError.unavailable
         }
@@ -166,14 +184,22 @@ final class WebNovelDownloadStore: ObservableObject {
         errors[book.id] = nil
         defer { progress[book.id] = nil }
         let source = selected.effectiveSource
-        let destination = uniqueDestination(for: Self.websiteDownloadFilename(title: book.novel.title,
-                                         mode: selected.mode, translationSource: source))
+        let generated = book.generatedFileDownload
+        let filename = generated?.filename(chineseTitle: book.novel.title, japaneseTitle: book.novel.originalTitle)
+            ?? Self.websiteDownloadFilename(title: book.novel.title, mode: selected.mode, translationSource: source)
+        let destination = uniqueDestination(for: filename)
         var committed = false
         defer { if !committed { try? fileManager.removeItem(at: destination) } }
         do {
             try Task.checkCancellation()
-            try await api.downloadWebNovelEPUB(to: destination, providerId: provider, novelId: novel,
-                                             title: book.novel.title, translationSource: source, mode: selected.mode)
+            if let generated {
+                try await api.downloadWebNovelFile(to: destination, providerId: provider, novelId: novel,
+                                                    title: book.novel.title, japaneseTitle: book.novel.originalTitle,
+                                                    request: generated)
+            } else {
+                try await api.downloadWebNovelEPUB(to: destination, providerId: provider, novelId: novel,
+                                                 title: book.novel.title, translationSource: source, mode: selected.mode)
+            }
             try Task.checkCancellation()
             let oldURL = fileURL(for: book)
             let same = try await Task.detached(priority: .utility) {
@@ -186,16 +212,24 @@ final class WebNovelDownloadStore: ObservableObject {
                     try await commit { records in
                         guard let index = records.firstIndex(where: { $0.id == book.id }), records[index] == book else { throw WebNovelEPUBUpdateError.changed }
                         records[index] = DownloadedWebNovel(novel: book.novel, fileFilename: book.fileFilename,
-                            downloadedAt: book.downloadedAt, translationSource: source, downloadMode: selected.mode, fileFormat: book.fileFormat)
+                            downloadedAt: book.downloadedAt, translationSource: source, downloadMode: selected.mode, fileFormat: book.fileFormat,
+                            downloadTranslations: book.downloadTranslations, downloadTranslationsMode: book.downloadTranslationsMode,
+                            downloadBilingualOrder: book.downloadBilingualOrder, downloadFilenameLanguage: book.downloadFilenameLanguage)
                     }
                 }
                 return false
             }
-            try await prepareEPUBUpdate(book, oldURL, destination)
+            if generated?.fileType != .txt {
+                try await prepareEPUBUpdate(book, oldURL, destination)
+            }
             try Task.checkCancellation()
             let updated = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
                                             downloadedAt: Date(), translationSource: source,
-                                            downloadMode: selected.mode, fileFormat: .epub)
+                                            downloadMode: selected.mode, fileFormat: generated?.fileType == .txt ? .txt : .epub,
+                                            downloadTranslations: book.downloadTranslations,
+                                            downloadTranslationsMode: book.downloadTranslationsMode,
+                                            downloadBilingualOrder: book.downloadBilingualOrder,
+                                            downloadFilenameLanguage: book.downloadFilenameLanguage)
             try await commit { records in
                 guard let index = records.firstIndex(where: { $0.id == book.id }), records[index] == book else {
                     throw WebNovelEPUBUpdateError.changed
@@ -232,7 +266,11 @@ final class WebNovelDownloadStore: ObservableObject {
         let record = DownloadedWebNovel(novel: novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.sourceWebNovel?.downloadedAt ?? book.addedAt,
             translationSource: book.sourceWebNovel?.translationSource,
-            downloadMode: book.sourceWebNovel?.downloadMode, fileFormat: format)
+            downloadMode: book.sourceWebNovel?.downloadMode, fileFormat: format,
+            downloadTranslations: book.sourceWebNovel?.downloadTranslations,
+            downloadTranslationsMode: book.sourceWebNovel?.downloadTranslationsMode,
+            downloadBilingualOrder: book.sourceWebNovel?.downloadBilingualOrder,
+            downloadFilenameLanguage: book.sourceWebNovel?.downloadFilenameLanguage)
         do {
             try await commit { records in
                 guard !records.contains(where: { $0.id == novel.id }) else { throw WebNovelMoveError.alreadyExists }
@@ -269,7 +307,9 @@ final class WebNovelDownloadStore: ObservableObject {
         try await syncFileCopier.copy(from: source, to: destination)
         let restored = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.downloadedAt, translationSource: book.translationSource,
-            downloadMode: book.downloadMode, fileFormat: book.fileFormat)
+            downloadMode: book.downloadMode, fileFormat: book.fileFormat,
+            downloadTranslations: book.downloadTranslations, downloadTranslationsMode: book.downloadTranslationsMode,
+            downloadBilingualOrder: book.downloadBilingualOrder, downloadFilenameLanguage: book.downloadFilenameLanguage)
         do {
             try await commit { records in
                 guard !records.contains(where: { $0.id == book.id }) else { throw CocoaError(.fileWriteFileExists) }
@@ -288,7 +328,9 @@ final class WebNovelDownloadStore: ObservableObject {
         try await syncFileCopier.copy(from: source, to: destination)
         let replacement = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.downloadedAt, translationSource: book.translationSource,
-            downloadMode: book.downloadMode, fileFormat: book.fileFormat)
+            downloadMode: book.downloadMode, fileFormat: book.fileFormat,
+            downloadTranslations: book.downloadTranslations, downloadTranslationsMode: book.downloadTranslationsMode,
+            downloadBilingualOrder: book.downloadBilingualOrder, downloadFilenameLanguage: book.downloadFilenameLanguage)
         do {
             if old.novel.isRemote, old.resolvedFileFormat == .epub, book.resolvedFileFormat == .epub {
                 try await prepareEPUBUpdate(old, fileURL(for: old), destination)

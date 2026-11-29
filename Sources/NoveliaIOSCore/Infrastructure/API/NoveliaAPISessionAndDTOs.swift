@@ -103,6 +103,7 @@ public enum NoveliaAPIError: LocalizedError {
     case decoding(String)
     case unsupportedWenkuOriginalDownload
     case notEPUB
+    case notGeneratedFile(String)
 
     public var errorDescription: String? {
         switch self {
@@ -111,6 +112,7 @@ public enum NoveliaAPIError: LocalizedError {
         case let .invalidInput(message): return message
         case .unsupportedWenkuOriginalDownload: return "Novelia 上游暂不支持单独下载文库原文 EPUB。"
         case .notEPUB: return "服务器返回的不是有效的 EPUB 文件，请稍后重试。"
+        case let .notGeneratedFile(message): return message
         case let .httpStatus(status, message):
             if let message, !message.isEmpty { return "Novelia API 错误（HTTP \(status)）：\(message)" }
             return "Novelia API 错误（HTTP \(status)）。"

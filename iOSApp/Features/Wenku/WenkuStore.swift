@@ -115,16 +115,38 @@ final class WenkuStore: ObservableObject {
             return WenkuNovelOutline(id: item.id, title: item.title, titleZh: item.titleZh, cover: item.cover, favored: folder)
         }
     }
+
+    func createFolder(title: String) async throws {
+        guard folders.count < 20 else { throw WenkuStoreError.folderLimit }
+        let id = try await favoritesAPI.createCloudWenkuFavoriteFolder(title: title)
+        folders.append(NoveliaCloudFolder(id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
+        favoriteErrorMessage = nil
+    }
+
+    func renameFolder(id: String, title: String) async throws {
+        try await favoritesAPI.renameCloudWenkuFavoriteFolder(id: id, title: title)
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        folders = folders.map { $0.id == id ? NoveliaCloudFolder(id: id, title: trimmed) : $0 }
+        favoriteErrorMessage = nil
+    }
+
+    func deleteFolder(id: String, account: String?) async throws {
+        try await favoritesAPI.deleteCloudWenkuFavoriteFolder(id: id)
+        folders.removeAll { $0.id == id }
+        await refreshFavorites(account: account)
+    }
 }
 
 private enum WenkuStoreError: LocalizedError {
     case favoriteFolderUnavailable
     case noFavoriteFolder
+    case folderLimit
 
     var errorDescription: String? {
         switch self {
         case .favoriteFolderUnavailable: "找不到这本文库小说所在的收藏夹，请刷新后重试。"
         case .noFavoriteFolder: "账号没有可用的文库收藏夹。"
+        case .folderLimit: "收藏夹最多只能创建20个。"
         }
     }
 }

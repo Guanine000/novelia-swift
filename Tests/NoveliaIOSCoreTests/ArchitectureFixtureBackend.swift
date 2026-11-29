@@ -112,15 +112,30 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func removeCloudFavorite(providerId: String, novelId: String, folderId: String) async throws { try mark("removeCloudFavorite"); favorite = false }
     func addCloudWenkuFavorite(novelId: String, folderId: String) async throws { try mark("addCloudWenkuFavorite"); wenkuFavorite = true }
     func removeCloudWenkuFavorite(novelId: String, folderId: String) async throws { try mark("removeCloudWenkuFavorite"); wenkuFavorite = false }
+    func createCloudFavoriteFolder(title: String) async throws -> String { try mark("createCloudFavoriteFolder"); return "created" }
+    func renameCloudFavoriteFolder(id: String, title: String) async throws { try mark("renameCloudFavoriteFolder") }
+    func deleteCloudFavoriteFolder(id: String) async throws { try mark("deleteCloudFavoriteFolder") }
+    func createCloudWenkuFavoriteFolder(title: String) async throws -> String { try mark("createCloudWenkuFavoriteFolder"); return "created" }
+    func renameCloudWenkuFavoriteFolder(id: String, title: String) async throws { try mark("renameCloudWenkuFavoriteFolder") }
+    func deleteCloudWenkuFavoriteFolder(id: String) async throws { try mark("deleteCloudWenkuFavoriteFolder") }
     func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem] { try mark("cloudReadingHistory"); return [NoveliaCloudReadingHistoryItem(novel: novel(), lastReadAt: 1)] }
     func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws { try mark("updateWebReadingHistory") }
     func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail { try mark("novelForContinuation"); return NoveliaCloudNovelDetail(novel: novel(), lastReadChapterID: "1") }
+    func readingHistoryPaused() async throws -> Bool { try mark("readingHistoryPaused"); return false }
+    func setReadingHistoryPaused(_ paused: Bool) async throws { try mark("setReadingHistoryPaused") }
+    func clearReadingHistory() async throws { try mark("clearReadingHistory") }
+    func deleteReadingHistory(providerId: String, novelId: String) async throws { try mark("deleteReadingHistory") }
     func downloadWebNovelEPUB(to destinationURL: URL, providerId: String, novelId: String, title: String,
                              translationSource: NovelTranslationSource?, mode: WebNovelDownloadMode) async throws {
         try mark("downloadWebNovelEPUB")
         let file: URL
         if (calls["downloadWebNovelEPUB"] ?? 0) > 1, let updatedSampleFile { file = try await updatedSampleFile() }
         else { file = try await sampleFile() }
+        try FileManager.default.copyItem(at: file, to: destinationURL)
+    }
+    func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
+        try mark("downloadWebNovelFile")
+        let file = try await sampleFile()
         try FileManager.default.copyItem(at: file, to: destinationURL)
     }
     func downloadWenkuEPUB(to destinationURL: URL, novelId: String, volumeId: String, mode: WenkuEPUBMode,
@@ -138,6 +153,14 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
             createdAt: "2026-10-14T00:00:00Z", updatedAt: "2026-10-14T00:00:00Z", replyCount: 0)
         bookComments.append(comment); return comment
     }
+    func updateNovelComment(id: Int, content: String) async throws -> NoveliaComment {
+        try mark("updateNovelComment")
+        return NoveliaComment(id: id, subjectKey: "subject", rootId: nil, content: content, authorId: 1,
+                              authorUsername: Self.username, status: 0, createdAt: "2026-10-14T00:00:00Z",
+                              updatedAt: "2026-10-14T00:00:00Z", replyCount: 0)
+    }
+    func deleteNovelComment(id: Int) async throws { try mark("deleteNovelComment") }
+    func setNovelCommentAuthorBlocked(userID: Int, blocked: Bool) async throws { try mark("setNovelCommentAuthorBlocked") }
     func categories() async throws -> [ForumCategory] { try mark("categories"); return try decode([["id": 1, "slug": "novel", "tags": []]], as: [ForumCategory].self) }
     func posts(page: Int, pageSize: Int, category: String, query: String, sort: ForumSort,
                tagID: Int64?, source: ForumFeedSource) async throws -> ForumPage<ForumPost> {
@@ -170,5 +193,7 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func createPost(categoryID: Int64, title: String, content: String, tagIDs: [Int64]) async throws -> ForumPost { try mark("createPost"); postTitle = title; postContent = content; return try postModel() }
     func updatePost(id: Int64, categoryID: Int64, title: String, content: String, tagIDs: [Int64]) async throws -> ForumPost { try mark("updatePost"); postTitle = title; postContent = content; return try postModel(id: id) }
     func setFavorite(postID: Int64, isFavorite: Bool) async throws { try mark("setFavorite"); postFavorite = isFavorite }
+    func accountStrikes(page: Int) async throws -> ForumStrikePage { try mark("accountStrikes"); return ForumStrikePage(total: 0, items: []) }
+    func markAccountStrikesRead(throughID: Int64) async throws -> ForumStrikeReadState { try mark("markAccountStrikesRead"); return ForumStrikeReadState(hasUnread: false) }
 }
 #endif

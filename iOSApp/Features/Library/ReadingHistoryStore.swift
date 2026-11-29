@@ -10,6 +10,7 @@ final class ReadingHistoryStore: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var canLoadMore = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var isPaused = false
 
     private let api: any ReadingHistoryService
     private let session: any AccountSessionProviding
@@ -32,6 +33,7 @@ final class ReadingHistoryStore: ObservableObject {
 
         guard let account, !account.isEmpty else {
             items = []
+            isPaused = false
             isLoading = false
             isLoadingMore = false
             canLoadMore = false
@@ -50,8 +52,12 @@ final class ReadingHistoryStore: ObservableObject {
 
         do {
             let api = try service(for: account)
-            let fetched = try await api.cloudReadingHistory(page: 0)
+            async let fetchedItems = api.cloudReadingHistory(page: 0)
+            async let paused: Bool? = try? await api.readingHistoryPaused()
+            let fetched = try await fetchedItems
+            let historyPaused = await paused
             guard generation == refreshGeneration, activeAccount == account else { return }
+            if let historyPaused { isPaused = historyPaused }
             items = deduplicated(fetched)
             nextPage = 1
             canLoadMore = fetched.count == 20
@@ -85,6 +91,34 @@ final class ReadingHistoryStore: ObservableObject {
             guard generation == refreshGeneration, activeAccount == account else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    func setPaused(_ paused: Bool, account: String) async throws {
+        try await service(for: account).setReadingHistoryPaused(paused)
+        guard activeAccount == account else { return }
+        isPaused = paused
+        errorMessage = nil
+    }
+
+    func clear(account: String) async throws {
+        try await service(for: account).clearReadingHistory()
+        guard activeAccount == account else { return }
+        items = []
+        canLoadMore = false
+        nextPage = 0
+        saveCache([], for: account)
+        errorMessage = nil
+    }
+
+    func delete(_ item: NoveliaCloudReadingHistoryItem, account: String) async throws {
+        guard let providerId = item.novel.providerId, let novelId = item.novel.novelId else {
+            throw NoveliaReadingHistoryError.unsupportedNovel
+        }
+        try await service(for: account).deleteReadingHistory(providerId: providerId, novelId: novelId)
+        guard activeAccount == account else { return }
+        items.removeAll { $0.id == item.id }
+        saveCache(items, for: account)
+        errorMessage = nil
     }
 
     func recordRead(novel: Novel, chapterId: String, account: String?) async {

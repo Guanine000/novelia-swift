@@ -28,6 +28,8 @@ private struct CloudLoginPrompt: View {
 struct CloudReadingHistoryListView: View {
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var readingHistory: ReadingHistoryStore
+    @State private var confirmsClear = false
+    @State private var actionError: String?
 
     var body: some View {
         ScrollView {
@@ -38,7 +40,12 @@ struct CloudReadingHistoryListView: View {
                 } else if readingHistory.items.isEmpty && readingHistory.isLoading {
                     HStack { Spacer(); ProgressView("正在加载阅读历史…"); Spacer() }
                         .padding(.vertical, 28)
-                } else if readingHistory.items.isEmpty {
+                } else if readingHistory.isPaused {
+                    Label("阅读历史上报已暂停。继续记录后，新的阅读才会写入云端。", systemImage: "pause.circle")
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.muted)
+                }
+                if readingHistory.items.isEmpty && !readingHistory.isLoading && auth.username != nil {
                     CompatUnavailable {
                         Label("暂无阅读历史", systemImage: "clock")
                     } description: {
@@ -56,12 +63,28 @@ struct CloudReadingHistoryListView: View {
                             NovelRow(novel: item.novel)
                         }
                         .buttonStyle(.plain)
-                        if let timestamp = item.lastReadAt, timestamp > 0 {
-                            Text(Self.relativeDate(timestamp))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NoveliaStyle.muted)
-                                .padding(.leading, 12)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                deleteHistoryItem(item)
+                            } label: { Label("删除记录", systemImage: "trash") }
                         }
+                        HStack {
+                            if let timestamp = item.lastReadAt, timestamp > 0 {
+                                Text(Self.relativeDate(timestamp))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.muted)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                deleteHistoryItem(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(NoveliaStyle.muted)
+                        }
+                        .padding(.horizontal, 12)
                     }
                 }
 
@@ -112,7 +135,49 @@ struct CloudReadingHistoryListView: View {
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("最近阅读")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if auth.username != nil {
+                    Menu {
+                        Button(readingHistory.isPaused ? "继续记录" : "暂停记录") {
+                            guard let account = auth.username else { return }
+                            Task {
+                                do { try await readingHistory.setPaused(!readingHistory.isPaused, account: account) }
+                                catch { actionError = error.localizedDescription }
+                            }
+                        }
+                        Button("清空历史", role: .destructive) { confirmsClear = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("阅读历史操作")
+                }
+            }
+        }
+        .alert("清空云端阅读历史？", isPresented: $confirmsClear) {
+            Button("清空", role: .destructive) {
+                guard let account = auth.username else { return }
+                Task {
+                    do { try await readingHistory.clear(account: account) }
+                    catch { actionError = error.localizedDescription }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("这会删除账号在网页端的全部网络小说阅读历史。")
+        }
+        .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            Button("好", role: .cancel) { actionError = nil }
+        } message: { Text(actionError ?? "") }
         .task(id: auth.username) { await readingHistory.refresh(account: auth.username) }
+    }
+
+    private func deleteHistoryItem(_ item: NoveliaCloudReadingHistoryItem) {
+        guard let account = auth.username else { return }
+        Task {
+            do { try await readingHistory.delete(item, account: account) }
+            catch { actionError = error.localizedDescription }
+        }
     }
 }
 
@@ -120,6 +185,7 @@ struct CloudReadingHistoryListView: View {
 struct CloudFavoritesListView: View {
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var favorites: FavoritesStore
+    @State private var showsFolders = false
 
     var body: some View {
         ScrollView {
@@ -178,7 +244,84 @@ struct CloudFavoritesListView: View {
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("网页收藏")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if auth.username != nil {
+                    Button("收藏夹") { showsFolders = true }
+                }
+            }
+        }
+        .sheet(isPresented: $showsFolders) {
+            CloudFolderEditor(folders: favorites.folders,
+                              create: { try await favorites.createFolder(title: $0, account: auth.username ?? "") },
+                              rename: { try await favorites.renameFolder(id: $0, title: $1, account: auth.username ?? "") },
+                              delete: { try await favorites.deleteFolder(id: $0, account: auth.username ?? "") })
+        }
         .task(id: auth.username) { await favorites.refresh(account: auth.username) }
+    }
+}
+
+struct CloudFolderEditor: View {
+    let folders: [NoveliaCloudFolder]
+    let create: (String) async throws -> Void
+    let rename: (String, String) async throws -> Void
+    let delete: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var renaming: NoveliaCloudFolder?
+    @State private var renameTitle = ""
+    @State private var errorMessage: String?
+    @State private var isBusy = false
+
+    var body: some View {
+        CompatNavigationStack {
+            Form {
+                Section("新建") {
+                    TextField("收藏夹名称", text: $title)
+                    Button("创建") { Task { await run { try await create(title); title = "" } } }
+                        .disabled(isBusy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Section("已有收藏夹") {
+                    if folders.isEmpty { Text("还没有收藏夹") }
+                    ForEach(folders) { folder in
+                        HStack {
+                            Text(folder.title)
+                            Spacer()
+                            if folder.id == "default" {
+                                Text("默认").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            Button("重命名") { renaming = folder; renameTitle = folder.title }.tint(NoveliaStyle.brandGreen)
+                            if folder.id != "default" {
+                                Button("删除", role: .destructive) { Task { await run { try await delete(folder.id) } } }
+                            }
+                        }
+                    }
+                }
+                if let errorMessage {
+                    Section { Text(errorMessage).foregroundStyle(NoveliaStyle.danger) }
+                }
+            }
+            .navigationTitle("收藏夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .alert("重命名收藏夹", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("名称", text: $renameTitle)
+                Button("保存") {
+                    guard let folder = renaming else { return }
+                    Task { await run { try await rename(folder.id, renameTitle) } }
+                }
+                Button("取消", role: .cancel) { renaming = nil }
+            }
+        }
+    }
+
+    private func run(_ work: () async throws -> Void) async {
+        isBusy = true
+        defer { isBusy = false }
+        do { try await work(); errorMessage = nil }
+        catch { errorMessage = error.localizedDescription }
     }
 }
 

@@ -535,14 +535,40 @@ struct NovelDetailView: View {
     }
 }
 
+private enum WebNovelDownloadLanguage: String, CaseIterable, Identifiable {
+    case original, chinese, chineseThenJapanese, japaneseThenChinese
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .original: "原文"
+        case .chinese: "中文"
+        case .chineseThenJapanese: "中日"
+        case .japaneseThenChinese: "日中"
+        }
+    }
+    var mode: WebNovelDownloadMode {
+        switch self {
+        case .original: .original
+        case .chinese: .translated
+        case .chineseThenJapanese, .japaneseThenChinese: .bilingual
+        }
+    }
+    var order: WebNovelBilingualFileOrder {
+        self == .japaneseThenChinese ? .japaneseThenChinese : .chineseThenJapanese
+    }
+}
+
 private struct WebNovelDownloadSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var downloads: WebNovelDownloadStore
     let novel: Novel
     let availableSources: [NovelTranslationSource]
 
-    @State private var selectedMode: WebNovelDownloadMode
-    @State private var selectedSourceRaw: String
+    @State private var language: WebNovelDownloadLanguage
+    @State private var selectedSources: [NovelTranslationSource]
+    @State private var translationsMode: WebNovelTranslationsPackaging = .priority
+    @State private var fileType: WebNovelGeneratedFileKind = .epub
+    @State private var chineseFilename = true
     @State private var isDownloading = false
     @State private var didFinish = false
     @State private var downloadTask: Task<Void, Never>?
@@ -551,20 +577,20 @@ private struct WebNovelDownloadSheet: View {
     init(novel: Novel, availableSources: [NovelTranslationSource]) {
         self.novel = novel
         self.availableSources = availableSources
-        _selectedMode = State(initialValue: availableSources.isEmpty ? .original : .translated)
-        let preferredSource = UserDefaults.standard.string(forKey: SettingsKey.readerTranslationSource)
-        let initialSource = preferredSource.flatMap { value in
-            availableSources.first(where: { $0.rawValue == value })?.rawValue
-        } ?? availableSources.first?.rawValue ?? "original"
-        _selectedSourceRaw = State(initialValue: initialSource)
+        _language = State(initialValue: availableSources.isEmpty ? .original : .chineseThenJapanese)
+        let preferred = NovelTranslationSource.allCases.filter { availableSources.contains($0) }
+        _selectedSources = State(initialValue: preferred)
     }
 
-    private var selectedSource: NovelTranslationSource? {
-        NovelTranslationSource(rawValue: selectedSourceRaw)
-    }
-
-    private var effectiveSource: NovelTranslationSource? {
-        selectedMode == .original ? nil : selectedSource
+    private var fileRequest: WebNovelFileDownload {
+        WebNovelFileDownload(
+            mode: language.mode,
+            translations: language == .original ? [] : selectedSources,
+            translationsMode: translationsMode,
+            bilingualOrder: language.order,
+            fileType: fileType,
+            filenameLanguage: chineseFilename ? .chinese : .japanese
+        )
     }
 
     private var progress: WebNovelDownloadProgress? { downloads.progress[novel.id] }
@@ -578,28 +604,65 @@ private struct WebNovelDownloadSheet: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("语言") {
-                    Picker("下载内容", selection: $selectedMode) {
-                        ForEach(WebNovelDownloadMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                                .disabled(mode != .original && availableSources.isEmpty)
+                    Picker("语言", selection: $language) {
+                        ForEach(WebNovelDownloadLanguage.allCases) { item in
+                            Text(item.title).tag(item)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .disabled(isDownloading)
-                    if selectedMode != .original {
-                        Picker("译源", selection: $selectedSourceRaw) {
-                            ForEach(availableSources) { source in
-                                let count = novel.translationChapterCounts?[source] ?? 0
-                                Text("\(source.title)（\(count) 章）").tag(source.rawValue)
-                            }
-                        }
-                        .disabled(isDownloading)
-                        Text(selectedMode == .bilingual
-                             ? "双语文件会同时包含原文和所选译源的译文。"
-                             : "下载文件只包含所选译源的译文。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                    .disabled(isDownloading || availableSources.isEmpty)
+                    if availableSources.isEmpty {
+                        Text("这本书还没有译文，只能下载原文。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                if language != .original {
+                    Section("翻译") {
+                        Picker("打包方式", selection: $translationsMode) {
+                            Text("优先").tag(WebNovelTranslationsPackaging.priority)
+                            Text("并列").tag(WebNovelTranslationsPackaging.parallel)
+                        }
+                        .pickerStyle(.segmented)
+                        ForEach(availableSources) { source in
+                            let selected = selectedSources.contains(source)
+                            let count = novel.translationChapterCounts?[source] ?? 0
+                            HStack {
+                                Button {
+                                    if selected { selectedSources.removeAll { $0 == source } }
+                                    else { selectedSources.append(source) }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        Text("\(source.title)（\(count) 章）")
+                                        Spacer()
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                if selected, let index = selectedSources.firstIndex(of: source) {
+                                    Button { moveSource(from: index, by: -1) } label: { Image(systemName: "chevron.up") }
+                                        .disabled(index == 0)
+                                    Button { moveSource(from: index, by: 1) } label: { Image(systemName: "chevron.down") }
+                                        .disabled(index == selectedSources.count - 1)
+                                }
+                            }
+                        }
+                        Text(translationsMode == .parallel
+                             ? "并列会按上面的顺序写入每个所选译源。中日是译文在前，日中是原文在前。"
+                             : "优先按上面的顺序选用第一个已有译文。中日是译文在前，日中是原文在前。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .disabled(isDownloading)
+                }
+                Section("文件") {
+                    Picker("文件", selection: $fileType) {
+                        Text("EPUB").tag(WebNovelGeneratedFileKind.epub)
+                        Text("TXT").tag(WebNovelGeneratedFileKind.txt)
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("中文文件名", isOn: $chineseFilename)
+                    Text("关闭后使用日文标题。官网生成的 EPUB 和 TXT 仍把插图标记写成原文，不嵌入图片。某些 EPUB 阅读器无法正确显示日文段落的浅色字体。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .disabled(isDownloading)
                 if let progress {
                     Section("下载进度") {
                         ProgressView(value: progress.fraction)
@@ -611,16 +674,21 @@ private struct WebNovelDownloadSheet: View {
                     Section { Text("下载失败：\(error)").font(.footnote).foregroundStyle(NoveliaStyle.danger) }
                 }
                 if didFinish {
-                    Section { Label("\(selectedMode.title) EPUB 下载完成，可在“书库”中阅读或导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                    Section { Label("\(fileType.title) 下载完成，可在“书库”中阅读或导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                 }
                 Section {
                     Button {
                         isDownloading = true
                         didFinish = false
                         downloadTask = Task {
-                            didFinish = await downloads.download(novel, mode: selectedMode,
-                                                                 translationSource: effectiveSource,
-                                                                 prepareForIntake: intake.preparedFile)
+                            let request = fileRequest
+                            didFinish = await downloads.download(novel, mode: request.mode,
+                                                                 translationSource: request.effectiveTranslations.first,
+                                                                 file: request,
+                                                                 prepareForIntake: { url in
+                                                                     if request.fileType == .txt { return url }
+                                                                     return try await intake.preparedFile(at: url)
+                                                                 })
                             isDownloading = false
                             downloadTask = nil
                         }
@@ -631,7 +699,7 @@ private struct WebNovelDownloadSheet: View {
                             Spacer()
                         }
                     }
-                    .disabled(isDownloading || progress != nil || (selectedMode != .original && effectiveSource == nil))
+                    .disabled(isDownloading || progress != nil || !fileRequest.isValid || (language != .original && availableSources.isEmpty))
                 }
             }
             .downloadedEPUBIntakeAlert(intake)
@@ -645,5 +713,11 @@ private struct WebNovelDownloadSheet: View {
                 ToolbarItem(placement: .compatTopBarLeading) { Button("关闭") { dismiss() } }
             }
         }
+    }
+
+    private func moveSource(from index: Int, by offset: Int) {
+        let target = index + offset
+        guard selectedSources.indices.contains(index), selectedSources.indices.contains(target) else { return }
+        selectedSources.swapAt(index, target)
     }
 }

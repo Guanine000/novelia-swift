@@ -556,7 +556,7 @@ struct LibraryBookActionDialogs: ViewModifier {
                 if actions.updatingNovelID != nil {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("正在获取并更新 EPUB…").font(.subheadline)
+                        Text("正在获取并更新书籍…").font(.subheadline)
                         Spacer()
                         Button("取消") { actions.epubUpdateTask?.cancel() }
                     }
@@ -599,13 +599,16 @@ struct LibraryBookActionDialogs: ViewModifier {
             .alert("更新到最新章节？", isPresented: .init(get: { actions.pendingEPUBUpdate != nil },
                 set: { if !$0 { actions.pendingEPUBUpdate = nil } }),
                 presenting: actions.pendingEPUBUpdate) { book in
-                Button(book.epubUpdateConfiguration == nil ? "选择语言和译源" : "重新获取并更新 EPUB") { updateEPUB(book) }
+                let formatName = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
+                Button(book.epubUpdateConfiguration == nil ? "选择语言和译源" : "重新获取并更新 \(formatName)") { updateEPUB(book) }
                 Button("取消", role: .cancel) { actions.pendingEPUBUpdate = nil }
             } message: { book in
                 if book.epubUpdateConfiguration == nil {
                     Text("这本书缺少历史下载设置，下一步请选择语言模式和译源。确认后才会下载，取消不会修改原书。")
+                } else if book.resolvedFileFormat == .txt {
+                    Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 TXT，成功后替换本机旧文件；失败或取消会保留旧文件。更新后可再进行 WebDAV 同步。")
                 } else {
-                Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 EPUB，成功后替换本机旧文件；失败或取消会保留旧文件。阅读位置和书签按章节路径尝试承接，目录被改动时可能需要重新定位。更新后可再进行 WebDAV 同步。")
+                    Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 EPUB，成功后替换本机旧文件；失败或取消会保留旧文件。阅读位置和书签按章节路径尝试承接，目录被改动时可能需要重新定位。更新后可再进行 WebDAV 同步。")
                 }
             }
             .alert("从 WebDAV 获取新版 EPUB？", isPresented: .init(get: { actions.pendingCloudEPUBUpdate != nil },
@@ -616,7 +619,7 @@ struct LibraryBookActionDialogs: ViewModifier {
             } message: { _ in
                 Text("请先在持有新版的设备上同步。将使用 WebDAV 保存的 EPUB、译源及语言模式，成功后替换本机旧版，按章节路径承接本机状态并合并云端进度和书签。更新后再手动同步一次，把本机承接的状态传回其他设备。")
             }
-            .alert("EPUB 更新", isPresented: .init(get: { actions.epubUpdateMessage != nil },
+            .alert("书籍更新", isPresented: .init(get: { actions.epubUpdateMessage != nil },
                 set: { if !$0 { actions.epubUpdateMessage = nil } })) {
                 Button("好", role: .cancel) { actions.epubUpdateMessage = nil }
             } message: { Text(actions.epubUpdateMessage ?? "") }
@@ -656,13 +659,18 @@ struct LibraryBookActionDialogs: ViewModifier {
             defer { actions.updatingNovelID = nil; actions.epubUpdateTask = nil }
             do {
                 let changed = try await webDownloads.updateEPUB(book, configuration: configuration)
+                let formatName = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
                 actions.epubUpdateMessage = changed
-                    ? "已获取网站当前可下载的 EPUB 并替换本机旧版。书库中的系列归属保留；已确认章节的阅读状态保留；未核对的旧书可在阅读器“章节同步与更新”中核对。可手动同步到 WebDAV。"
+                    ? (book.resolvedFileFormat == .txt
+                       ? "已获取网站当前可下载的 TXT 并替换本机旧版。书库中的系列归属保留，可手动同步到 WebDAV。"
+                       : "已获取网站当前可下载的 EPUB 并替换本机旧版。书库中的系列归属保留；已确认章节的阅读状态保留；未核对的旧书可在阅读器“章节同步与更新”中核对。可手动同步到 WebDAV。")
                     : "下载文件与本机内容完全相同，已保留原文件和下载时间。"
+                _ = formatName
             } catch is CancellationError {
                 actions.epubUpdateMessage = "已取消更新，原书籍文件保留。"
             } catch {
-                actions.actionError = "EPUB 更新失败：\(error.localizedDescription) 原书籍未被本次更新替换。"
+                let formatName = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
+                actions.actionError = "\(formatName) 更新失败：\(error.localizedDescription) 原书籍未被本次更新替换。"
             }
         }
     }

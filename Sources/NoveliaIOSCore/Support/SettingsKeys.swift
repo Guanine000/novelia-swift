@@ -9,6 +9,8 @@ enum SettingsKey {
     static let readerAppearance = "readerAppearance"
     static let readerMode = "readerMode"
     static let readerBilingualOrder = "readerBilingualOrder"
+    /// 在线滚动阅读是否把正文插图收成“插图（点击展开）”。默认展开。只存在本机。
+    static let readerFoldIllustrations = "reader.foldIllustrations.v1"
     static let readerTranslationSource = "readerTranslationSource"
     /// 在线小说与 TXT 使用 YueduCoreText 分页代替滚动（默认关闭）。
     static let readerPagedText = "readerPagedText"

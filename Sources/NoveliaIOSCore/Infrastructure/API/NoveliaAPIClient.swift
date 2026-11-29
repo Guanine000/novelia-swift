@@ -262,6 +262,60 @@ public struct NoveliaAPIClient: Sendable {
         try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
     }
 
+    /// 官网同一文件接口，支持 TXT、多译源、中日顺序和中文／日文文件名。
+    public func downloadWebNovelFile(
+        to destinationURL: URL,
+        providerId: String,
+        novelId: String,
+        title: String,
+        japaneseTitle: String?,
+        request file: WebNovelFileDownload
+    ) async throws {
+        guard file.isValid else { throw NoveliaAPIError.invalidInput("请至少选择一个翻译来源。") }
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw NoveliaAPIError.invalidURL
+        }
+        var basePath = components.percentEncodedPath
+        if !basePath.hasSuffix("/") { basePath += "/" }
+        let encodedPath = ["novel", providerId, novelId, "file"].map {
+            $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))) ?? $0
+        }.joined(separator: "/")
+        components.percentEncodedPath = basePath + encodedPath
+        components.queryItems = file.queryItems(chineseTitle: title, japaneseTitle: japaneseTitle)
+        guard let url = components.url else { throw NoveliaAPIError.invalidURL }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue(file.fileType == .txt ? "text/plain, application/octet-stream" : "application/epub+zip, application/octet-stream",
+                         forHTTPHeaderField: "Accept")
+        request.timeoutInterval = NoveliaRequestTimeout.generatedNovelFile
+        let (temporaryURL, response) = try await NoveliaSessionRenewal.download(
+            session: session, request: request, app: "n", tokenProvider: tokenProvider)
+        if file.fileType == .txt {
+            try acceptTextDownload(at: temporaryURL, response: response, to: destinationURL)
+        } else {
+            try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
+        }
+    }
+
+    /// TXT 生成结果不能是空文件、网页或 EPUB 压缩包。
+    func acceptTextDownload(at temporaryURL: URL, response: URLResponse, to destinationURL: URL) throws {
+        defer { try? FileManager.default.removeItem(at: temporaryURL) }
+        guard let http = response as? HTTPURLResponse else { throw NoveliaAPIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NoveliaAPIError.httpStatus(http.statusCode, serverMessage(in: Self.responseData(from: temporaryURL)))
+        }
+        let head = Self.responseData(from: temporaryURL)
+        guard !head.isEmpty else { throw NoveliaAPIError.notGeneratedFile("服务器返回了空的 TXT 文件。") }
+        if head.starts(with: [0x50, 0x4b]) {
+            throw NoveliaAPIError.notGeneratedFile("服务器返回的是 EPUB，不是 TXT。")
+        }
+        let prefix = String(data: head.prefix(64), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if prefix.hasPrefix("<!doctype") || prefix.hasPrefix("<html") {
+            throw NoveliaAPIError.notGeneratedFile("服务器返回了网页，而不是 TXT。")
+        }
+        try FileManager.default.moveItem(at: temporaryURL, to: destinationURL)
+    }
+
     public func cloudFavorites(folderId: String, page: Int = 0) async throws -> [Novel] {
         let response: APIPage<APIWebOutline> = try await get(
             path: ["user", "favored-web", folderId],
@@ -319,6 +373,49 @@ public struct NoveliaAPIClient: Sendable {
         try await mutate(path: ["user", "favored-web", folderId, providerId, novelId], method: "DELETE")
     }
 
+    public func createCloudFavoriteFolder(title: String) async throws -> String {
+        try await createFolder(path: ["user", "favored-web"], title: title)
+    }
+
+    public func renameCloudFavoriteFolder(id: String, title: String) async throws {
+        try await renameFolder(path: ["user", "favored-web", id], title: title)
+    }
+
+    public func deleteCloudFavoriteFolder(id: String) async throws {
+        try await deleteFolder(path: ["user", "favored-web", id], id: id)
+    }
+
+    public func createCloudWenkuFavoriteFolder(title: String) async throws -> String {
+        try await createFolder(path: ["user", "favored-wenku"], title: title)
+    }
+
+    public func renameCloudWenkuFavoriteFolder(id: String, title: String) async throws {
+        try await renameFolder(path: ["user", "favored-wenku", id], title: title)
+    }
+
+    public func deleteCloudWenkuFavoriteFolder(id: String) async throws {
+        try await deleteFolder(path: ["user", "favored-wenku", id], id: id)
+    }
+
+    public func readingHistoryPaused() async throws -> Bool {
+        let data = try await request(path: ["user", "read-history", "paused"])
+        do { return try JSONDecoder().decode(Bool.self, from: data) }
+        catch { throw NoveliaAPIError.decoding(error.localizedDescription) }
+    }
+
+    public func setReadingHistoryPaused(_ paused: Bool) async throws {
+        _ = try await request(path: ["user", "read-history", "paused"], method: paused ? "PUT" : "DELETE")
+    }
+
+    public func clearReadingHistory() async throws {
+        _ = try await request(path: ["user", "read-history"], method: "DELETE")
+    }
+
+    public func deleteReadingHistory(providerId: String, novelId: String) async throws {
+        guard !providerId.isEmpty, !novelId.isEmpty else { throw NoveliaAPIError.invalidInput("阅读记录参数无效。") }
+        _ = try await request(path: ["user", "read-history", providerId, novelId], method: "DELETE")
+    }
+
     public func novelComments(providerId: String, novelId: String, page: Int = 1, pageSize: Int = 10) async throws -> NoveliaCommentPage {
         try await novelComments(subjectKey: "web-\(providerId)-\(novelId)", page: page, pageSize: pageSize)
     }
@@ -367,8 +464,71 @@ public struct NoveliaAPIClient: Sendable {
         )
     }
 
+    public func updateNovelComment(id: Int, content: String) async throws -> NoveliaComment {
+        guard id > 0 else { throw NoveliaAPIError.invalidInput("评论无效。") }
+        let normalized = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty, normalized.unicodeScalars.count <= 1_000 else {
+            throw NoveliaAPIError.invalidInput("评论长度需为 1–1,000 个字符。")
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["content": content])
+        return try await get(
+            path: ["api", "v1", "external", "comment", "novel", String(id)],
+            method: "PATCH",
+            body: body,
+            baseURL: bookCommentsBaseURL
+        )
+    }
+
+    public func deleteNovelComment(id: Int) async throws {
+        guard id > 0 else { throw NoveliaAPIError.invalidInput("评论无效。") }
+        _ = try await request(
+            path: ["api", "v1", "external", "comment", "novel", String(id)],
+            method: "DELETE",
+            baseURL: bookCommentsBaseURL
+        )
+    }
+
+    public func setNovelCommentAuthorBlocked(userID: Int, blocked: Bool) async throws {
+        guard userID > 0 else { throw NoveliaAPIError.invalidInput("用户无效。") }
+        _ = try await request(
+            path: ["api", "v1", "me", "blacklist", String(userID)],
+            method: blocked ? "PUT" : "DELETE",
+            baseURL: bookCommentsBaseURL
+        )
+    }
+
     private func mutate(path: [String], method: String) async throws {
         _ = try await request(path: path, method: method)
+    }
+
+    private func favoredTitle(_ title: String) throws -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw NoveliaAPIError.invalidInput("请填写收藏夹名称。") }
+        guard trimmed.utf16.count <= 20 else { throw NoveliaAPIError.invalidInput("收藏夹标题至多为20个字符。") }
+        return trimmed
+    }
+
+    private func createFolder(path: [String], title: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["title": try favoredTitle(title)])
+        let data = try await request(path: path, method: "POST", body: body)
+        if let id = try? JSONDecoder().decode(String.self, from: data) {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let id = text.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        guard !id.isEmpty else { throw NoveliaAPIError.invalidResponse }
+        return id
+    }
+
+    private func renameFolder(path: [String], title: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["title": try favoredTitle(title)])
+        _ = try await request(path: path, method: "PUT", body: body)
+    }
+
+    private func deleteFolder(path: [String], id: String) async throws {
+        guard id != "default" else { throw NoveliaAPIError.invalidInput("不可以删除默认收藏夹。") }
+        _ = try await request(path: path, method: "DELETE")
     }
 
     private func get<T: Decodable>(path: [String], method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, baseURL: URL? = nil) async throws -> T {
@@ -480,8 +640,10 @@ public struct NoveliaComment: Codable, Identifiable, Hashable, Sendable {
     public let updatedAt: String
     public let replyCount: Int
     public let replies: NoveliaCommentPage?
+    /// 当前账号已屏蔽该作者。旧响应没有这个字段时按未屏蔽处理。
+    public let authorBlocked: Bool
 
-    public init(id: Int, subjectKey: String, rootId: Int?, content: String, authorId: Int, authorUsername: String, status: Int, createdAt: String, updatedAt: String, replyCount: Int, replies: NoveliaCommentPage? = nil) {
+    public init(id: Int, subjectKey: String, rootId: Int?, content: String, authorId: Int, authorUsername: String, status: Int, createdAt: String, updatedAt: String, replyCount: Int, replies: NoveliaCommentPage? = nil, authorBlocked: Bool = false) {
         self.id = id
         self.subjectKey = subjectKey
         self.rootId = rootId
@@ -493,6 +655,43 @@ public struct NoveliaComment: Codable, Identifiable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.replyCount = replyCount
         self.replies = replies
+        self.authorBlocked = authorBlocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, subjectKey, rootId, content, authorId, authorUsername, status, createdAt, updatedAt, replyCount, replies, authorBlocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(Int.self, forKey: .id)
+        subjectKey = try values.decodeIfPresent(String.self, forKey: .subjectKey) ?? ""
+        rootId = try values.decodeIfPresent(Int.self, forKey: .rootId)
+        content = try values.decodeIfPresent(String.self, forKey: .content) ?? ""
+        authorId = try values.decodeIfPresent(Int.self, forKey: .authorId) ?? 0
+        authorUsername = try values.decodeIfPresent(String.self, forKey: .authorUsername) ?? ""
+        status = try values.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        createdAt = try values.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt) ?? createdAt
+        replyCount = try values.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
+        replies = try values.decodeIfPresent(NoveliaCommentPage.self, forKey: .replies)
+        authorBlocked = try values.decodeIfPresent(Bool.self, forKey: .authorBlocked) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(subjectKey, forKey: .subjectKey)
+        try values.encodeIfPresent(rootId, forKey: .rootId)
+        try values.encode(content, forKey: .content)
+        try values.encode(authorId, forKey: .authorId)
+        try values.encode(authorUsername, forKey: .authorUsername)
+        try values.encode(status, forKey: .status)
+        try values.encode(createdAt, forKey: .createdAt)
+        try values.encode(updatedAt, forKey: .updatedAt)
+        try values.encode(replyCount, forKey: .replyCount)
+        try values.encodeIfPresent(replies, forKey: .replies)
+        try values.encode(authorBlocked, forKey: .authorBlocked)
     }
 }
 

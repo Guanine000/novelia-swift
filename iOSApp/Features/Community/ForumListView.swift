@@ -20,12 +20,15 @@ private struct ForumContentView: View {
     @StateObject private var store: ForumStore
     @State private var isConfirmingLogout = false
     @State private var isPresentingCompose = false
+    @State private var isShowingStrikes = false
     @State private var isSearching: Bool
     @State private var autoFocusSearch: Bool
     @State private var searchFocusRequest = 0
     @State private var openedPostID: Int64?
+    private let forumAPI: any ForumService
 
     init(initialCategory: String, initialQuery: String, api: any ForumService) {
+        forumAPI = api
         let store = ForumStore(api: api)
         store.selectedCategory = initialCategory
         store.query = initialQuery
@@ -170,6 +173,9 @@ private struct ForumContentView: View {
                 },
                 scrollTo: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
             ) + [.command("n", "发布新帖", action: { isPresentingCompose = true })])
+            .compatNavigationDestination(isPresented: $isShowingStrikes) {
+                ForumStrikesView(api: forumAPI, isLoggedIn: auth.username != nil)
+            }
             .compatNavigationDestination(isPresented: $isPresentingCompose) {
                 ForumComposeView(categories: store.categories, initialCategorySlug: store.selectedCategory)
             }
@@ -185,6 +191,10 @@ private struct ForumContentView: View {
                         Button("我的帖子", systemImage: "person.text.rectangle") {
                             guard auth.username != nil else { auth.isLoginPresented = true; return }
                             Task { await store.selectSource(.myPosts) }
+                        }
+                        Button("处罚记录", systemImage: "exclamationmark.shield") {
+                            guard auth.username != nil else { auth.isLoginPresented = true; return }
+                            isShowingStrikes = true
                         }
                         Button("云端收藏", systemImage: "bookmark") {
                             guard auth.username != nil else { auth.isLoginPresented = true; return }
@@ -835,5 +845,96 @@ struct ForumErrorOverlay: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.opacity)
         .zIndex(100)
+    }
+}
+
+struct ForumStrikesView: View {
+    let api: any ForumService
+    let isLoggedIn: Bool
+    @State private var page = 0
+    @State private var result: ForumStrikePage?
+    @State private var errorMessage: String?
+    @State private var isLoading = false
+    @State private var readMessage: String?
+
+    var body: some View {
+        Group {
+            if !isLoggedIn {
+                CompatUnavailable("登录后查看处罚记录", systemImage: "exclamationmark.shield",
+                                  description: Text("使用论坛账号查看处罚依据和撤销状态。"))
+            } else if isLoading && result == nil {
+                ProgressView("正在加载处罚记录…")
+            } else if let errorMessage, result == nil {
+                CompatUnavailable {
+                    Label("无法加载处罚记录", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("重试") { Task { await load() } }
+                }
+            } else {
+                List {
+                    if let readMessage {
+                        Text(readMessage).font(NoveliaStyle.fontFootnote).foregroundStyle(NoveliaStyle.muted)
+                    }
+                    if result?.items.isEmpty == true {
+                        Text("你的账号目前没有处罚记录。").foregroundStyle(.secondary)
+                    }
+                    ForEach(result?.items ?? []) { strike in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(strike.reason).font(.headline)
+                            HStack {
+                                Text(strike.revokedAt == nil ? "生效中" : "已撤销")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background((strike.revokedAt == nil ? Color.red : Color.secondary).opacity(0.15), in: Capsule())
+                                Text("\(strike.point) 分").font(.caption)
+                            }
+                            Text(strike.evidence.isEmpty ? "未提供处罚依据" : strike.evidence)
+                                .font(.subheadline)
+                            Text(strike.createdAt).font(.caption).foregroundStyle(.secondary)
+                            if let revoked = strike.revokedAt {
+                                Text("撤销于 \(revoked)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let total = result?.total, total > 20 {
+                HStack {
+                    Button("上一页") { page = max(0, page - 1) }.disabled(page == 0 || isLoading)
+                    Spacer()
+                    Text("第 \(page + 1) 页").font(NoveliaStyle.fontFootnote)
+                    Spacer()
+                    Button("下一页") { page += 1 }.disabled(isLoading || Int64(page + 1) * 20 >= total)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+        }
+        .navigationTitle("处罚记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(isLoggedIn)-\(page)") { await load() }
+    }
+
+    private func load() async {
+        guard isLoggedIn else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let loaded = try await api.accountStrikes(page: page)
+            result = loaded
+            errorMessage = nil
+            if let latest = loaded.latestStrikeId {
+                let state = try await api.markAccountStrikesRead(throughID: latest)
+                readMessage = state.hasUnread ? "还有新处罚记录，请刷新查看。" : nil
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

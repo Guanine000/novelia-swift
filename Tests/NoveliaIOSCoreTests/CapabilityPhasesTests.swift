@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import XCTest
+@testable import NoveliaIOSCore
+
+final class ChapterIllustrationTests: XCTestCase {
+    func testOfficialMarkerAcceptsHTTPSAndPixivRefererOnly() {
+        let pixiv = ChapterIllustration.httpsURL(in: "<图片>https://i.pximg.net/img-original/img/a.png")
+        XCTAssertEqual(pixiv?.host, "i.pximg.net")
+        XCTAssertEqual(ChapterIllustration.referer(for: pixiv!), ChapterIllustration.pixivReferer)
+
+        let syosetu = ChapterIllustration.httpsURL(in: "<图片>https://example.com/chapter.png")
+        XCTAssertNotNil(syosetu)
+        XCTAssertNil(ChapterIllustration.referer(for: syosetu!))
+
+        XCTAssertNil(ChapterIllustration.httpsURL(in: "见 <图片>https://i.pximg.net/a.png"))
+        XCTAssertNil(ChapterIllustration.httpsURL(in: "<图片>http://i.pximg.net/a.png"))
+        XCTAssertNil(ChapterIllustration.referer(for: URL(string: "https://i.pximg.net:8443/a.png")!))
+        XCTAssertNil(ChapterIllustration.httpsURL(in: "https://i.pximg.net/a.png"))
+    }
+
+    func testCommentEditWindowIsTwentyMinutesForTheAuthor() throws {
+        let created = Date(timeIntervalSince1970: 1_000)
+        XCTAssertTrue(NovelCommentModeration.canModify(authorID: 7, createdAt: created, viewerUserID: 7, viewerRole: "member", now: created.addingTimeInterval(19 * 60)))
+        XCTAssertFalse(NovelCommentModeration.canModify(authorID: 7, createdAt: created, viewerUserID: 7, viewerRole: "member", now: created.addingTimeInterval(20 * 60)))
+        XCTAssertFalse(NovelCommentModeration.canModify(authorID: 7, createdAt: created, viewerUserID: 8, viewerRole: "member", now: created))
+        XCTAssertTrue(NovelCommentModeration.canModify(authorID: 7, createdAt: created, viewerUserID: nil, viewerRole: "admin", now: created.addingTimeInterval(3600)))
+        let parsed = NovelCommentModeration.createdDate(from: "2026-01-02T03:04:05Z")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: try XCTUnwrap(parsed))
+        XCTAssertEqual(parts.year, 2026)
+        XCTAssertEqual(parts.month, 1)
+        XCTAssertEqual(parts.day, 2)
+        XCTAssertEqual(parts.hour, 3)
+        XCTAssertEqual(parts.minute, 4)
+        XCTAssertEqual(parts.second, 5)
+    }
+}
+
+final class WebNovelFileDownloadTests: XCTestCase {
+    func testOfficialFilenameAndRepeatedTranslationQuery() {
+        let request = WebNovelFileDownload(
+            mode: .bilingual,
+            translations: [.sakura, .gpt],
+            translationsMode: .parallel,
+            bilingualOrder: .chineseThenJapanese,
+            fileType: .txt,
+            filenameLanguage: .japanese
+        )
+        XCTAssertEqual(request.apiMode, "zh-jp")
+        XCTAssertEqual(request.filename(chineseTitle: "中文名", japaneseTitle: "日本語/名"), "zh-jp.Bsg.日本語名.txt")
+        let names = request.queryItems(chineseTitle: "中文名", japaneseTitle: "日本語").filter { $0.name == "translations" }.map(\.value)
+        XCTAssertEqual(names, ["sakura", "gpt"])
+        let chinese = WebNovelFileDownload.legacy(mode: .translated, translationSource: .youdao)
+        XCTAssertEqual(chinese.filename(chineseTitle: "中文名", japaneseTitle: "日本語"), "zh.Yy.中文名.epub")
+        XCTAssertEqual(chinese.translationsMode, .priority)
+        let oldBilingual = WebNovelFileDownload.legacy(mode: .bilingual, translationSource: .sakura)
+        XCTAssertEqual(oldBilingual.apiMode, "jp-zh")
+        XCTAssertEqual(oldBilingual.translationsMode, .parallel)
+    }
+
+    func testOldDownloadRecordOmitsGeneratedOptions() throws {
+        let novel = Novel(id: "remote/syosetu/n1", title: "书", author: "作者", summary: "", genres: [], chapters: [], accent: .moss, providerId: "syosetu", novelId: "n1")
+        let record = DownloadedWebNovel(novel: novel, fileFilename: "old.epub", downloadedAt: Date(timeIntervalSince1970: 10),
+                                        translationSource: .sakura, downloadMode: .bilingual, fileFormat: .epub)
+        XCTAssertNil(record.generatedFileDownload)
+        let data = try JSONEncoder().encode(record)
+        let decoded = try JSONDecoder().decode(DownloadedWebNovel.self, from: data)
+        XCTAssertEqual(decoded.fileFilename, "old.epub")
+        XCTAssertNil(decoded.downloadTranslations)
+    }
+
+    func testAcceptTextDownloadRejectsEmptyZipAndHTML() throws {
+        let client = NoveliaAPIClient()
+        let response = HTTPURLResponse(url: URL(string: "https://n.novelia.cc/api/novel/syosetu/n1/file")!,
+                                       statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func run(_ bytes: Data) throws -> URL {
+            let src = dir.appendingPathComponent(UUID().uuidString + ".tmp")
+            let dst = dir.appendingPathComponent(UUID().uuidString + ".txt")
+            try bytes.write(to: src)
+            try client.acceptTextDownload(at: src, response: response, to: dst)
+            return dst
+        }
+
+        XCTAssertThrowsError(try run(Data()))
+        XCTAssertThrowsError(try run(Data([0x50, 0x4b, 0x03, 0x04])))
+        XCTAssertThrowsError(try run(Data("  <!DOCTYPE html><html></html>".utf8)))
+        let saved = try run(Data("第一章 正文".utf8))
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "第一章 正文")
+    }
+
+    func testCommentBackwardCompatibilityAndAccountClaims() throws {
+        let legacyJSON = Data(#"{"id":42,"subjectKey":"web-syosetu-n1","content":"你好","authorId":9,"authorUsername":"alice","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0}"#.utf8)
+        let comment = try JSONDecoder().decode(NoveliaComment.self, from: legacyJSON)
+        XCTAssertEqual(comment.id, 42)
+        XCTAssertFalse(comment.authorBlocked)
+
+        let payload = Data(#"{"sub":"alice","uid":9,"role":"admin","crat":1700000000}"#.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let claims = try XCTUnwrap(NoveliaAccountClaims.parse("hdr.\(payload).sig"))
+        XCTAssertEqual(claims.username, "alice")
+        XCTAssertEqual(claims.userID, 9)
+        XCTAssertEqual(claims.role, "admin")
+        XCTAssertEqual(claims.createdAt, Date(timeIntervalSince1970: 1_700_000_000))
+    }
+}

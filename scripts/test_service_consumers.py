@@ -32,8 +32,9 @@ protocols = (root / layout['APIServices.swift']).read_text().split('@MainActor\n
 methods = re.findall(r'    func [\s\S]*?(?:async throws(?: -> [^\n]+)?)\n', protocols)
 custom = {'searchNovels', 'siteRankedNovels', 'chapter', 'searchWenku',
           'cloudFavoriteFolders', 'cloudWenkuFavoriteFolders', 'cloudFavorites',
-          'cloudWenkuFavorites', 'cloudReadingHistory', 'updateWebReadingHistory',
-          'novelForContinuation', 'categories', 'posts', 'addCloudFavorite', 'removeCloudFavorite'}
+          'cloudWenkuFavorites', 'cloudReadingHistory', 'readingHistoryPaused',
+          'updateWebReadingHistory', 'novelForContinuation', 'categories', 'posts',
+          'addCloudFavorite', 'removeCloudFavorite'}
 unused = ''
 for signature in methods:
     name = re.search(r'func (\w+)', signature)[1]
@@ -107,6 +108,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         if slowHistory { try await Task.sleep(for: .milliseconds(100)) }
         return [NoveliaCloudReadingHistoryItem(novel: book(), lastReadAt: 1)]
     }
+    func readingHistoryPaused() async throws -> Bool { mark("historyPaused"); return false }
     func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws { mark("record") }
     func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail {
         mark("continuation"); return NoveliaCloudNovelDetail(novel: book(novelId), lastReadChapterID: "one")
