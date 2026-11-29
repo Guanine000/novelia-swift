@@ -16,8 +16,10 @@ extension APIServiceCollection {
         let novel = NoveliaAPIClient(baseURL: configuration.novelAPI, session: session,
                                     tokenProvider: novelToken,
                                     bookCommentsBaseURL: configuration.bookCommentsOrigin)
-        let forum = ForumAPIClient(baseURL: configuration.forumAPI, session: session,
-                                   tokenProvider: forumToken)
+        let forumAuthAPI = configuration.authentication.origin
+            .appendingPathComponent("api").appendingPathComponent("v1")
+        let forum = ForumAPIClient(baseURL: configuration.forumAPI, authAPI: forumAuthAPI,
+                                   session: session, tokenProvider: forumToken)
         return Self(catalog: novel, content: novel, wenku: novel, favorites: novel,
                     history: novel, downloads: novel, bookComments: novel, forum: forum)
     }

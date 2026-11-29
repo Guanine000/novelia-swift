@@ -63,21 +63,28 @@ struct CloudReadingHistoryListView: View {
                             NovelRow(novel: item.novel)
                         }
                         .buttonStyle(.plain)
-                        .swipeActions {
+                        .contextMenu {
                             Button(role: .destructive) {
-                                guard let account = auth.username else { return }
-                                Task {
-                                    do { try await readingHistory.delete(item, account: account) }
-                                    catch { actionError = error.localizedDescription }
-                                }
-                            } label: { Label("删除", systemImage: "trash") }
+                                deleteHistoryItem(item)
+                            } label: { Label("删除记录", systemImage: "trash") }
                         }
-                        if let timestamp = item.lastReadAt, timestamp > 0 {
-                            Text(Self.relativeDate(timestamp))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NoveliaStyle.muted)
-                                .padding(.leading, 12)
+                        HStack {
+                            if let timestamp = item.lastReadAt, timestamp > 0 {
+                                Text(Self.relativeDate(timestamp))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.muted)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                deleteHistoryItem(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(NoveliaStyle.muted)
                         }
+                        .padding(.horizontal, 12)
                     }
                 }
 
@@ -129,8 +136,8 @@ struct CloudReadingHistoryListView: View {
         .navigationTitle("最近阅读")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if auth.username != nil {
-                ToolbarItem(placement: .compatTopBarTrailing) {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if auth.username != nil {
                     Menu {
                         Button(readingHistory.isPaused ? "继续记录" : "暂停记录") {
                             guard let account = auth.username else { return }
@@ -163,6 +170,14 @@ struct CloudReadingHistoryListView: View {
             Button("好", role: .cancel) { actionError = nil }
         } message: { Text(actionError ?? "") }
         .task(id: auth.username) { await readingHistory.refresh(account: auth.username) }
+    }
+
+    private func deleteHistoryItem(_ item: NoveliaCloudReadingHistoryItem) {
+        guard let account = auth.username else { return }
+        Task {
+            do { try await readingHistory.delete(item, account: account) }
+            catch { actionError = error.localizedDescription }
+        }
     }
 }
 
@@ -230,8 +245,8 @@ struct CloudFavoritesListView: View {
         .navigationTitle("网页收藏")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if auth.username != nil {
-                ToolbarItem(placement: .compatTopBarTrailing) {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if auth.username != nil {
                     Button("收藏夹") { showsFolders = true }
                 }
             }

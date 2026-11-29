@@ -610,7 +610,7 @@ private struct WebNovelDownloadSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .disabled(isDownloading || (language != .original && availableSources.isEmpty && language == .original))
+                    .disabled(isDownloading || availableSources.isEmpty)
                     if availableSources.isEmpty {
                         Text("这本书还没有译文，只能下载原文。").font(.footnote).foregroundStyle(.secondary)
                     }
@@ -650,6 +650,7 @@ private struct WebNovelDownloadSheet: View {
                              : "优先按上面的顺序选用第一个已有译文。中日是译文在前，日中是原文在前。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    .disabled(isDownloading)
                 }
                 Section("文件") {
                     Picker("文件", selection: $fileType) {
@@ -661,6 +662,7 @@ private struct WebNovelDownloadSheet: View {
                     Text("关闭后使用日文标题。官网生成的 EPUB 和 TXT 仍把插图标记写成原文，不嵌入图片。某些 EPUB 阅读器无法正确显示日文段落的浅色字体。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                .disabled(isDownloading)
                 if let progress {
                     Section("下载进度") {
                         ProgressView(value: progress.fraction)

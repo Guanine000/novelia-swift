@@ -53,11 +53,11 @@ final class ReadingHistoryStore: ObservableObject {
         do {
             let api = try service(for: account)
             async let fetchedItems = api.cloudReadingHistory(page: 0)
-            async let paused = api.readingHistoryPaused()
+            async let paused: Bool? = try? await api.readingHistoryPaused()
             let fetched = try await fetchedItems
-            let historyPaused = try await paused
+            let historyPaused = await paused
             guard generation == refreshGeneration, activeAccount == account else { return }
-            isPaused = historyPaused
+            if let historyPaused { isPaused = historyPaused }
             items = deduplicated(fetched)
             nextPage = 1
             canLoadMore = fetched.count == 20

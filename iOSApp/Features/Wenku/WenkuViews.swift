@@ -124,8 +124,8 @@ struct WenkuFavoritesView: View {
         .navigationTitle("文库收藏")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if auth.username != nil {
-                ToolbarItem(placement: .compatTopBarTrailing) {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if auth.username != nil {
                     Button("收藏夹") { showsFolders = true }
                 }
             }

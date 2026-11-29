@@ -69,4 +69,45 @@ final class WebNovelFileDownloadTests: XCTestCase {
         XCTAssertEqual(decoded.fileFilename, "old.epub")
         XCTAssertNil(decoded.downloadTranslations)
     }
+
+    func testAcceptTextDownloadRejectsEmptyZipAndHTML() throws {
+        let client = NoveliaAPIClient()
+        let response = HTTPURLResponse(url: URL(string: "https://n.novelia.cc/api/novel/syosetu/n1/file")!,
+                                       statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func run(_ bytes: Data) throws -> URL {
+            let src = dir.appendingPathComponent(UUID().uuidString + ".tmp")
+            let dst = dir.appendingPathComponent(UUID().uuidString + ".txt")
+            try bytes.write(to: src)
+            try client.acceptTextDownload(at: src, response: response, to: dst)
+            return dst
+        }
+
+        XCTAssertThrowsError(try run(Data()))
+        XCTAssertThrowsError(try run(Data([0x50, 0x4b, 0x03, 0x04])))
+        XCTAssertThrowsError(try run(Data("  <!DOCTYPE html><html></html>".utf8)))
+        let saved = try run(Data("第一章 正文".utf8))
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "第一章 正文")
+    }
+
+    func testCommentBackwardCompatibilityAndAccountClaims() throws {
+        let legacyJSON = Data(#"{"id":42,"subjectKey":"web-syosetu-n1","content":"你好","authorId":9,"authorUsername":"alice","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0}"#.utf8)
+        let comment = try JSONDecoder().decode(NoveliaComment.self, from: legacyJSON)
+        XCTAssertEqual(comment.id, 42)
+        XCTAssertFalse(comment.authorBlocked)
+
+        let payload = Data(#"{"sub":"alice","uid":9,"role":"admin","crat":1700000000}"#.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let claims = try XCTUnwrap(NoveliaAccountClaims.parse("hdr.\(payload).sig"))
+        XCTAssertEqual(claims.username, "alice")
+        XCTAssertEqual(claims.userID, 9)
+        XCTAssertEqual(claims.role, "admin")
+        XCTAssertEqual(claims.createdAt, Date(timeIntervalSince1970: 1_700_000_000))
+    }
 }

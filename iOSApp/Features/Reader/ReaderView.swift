@@ -424,14 +424,14 @@ struct ReaderView: View {
     @ViewBuilder
     private var readerText: some View {
         let pieces = scrollPieces(for: chapter)
-        let texts = pieces.compactMap(\.text)
+        let texts = pieces.flatMap(\.texts)
         let ranges = ReaderTextRanges.sourceRanges(of: texts, in: texts.joined(separator: "\n\n"))
         let imageURLs = pieces.compactMap(\.imageURL)
         let missingTranslation = mode != .original && (texts.isEmpty || selectedTranslationParagraphs?.allSatisfy(\.isEmpty) == true) && imageURLs.isEmpty
-        LazyVStack(alignment: mode == .bilingual ? .leading : .leading, spacing: mode == .bilingual ? 35 : 15) {
+        LazyVStack(alignment: .leading, spacing: mode == .bilingual ? 35 : 15) {
             if missingTranslation { unavailableTranslationMessage }
             let layout = OnlineScrollLayout(pieces: pieces, ranges: ranges)
-            ForEach(Array(layout.rows.enumerated()), id: \.element.id) { _, row in
+            ForEach(layout.rows) { row in
                 switch row.kind {
                 case let .text(text, isOriginal, range):
                     if !text.isEmpty {
@@ -441,6 +441,20 @@ struct ReaderView: View {
                                         baseOffset: range?.lowerBound)
                             .id("text-block-\(range?.lowerBound ?? -1)")
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case let .bilingualPair(items):
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(items.indices, id: \.self) { pieceIndex in
+                            let item = items[pieceIndex]
+                            if !item.text.isEmpty {
+                                ReaderTextBlock(text: item.text, fontSize: fontSize,
+                                                color: item.isOriginal ? readerSecondaryText : readerPrimaryText,
+                                                speechRange: item.range.flatMap { ReaderTextRanges.localRange(speechHighlightRange, in: $0) },
+                                                baseOffset: item.range?.lowerBound)
+                                    .id("text-block-\(item.range?.lowerBound ?? -1)")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
                     }
                 case let .image(url):
                     OnlineIllustrationBlock(url: url, folded: foldIllustrations) {
@@ -474,7 +488,7 @@ struct ReaderView: View {
 
     /// 与当前显示模式/译源一致，字符偏移才能映射回正文。插图不进入正文偏移。
     private func displayedText(_ raw: NovelChapter) -> String {
-        scrollPieces(for: raw).compactMap(\.text).joined(separator: "\n\n")
+        scrollPieces(for: raw).flatMap(\.texts).joined(separator: "\n\n")
     }
 
     private func scrollPieces(for raw: NovelChapter) -> [OnlineScrollPiece] {
@@ -497,11 +511,10 @@ struct ReaderView: View {
             case .translated:
                 pieces.append(.text(projectedTranslation, isOriginal: false))
             case .bilingual:
-                for item in bilingualOrder.ordered(
+                let ordered = bilingualOrder.ordered(
                     original: (text: projectedOriginal, isOriginal: true),
-                    translation: (text: projectedTranslation, isOriginal: false)) {
-                    pieces.append(.text(item.text, isOriginal: item.isOriginal))
-                }
+                    translation: (text: projectedTranslation, isOriginal: false))
+                pieces.append(.bilingualPair(ordered))
             }
         }
         return pieces
@@ -516,7 +529,7 @@ struct ReaderView: View {
         if !force, !speech.settings.followsReadingPosition { return }
         guard let position = speechPosition, position.chapterIndex == chapterIndex else { return }
         let text = displayedText(chapter)
-        let pieces = scrollPieces(for: chapter).compactMap(\.text)
+        let pieces = scrollPieces(for: chapter).flatMap(\.texts)
         let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
         guard let index = ranges.firstIndex(where: { $0?.contains(position.currentOffset) == true }),
               let range = ranges[index] else { return }
@@ -528,7 +541,7 @@ struct ReaderView: View {
 
     private func scrollToFind(_ proxy: ScrollViewProxy, offset: Int) {
         let text = displayedText(chapter)
-        let pieces = scrollPieces(for: chapter).compactMap(\.text)
+        let pieces = scrollPieces(for: chapter).flatMap(\.texts)
         let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
         guard let index = ranges.firstIndex(where: { $0?.contains(offset) == true }),
               let range = ranges[index] else { return }
@@ -705,11 +718,15 @@ private struct IllustrationViewerPresentation: Identifiable {
 
 private enum OnlineScrollPiece {
     case text(String, isOriginal: Bool)
+    case bilingualPair([(text: String, isOriginal: Bool)])
     case image(URL)
 
-    var text: String? {
-        if case let .text(value, _) = self { return value }
-        return nil
+    var texts: [String] {
+        switch self {
+        case let .text(value, _): [value]
+        case let .bilingualPair(items): items.map(\.text)
+        case .image: []
+        }
     }
 
     var imageURL: URL? {
@@ -721,6 +738,7 @@ private enum OnlineScrollPiece {
 private struct OnlineScrollRow: Identifiable {
     enum Kind {
         case text(String, isOriginal: Bool, range: Range<Int>?)
+        case bilingualPair([(text: String, isOriginal: Bool, range: Range<Int>?)])
         case image(URL)
     }
 
@@ -738,8 +756,15 @@ private struct OnlineScrollLayout {
             switch piece {
             case let .text(text, isOriginal):
                 let range = ranges.indices.contains(textIndex) ? ranges[textIndex] : nil
-                rows.append(OnlineScrollRow(id: "t-\(range?.lowerBound ?? index)", kind: .text(text, isOriginal: isOriginal, range: range)))
+                rows.append(OnlineScrollRow(id: "t-\(index)", kind: .text(text, isOriginal: isOriginal, range: range)))
                 textIndex += 1
+            case let .bilingualPair(items):
+                let mapped = items.map { item -> (text: String, isOriginal: Bool, range: Range<Int>?) in
+                    let range = ranges.indices.contains(textIndex) ? ranges[textIndex] : nil
+                    textIndex += 1
+                    return (text: item.text, isOriginal: item.isOriginal, range: range)
+                }
+                rows.append(OnlineScrollRow(id: "p-\(index)", kind: .bilingualPair(mapped)))
             case let .image(url):
                 rows.append(OnlineScrollRow(id: "i-\(index)-\(url.absoluteString)", kind: .image(url)))
             }

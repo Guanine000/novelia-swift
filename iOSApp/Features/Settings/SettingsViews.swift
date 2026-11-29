@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var auth: AccountAuthStore
+    @EnvironmentObject private var forumAuth: ForumAuthStore
     @EnvironmentObject private var updates: NoveliaUpdateStore
     @EnvironmentObject private var services: AppServices
     @EnvironmentObject private var readerSettings: ReaderSettings
@@ -555,7 +556,7 @@ struct SettingsView: View {
     private var dataAndNetworkSection: some View {
         MeCardSection(title: "数据与连接") {
             NavigationLink {
-                ForumStrikesView(api: services.api.forum, isLoggedIn: auth.username != nil)
+                ForumStrikesView(api: services.api.forum, isLoggedIn: forumAuth.username != nil)
             } label: {
                 MeNavigationRow(
                     title: "处罚记录",

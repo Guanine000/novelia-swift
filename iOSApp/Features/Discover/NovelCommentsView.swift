@@ -212,12 +212,13 @@ struct NovelCommentsView: View {
                 .textSelection(.enabled)
 
             if auth.username != nil, comment.status == 0 {
-                commentActions(comment)
+                commentActions(comment, replyTarget: comment)
             }
 
-            if !visibleReplies.isEmpty {
+            let filteredReplies = visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }
+            if !filteredReplies.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }) { reply in
+                    ForEach(filteredReplies) { reply in
                         HStack(alignment: .top, spacing: 8) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(NoveliaStyle.brandGreen.opacity(0.35))
@@ -235,7 +236,7 @@ struct NovelCommentsView: View {
                                     .font(NoveliaStyle.fontFootnote)
                                     .lineSpacing(3)
                                 if auth.username != nil, reply.status == 0 {
-                                    commentActions(reply)
+                                    commentActions(reply, replyTarget: comment)
                                 }
                             }
                         }
@@ -304,6 +305,8 @@ struct NovelCommentsView: View {
             draft = ""
             replyRoot = nil
             editing = nil
+            extraReplies.removeAll()
+            replyPaging.removeAll()
             await loadComments(page: wasEditing ? page : 1)
         } catch {
             sendError = error.localizedDescription
@@ -347,9 +350,9 @@ struct NovelCommentsView: View {
             viewerUserID: userID, viewerRole: viewer?.role)
     }
 
-    private func commentActions(_ comment: NoveliaComment) -> some View {
+    private func commentActions(_ comment: NoveliaComment, replyTarget: NoveliaComment) -> some View {
         HStack(spacing: 14) {
-            Button { replyRoot = comment; editing = nil } label: {
+            Button { replyRoot = replyTarget; editing = nil } label: {
                 Label("回复", systemImage: "arrowshape.turn.up.left")
             }
             if canModify(comment) {
@@ -375,6 +378,8 @@ struct NovelCommentsView: View {
         guard canModify(comment) else { sendError = "评论删除时限已过。"; return }
         do {
             try await services.api.bookComments.deleteNovelComment(id: comment.id)
+            extraReplies.removeAll()
+            replyPaging.removeAll()
             await loadComments(page: page)
         } catch { sendError = error.localizedDescription }
     }
