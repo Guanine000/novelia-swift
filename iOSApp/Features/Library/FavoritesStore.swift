@@ -8,13 +8,19 @@ final class FavoritesStore: ObservableObject {
     @Published private(set) var novels: [Novel] = []
     @Published private(set) var folders: [NoveliaCloudFolder] = []
     @Published private(set) var isLoading = false
+    @Published private(set) var isLoadingMore = false
+    @Published private(set) var canLoadMore = false
     @Published private(set) var errorMessage: String?
 
     private let api: any FavoritesService
     private let session: any AccountSessionProviding
     private let defaults: UserDefaults
     private var activeAccount: String?
+    private var loadedAccount: String?
+    private var activeFolderID: String?
+    private var nextPage = 0
     private var refreshGeneration = 0
+    private var inFlightRefresh: (account: String, task: Task<Void, Never>)?
     /// 刷新进行中完成的增删（含详情页带回的状态），按发生顺序记录；刷新结果写入前重新套用，
     /// 避免刷新开始前取得的旧列表盖过之后的操作。值为 nil 表示移除。
     private var editsDuringRefresh: [(id: String, saved: Novel?)] = []
@@ -37,49 +43,145 @@ final class FavoritesStore: ObservableObject {
         novels.first { $0.id == novel.id }?.cloudFavoriteFolderID ?? novel.cloudFavoriteFolderID
     }
 
+    /// 启动或切换账号时仅同步本地缓存与账号隔离状态，不自动发网络请求。
+    func syncAccount(_ account: String?) {
+        guard activeAccount != account else { return }
+        inFlightRefresh?.task.cancel()
+        inFlightRefresh = nil
+        refreshGeneration += 1
+        activeAccount = account
+        loadedAccount = nil
+        activeFolderID = nil
+        nextPage = 0
+        canLoadMore = false
+        isLoading = false
+        isLoadingMore = false
+        errorMessage = nil
+        editsDuringRefresh = []
+        guard let account, !account.isEmpty else {
+            novels = []
+            folders = []
+            return
+        }
+        novels = cachedNovels(for: account)
+        folders = []
+    }
+
+    /// 收藏页按需加载：同账号已成功加载时直接复用当前结果，避免重复全量请求。
+    func refreshIfNeeded(account: String?) async {
+        guard let account, !account.isEmpty else {
+            syncAccount(nil)
+            return
+        }
+        if loadedAccount == account, errorMessage == nil {
+            return
+        }
+        await refresh(account: account)
+    }
+
     func refresh(account: String?) async {
+        guard let account, !account.isEmpty else {
+            inFlightRefresh?.task.cancel()
+            inFlightRefresh = nil
+            refreshGeneration += 1
+            activeAccount = account
+            loadedAccount = nil
+            activeFolderID = nil
+            nextPage = 0
+            novels = []
+            folders = []
+            canLoadMore = false
+            isLoading = false
+            isLoadingMore = false
+            errorMessage = nil
+            return
+        }
+
+        // 同账号已有刷新在途时复用同一个任务，避免启动与页面同时翻页造成重复请求。
+        if let existing = inFlightRefresh, existing.account == account {
+            await existing.task.value
+            return
+        }
+
+        inFlightRefresh?.task.cancel()
         refreshGeneration += 1
         let generation = refreshGeneration
         activeAccount = account
         errorMessage = nil
-
-        guard let account, !account.isEmpty else {
-            novels = []
-            folders = []
-            isLoading = false
-            return
+        if novels.isEmpty || loadedAccount != account {
+            novels = cachedNovels(for: account)
         }
-
-        novels = cachedNovels(for: account)
         editsDuringRefresh = []
         isLoading = true
-        defer {
-            if generation == refreshGeneration { isLoading = false }
-        }
+        isLoadingMore = false
 
-        do {
-            let api = try service(for: account)
-            var fetched: [Novel] = []
-            let folders = try await api.cloudFavoriteFolders()
-            // Android 客户端仅在有多个文件夹时开放聚合的“all”路由；
-            // 只有一个文件夹的账户使用该文件夹的实际 ID。
-            let folderIDs = folders.count > 1 ? ["all"] : folders.map(\.id)
-            for folderID in folderIDs {
-                for page in 0...100 {
-                    let batch = try await api.cloudFavorites(folderId: folderID, page: page)
-                    fetched.append(contentsOf: batch)
-                    if batch.count < 20 { break }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.refreshGeneration == generation {
+                    self.isLoading = false
+                    if self.inFlightRefresh?.account == account {
+                        self.inFlightRefresh = nil
+                    }
                 }
             }
-            guard generation == refreshGeneration, activeAccount == account else { return }
-            var refreshed = deduplicated(fetched)
-            for edit in editsDuringRefresh {
-                refreshed.removeAll { $0.id == edit.id }
-                if let saved = edit.saved { refreshed.insert(saved, at: 0) }
+            do {
+                let api = try self.service(for: account)
+                let folders = try await api.cloudFavoriteFolders()
+                try Task.checkCancellation()
+                // Android 客户端仅在有多个文件夹时开放聚合的“all”路由；
+                // 只有一个文件夹的账户使用该文件夹的实际 ID。
+                let targetFolderID = folders.count > 1 ? "all" : folders.first?.id
+                let batch: [Novel]
+                if let targetFolderID {
+                    batch = try await api.cloudFavorites(folderId: targetFolderID, page: 0)
+                } else {
+                    batch = []
+                }
+                try Task.checkCancellation()
+                guard generation == self.refreshGeneration, self.activeAccount == account else { return }
+                var refreshed = self.deduplicated(batch)
+                for edit in self.editsDuringRefresh {
+                    refreshed.removeAll { $0.id == edit.id }
+                    if let saved = edit.saved { refreshed.insert(saved, at: 0) }
+                }
+                self.editsDuringRefresh = []
+                self.folders = folders
+                self.activeFolderID = targetFolderID
+                self.novels = refreshed
+                self.nextPage = 1
+                self.canLoadMore = targetFolderID != nil && batch.count >= 20
+                self.loadedAccount = account
+                self.saveCache(self.novels, for: account)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == self.refreshGeneration, self.activeAccount == account else { return }
+                self.errorMessage = error.localizedDescription
             }
-            editsDuringRefresh = []
-            self.folders = folders
-            novels = refreshed
+        }
+        inFlightRefresh = (account, task)
+        await task.value
+    }
+
+    func loadMore(account: String?) async {
+        guard let account, account == activeAccount,
+              let folderID = activeFolderID,
+              canLoadMore, !isLoading, !isLoadingMore else { return }
+        let generation = refreshGeneration
+        let page = nextPage
+        isLoadingMore = true
+        errorMessage = nil
+        defer {
+            if generation == refreshGeneration { isLoadingMore = false }
+        }
+        do {
+            let api = try service(for: account)
+            let batch = try await api.cloudFavorites(folderId: folderID, page: page)
+            guard generation == refreshGeneration, activeAccount == account else { return }
+            novels = deduplicated(novels + batch)
+            nextPage = page + 1
+            canLoadMore = batch.count >= 20
             saveCache(novels, for: account)
         } catch {
             guard generation == refreshGeneration, activeAccount == account else { return }

@@ -110,13 +110,29 @@ struct WenkuFavoritesView: View {
                     Button("登录 Novelia 账号") { auth.isLoginPresented = true }
                         .buttonStyle(.borderedProminent).tint(NoveliaStyle.brandGreen)
                 }
+            } else if store.isLoadingFavorites && store.favorites.isEmpty {
+                ProgressView("正在同步文库收藏…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = store.favoriteErrorMessage, store.favorites.isEmpty {
-                CompatUnavailable("无法加载文库收藏", systemImage: "heart", description: Text(error))
+                CompatUnavailable {
+                    Label("无法加载文库收藏", systemImage: "heart")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("重试") { Task { await store.refreshFavorites(account: auth.username) } }
+                        .buttonStyle(.borderedProminent).tint(NoveliaStyle.brandGreen)
+                }
             } else if store.favorites.isEmpty {
                 CompatUnavailable("文库收藏为空", systemImage: "books.vertical", description: Text("搜索文库作品后，在详情页添加收藏。"))
             } else {
-                WenkuNovelList(novels: store.favorites, loading: false, error: store.favoriteErrorMessage,
-                               filtersBlocked: false, pager: nil) { await store.refreshFavorites(account: auth.username) }
+                WenkuNovelList(
+                    novels: store.favorites, loading: false, error: store.favoriteErrorMessage,
+                    filtersBlocked: false, pager: nil,
+                    loadMore: store.canLoadMoreFavorites ? (
+                        isLoading: store.isLoadingMoreFavorites,
+                        action: { await store.loadMoreFavorites(account: auth.username) }
+                    ) : nil
+                ) { await store.refreshFavorites(account: auth.username) }
             }
         }
         .padding(.top, 8)
@@ -136,7 +152,7 @@ struct WenkuFavoritesView: View {
                               rename: { try await store.renameFolder(id: $0, title: $1) },
                               delete: { try await store.deleteFolder(id: $0, account: auth.username) })
         }
-        .task(id: auth.username) { await store.refreshFavorites(account: auth.username) }
+        .task(id: auth.username) { await store.refreshFavoritesIfNeeded(account: auth.username) }
     }
 }
 
@@ -156,8 +172,9 @@ private struct WenkuNovelList: View {
     let error: String?
     /// 搜索结果按标签屏蔽过滤；收藏保持原样。
     let filtersBlocked: Bool
-    /// 搜索结果按页浏览；收藏一次加载全部，不分页。
+    /// 搜索结果按页浏览；收藏按需逐页追加加载。
     let pager: Pager?
+    var loadMore: (isLoading: Bool, action: () async -> Void)? = nil
     var onSearch: (() -> Void)? = nil
     let reload: () async -> Void
     /// 封面网格是文库浏览的默认形态；列表保留给偏好文字信息的场景，选择记在本机。
@@ -217,6 +234,18 @@ private struct WenkuNovelList: View {
                     }
                     if let error, !novels.isEmpty {
                         Text(error).font(.footnote).foregroundStyle(NoveliaStyle.danger).padding()
+                    }
+                    if let loadMore {
+                        if loadMore.isLoading {
+                            HStack { Spacer(); ProgressView("正在加载更多收藏…"); Spacer() }
+                                .padding(.vertical, 8)
+                        } else {
+                            Button("加载更多收藏") { Task { await loadMore.action() } }
+                                .font(.system(size: 13, weight: .semibold))
+                                .tint(NoveliaStyle.brandGreen)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
                     }
                     if let pager, pager.pageCount > 1 || pager.page > 1 {
                         PageNavigator(page: pager.page, pageCount: pager.pageCount, isLoading: loading,
@@ -469,9 +498,6 @@ struct WenkuDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: outline.id) {
             await loadDetail()
-            if auth.username != nil, store.folders.isEmpty {
-                await store.refreshFavorites(account: auth.username)
-            }
         }
         .sheet(item: $downloadRequest) { request in
             WenkuDownloadSheet(detail: request.detail, volume: request.volume)

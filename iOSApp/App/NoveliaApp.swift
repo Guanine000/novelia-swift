@@ -507,9 +507,10 @@ struct RootView: View {
                                          characters: services.local.readerSettings.characters))
         .task { if services.performsUpdateChecks { await updates.check() } }
         .task(id: auth.username) {
-            // 作品详情的收藏状态依赖这两份收藏；原先由“书架”页加载。
-            await favorites.refresh(account: auth.username)
-            await wenkuStore.refreshFavorites(account: auth.username)
+            // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
+            // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
+            favorites.syncAccount(auth.username)
+            wenkuStore.syncFavoriteAccount(auth.username)
         }
         .onValueChange(of: checksUpdates) { _, enabled in
             if enabled && services.performsUpdateChecks { Task { await updates.check(force: true) } }

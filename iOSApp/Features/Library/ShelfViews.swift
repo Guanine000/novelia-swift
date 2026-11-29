@@ -231,6 +231,18 @@ struct CloudFavoritesListView: View {
                         .font(NoveliaStyle.fontFootnote)
                         .foregroundStyle(NoveliaStyle.danger)
                 }
+                if favorites.canLoadMore && auth.username != nil {
+                    if favorites.isLoadingMore {
+                        HStack { Spacer(); ProgressView("正在加载更多收藏…"); Spacer() }
+                            .padding(.vertical, 8)
+                    } else {
+                        Button("加载更多收藏") { Task { await favorites.loadMore(account: auth.username) } }
+                            .font(.system(size: 13, weight: .semibold))
+                            .tint(NoveliaStyle.brandGreen)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                }
                 if auth.username != nil {
                     Button("刷新网页收藏") { Task { await favorites.refresh(account: auth.username) } }
                         .font(.system(size: 13, weight: .medium))
@@ -241,6 +253,7 @@ struct CloudFavoritesListView: View {
             }
             .padding(20)
         }
+        .refreshable { await favorites.refresh(account: auth.username) }
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("网页收藏")
         .navigationBarTitleDisplayMode(.inline)
@@ -257,7 +270,7 @@ struct CloudFavoritesListView: View {
                               rename: { try await favorites.renameFolder(id: $0, title: $1, account: auth.username ?? "") },
                               delete: { try await favorites.deleteFolder(id: $0, account: auth.username ?? "") })
         }
-        .task(id: auth.username) { await favorites.refresh(account: auth.username) }
+        .task(id: auth.username) { await favorites.refreshIfNeeded(account: auth.username) }
     }
 }
 

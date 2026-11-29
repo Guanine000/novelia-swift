@@ -162,14 +162,19 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         precondition(favorites.contains(book("added")))
         try await favorites.remove(book("added"), account: "alice")
         precondition(!favorites.contains(book("added")))
-        // 刷新期间的增删在刷新结果写入后仍然有效。
+        // 刷新期间的增删在刷新结果写入后仍然有效；同账号并发刷新共用一个在途任务。
         await backend.configureSlowFavorites(true)
+        let beforeCoalesce = await backend.count("favorites")
         let racing = Task { await favorites.refresh(account: "alice") }
+        let duplicate = Task { await favorites.refresh(account: "alice") }
         while !favorites.isLoading { await Task.yield() }
         try await favorites.add(book("raced"), to: NoveliaCloudFolder(id: "folder", title: "Folder"), account: "alice")
         try await favorites.remove(book(), account: "alice")
         await racing.value
+        await duplicate.value
         await backend.configureSlowFavorites(false)
+        let afterCoalesce = await backend.count("favorites")
+        precondition(afterCoalesce - beforeCoalesce == 1, "concurrent refreshes for the same account must coalesce")
         precondition(favorites.contains(book("raced")) && !favorites.contains(book()), "edits during refresh survive the refresh result")
         try await favorites.remove(book("raced"), account: "alice")
         await favorites.refresh(account: "alice")
