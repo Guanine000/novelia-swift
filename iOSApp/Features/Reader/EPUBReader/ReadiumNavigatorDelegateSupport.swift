@@ -177,8 +177,17 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
     }
 
     /// 未标 `epub:type="noteref"` 的注释链接（多看、Sigil 注释插件等）：目标是注释正文时
-    /// 同样以气泡浮层显示；不是注释或读取失败时照常跳转。读取目标需要异步，因此先拦下再决定。
+    /// 同样以气泡浮层显示；在线分页折叠插图链接则直接弹出远程图片查看器。
     func navigator(_ navigator: VisualNavigator, shouldNavigateToLink link: ReadiumShared.Link) -> Bool {
+        if let textSource = textBook?.source as? TextChapterSource,
+           let remoteURL = textSource.illustrationURL(forActionHref: link.href) {
+            let chapter = locator.flatMap { navigationIndex?.resourceIndex(for: $0.href) } ?? 0
+            remoteIllustration = IllustrationViewerPresentation(
+                urls: textSource.chapterIllustrationURLs(forChapter: chapter),
+                start: remoteURL
+            )
+            return false
+        }
         guard textBook == nil, let publication,
               let url = AnyURL(string: link.href), let id = url.fragment, !id.isEmpty else { return true }
         let anchor = lastTapWindowRect
@@ -195,6 +204,22 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
             _ = await self.navigator?.go(to: link)
         }
         return false
+    }
+
+    /// 拦截自定义插图链接（Readium 对外部 scheme 走 `presentExternalURL`）；普通 http(s) 链接仍交给系统打开。
+    func navigator(_ navigator: Navigator, presentExternalURL url: URL) {
+        if let textSource = textBook?.source as? TextChapterSource,
+           let remoteURL = textSource.illustrationURL(forActionHref: url.absoluteString) {
+            let chapter = locator.flatMap { navigationIndex?.resourceIndex(for: $0.href) } ?? 0
+            remoteIllustration = IllustrationViewerPresentation(
+                urls: textSource.chapterIllustrationURLs(forChapter: chapter),
+                start: remoteURL
+            )
+            return
+        }
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            UIApplication.shared.open(url)
+        }
     }
 
     /// 新章节的 WebView 创建时触发（此时已开始加载，注入的脚本不保证作用于当页，

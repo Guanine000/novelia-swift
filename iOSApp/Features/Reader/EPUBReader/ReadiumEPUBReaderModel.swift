@@ -95,6 +95,8 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     /// 书内图片（点图查看与目录页“图片”）；EPUB 复用打开前预检的原生容器读取图片。
     let imageLibrary = ReaderImageLibrary()
     var imageContainer: EPUBContainer?
+    /// 在线分页章节的远程插图查看器；点击正文插图或折叠链接时弹出。
+    @Published var remoteIllustration: IllustrationViewerPresentation?
 
 #if DEBUG
     /// 仅独立验证 App 的合成 EPUB 回归使用。WebKit 无障碍树可能包含已翻过的段落，

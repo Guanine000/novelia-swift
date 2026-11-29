@@ -238,6 +238,9 @@ private struct EPUBReaderViewContent: View {
         .sheet(isPresented: $isShowingTOC) { tocSheet.keyboardDismissible() }
         .modifier(ReaderImagePresenter(library: model.imageLibrary, chapterTitle: { model.chapterTitle($0) },
                                        onJump: { model.jump(toImage: $0) }))
+        .sheet(item: $model.remoteIllustration) { presentation in
+            RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
+        }
         .sheet(isPresented: $isShowingBookmarks) {
             if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,
@@ -691,10 +694,15 @@ private struct EPUBReaderPageSurface: View, Equatable {
             onImageTap: { point in model.openImage(at: point) },
             onNoteTap: { text, anchor in model.activeNote = EPUBNote(text: text, anchor: anchor) },
             onPlainLinkTap: { href in
-                // 生成的在线章节包含网页链接，按滚动阅读器的方式打开；
-                // EPUB 链接仍解析为书内章节。
-                if model.container == nil, let url = URL(string: href),
-                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                // 生成的在线章节包含折叠插图链接和网页链接；EPUB 链接仍解析为书内章节。
+                if let textSource = model.source as? TextChapterSource,
+                   let illustrationURL = textSource.illustrationURL(forActionHref: href) {
+                    model.remoteIllustration = IllustrationViewerPresentation(
+                        urls: textSource.chapterIllustrationURLs(forChapter: model.location.spineIndex),
+                        start: illustrationURL
+                    )
+                } else if model.container == nil, let url = URL(string: href),
+                          ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                     openURL(url)
                 } else {
                     model.openLink(href)

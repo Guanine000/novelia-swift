@@ -614,25 +614,36 @@ extension NovelChapter {
         }
     }
 
-    /// 所选显示模式下供分页阅读器使用的章节文本。
-    func pagedContent(novelTitle: String, mode: ReaderMode, source: NovelTranslationSource, order: ReaderBilingualOrder = .originalFirst) -> TextChapterContent {
+    /// 所选显示模式下供分页阅读器使用的章节文本；在文字投影前识别官方 `<图片>` 段落。
+    func pagedContent(novelTitle: String, mode: ReaderMode, source: NovelTranslationSource,
+                      order: ReaderBilingualOrder = .originalFirst, foldIllustrations: Bool = false) -> TextChapterContent {
+        let originals = originalText.components(separatedBy: "\n\n")
+        let translations = displayedTranslation(source: source)
+        let count = mode == .original ? originals.count : max(originals.count, translations.count)
         var paragraphs: [TextChapterParagraph] = []
-        switch mode {
-        case .original:
-            paragraphs = TextChapterXHTML.paragraphs(fromLines: originalText)
-        case .translated:
-            paragraphs = displayedTranslation(source: source).flatMap { TextChapterXHTML.paragraphs(fromLines: $0) }
-        case .bilingual:
-            for pair in bilingualParagraphs(source: source) {
+        for index in 0..<count {
+            let original = originals.indices.contains(index) ? originals[index] : ""
+            if let url = ChapterIllustration.httpsURL(in: original) {
+                paragraphs.append(TextChapterParagraph(text: "", role: .body, illustrationURL: url))
+                continue
+            }
+            let translation = translations.indices.contains(index) ? translations[index] : ""
+            switch mode {
+            case .original:
+                paragraphs += TextChapterXHTML.paragraphs(fromLines: original)
+            case .translated:
+                paragraphs += TextChapterXHTML.paragraphs(fromLines: translation)
+            case .bilingual:
                 paragraphs += order.ordered(
-                    original: TextChapterXHTML.paragraphs(fromLines: pair.original, role: .secondary),
-                    translation: TextChapterXHTML.paragraphs(fromLines: pair.translation)).flatMap { $0 }
+                    original: TextChapterXHTML.paragraphs(fromLines: original, role: .secondary),
+                    translation: TextChapterXHTML.paragraphs(fromLines: translation)).flatMap { $0 }
             }
         }
         if lacksTranslation(mode: mode, source: source) {
             paragraphs.append(TextChapterParagraph(text: "当前章节暂无\(source.title)译文。可在右上角菜单切换译源。", role: .note))
         }
-        return TextChapterContent(title: title, subtitle: novelTitle, paragraphs: paragraphs, linksURLs: true)
+        return TextChapterContent(title: title, subtitle: novelTitle, paragraphs: paragraphs,
+                                  linksURLs: true, foldIllustrations: foldIllustrations)
     }
 }
 
@@ -702,17 +713,6 @@ private struct ChapterDirectoryView: View {
                 }
             }
         }
-    }
-}
-
-private struct IllustrationViewerPresentation: Identifiable {
-    let id = UUID()
-    let urls: [URL]
-    let startIndex: Int
-
-    init(urls: [URL], start: URL) {
-        self.urls = urls
-        startIndex = urls.firstIndex(of: start) ?? 0
     }
 }
 
@@ -977,6 +977,7 @@ private struct OnlinePagedReader: View {
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
+    @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
     @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
     @State private var lastRecordedChapter: Int?
@@ -1014,25 +1015,30 @@ private struct OnlinePagedReader: View {
             }
             #endif
         }
-        .id("\(modeRaw)|\(translationSourceRaw)|\(bilingualOrderRaw)")
+        .id("\(modeRaw)|\(translationSourceRaw)|\(bilingualOrderRaw)|\(foldIllustrations)")
     }
 
     private func makeBook() -> PagedTextBook {
-        let novel = novel, mode = mode, source = translationSource, order = bilingualOrder
+        let novel = novel, mode = mode, source = translationSource, order = bilingualOrder, folded = foldIllustrations
         let units = novel.chapters.map { listed in
             TextChapterSource.Unit(tocTitle: listed.title) {
                 try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: services.api.content)
-                    .pagedContent(novelTitle: novel.title, mode: mode, source: source, order: order)
+                    .pagedContent(novelTitle: novel.title, mode: mode, source: source, order: order, foldIllustrations: folded)
             }
         }
+        let imageLoader = TextChapterImageLoader(
+            cachedImage: { url, maxPixel in CoverImageLoader.shared.cachedImage(for: url, maxPixelSize: maxPixel) },
+            loadImage: { url, maxPixel in await CoverImageLoader.shared.image(for: url, maxPixelSize: maxPixel) },
+            loadRawData: { url in await CoverImageLoader.shared.rawData(for: url) }
+        )
         return PagedTextBook(
-            source: TextChapterSource(bookTitle: novel.title, units: units),
+            source: TextChapterSource(bookTitle: novel.title, units: units, imageLoader: imageLoader),
             startUnit: chapterIndex, startOffset: nil,
             onPosition: { unit, _ in chapterChanged(to: unit) }, preferenceKey: "online:" + novel.id,
             searchChapterText: { index in
                 let listed = novel.chapters[index]
                 guard let chapter = await settings.offlineChapters.cached(book: novel, chapter: listed.id, account: auth.offlineAccountScope) else { throw CocoaError(.fileReadNoSuchFile) }
-                let html = TextChapterXHTML.document(chapter.pagedContent(novelTitle: novel.title, mode: mode, source: source, order: order))
+                let html = TextChapterXHTML.document(chapter.pagedContent(novelTitle: novel.title, mode: mode, source: source, order: order, foldIllustrations: folded))
                 return BookTextSearch.plainText(html: settings.projection.applyHTML(html))
             })
     }
@@ -1071,6 +1077,7 @@ private struct OnlinePagedReader: View {
             Picker("译文来源", selection: $translationSourceRaw) {
                 ForEach(NovelTranslationSource.allCases) { Text($0.title).tag($0.rawValue) }
             }
+            Toggle("折叠插图", isOn: $foldIllustrations)
             Divider()
             if let currentChapterID {
                 let marked = bookmarkIDs.contains(currentChapterID)

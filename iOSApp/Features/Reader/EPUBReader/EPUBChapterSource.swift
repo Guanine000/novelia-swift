@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 #if canImport(NoveliaIOSCore)
@@ -43,11 +44,13 @@ extension EPUBContainer: EPUBChapterSource {
 // MARK: - 纯文本章节（TXT / 在线小说）
 
 /// 生成章节文本中的一个段落。`secondary` 使用较淡的阅读器文字色
-/// （用于双语原文）；`note` 是居中的状态提示，例如缺少译文。
+/// （用于双语原文）；`note` 是居中的状态提示，例如缺少译文；
+/// `illustrationURL` 非空时表示在线章节的远程插图段落。
 struct TextChapterParagraph: Equatable {
     enum Role: Equatable { case body, secondary, note }
     var text: String
     var role: Role = .body
+    var illustrationURL: URL? = nil
 }
 
 struct TextChapterContent: Equatable {
@@ -56,6 +59,16 @@ struct TextChapterContent: Equatable {
     var paragraphs: [TextChapterParagraph]
     /// 在线正文：与滚动阅读器一样，将 http(s) URL 转为链接。
     var linksURLs = false
+    /// 是否将在线插图折叠为可点击查看的轻量链接（不主动发起图片下载）。
+    var foldIllustrations = false
+}
+
+/// 注入给 `TextChapterSource` 的远程插图加载器；由 App 层桥接到 `CoverImageLoader`，
+/// 保持 `NoveliaEPUB` 测试目标独立且可注入内存替身。
+struct TextChapterImageLoader: Sendable {
+    var cachedImage: @Sendable (URL, CGFloat) -> UIImage?
+    var loadImage: @Sendable (URL, CGFloat) async -> UIImage?
+    var loadRawData: @Sendable (URL) async -> (data: Data, mediaType: String)?
 }
 
 enum TextChapterXHTML {
@@ -79,6 +92,21 @@ enum TextChapterXHTML {
         return result
     }
 
+    static let illustrationPathPrefix = "illustrations/"
+    static let illustrationActionScheme = "novelia-illustration://"
+
+    static func illustrationKey(for url: URL) -> String {
+        SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func illustrationResourcePath(for url: URL) -> String {
+        illustrationPathPrefix + illustrationKey(for: url)
+    }
+
+    static func illustrationActionHref(for url: URL) -> String {
+        illustrationActionScheme + illustrationKey(for: url)
+    }
+
     static func document(_ content: TextChapterContent) -> String {
         var body: [String] = []
         if let subtitle = content.subtitle, !subtitle.isEmpty {
@@ -87,7 +115,18 @@ enum TextChapterXHTML {
         if let title = content.title, !title.isEmpty {
             body.append("<h1>\(escape(title))</h1>")
         }
-        for paragraph in content.paragraphs where !paragraph.text.isEmpty {
+        for paragraph in content.paragraphs {
+            if let illustrationURL = paragraph.illustrationURL {
+                if content.foldIllustrations {
+                    let href = illustrationActionHref(for: illustrationURL)
+                    body.append("<p class=\"illustration-fold\"><a href=\"\(href)\">插图（点击查看）</a></p>")
+                } else {
+                    let src = illustrationResourcePath(for: illustrationURL)
+                    body.append("<p class=\"illustration\"><img src=\"\(src)\" alt=\"插图加载失败\"/></p>")
+                }
+                continue
+            }
+            guard !paragraph.text.isEmpty else { continue }
             let attribute: String
             switch paragraph.role {
             case .body: attribute = ""
@@ -139,6 +178,9 @@ enum TextChapterXHTML {
         p.subtitle { font-size: 0.75em; color: #3C8F68; text-indent: 0; margin: 0; }
         p.secondary { color: \(secondary); }
         p.note { color: \(secondary); font-size: 0.85em; text-indent: 0; text-align: center; margin: \(noteMargin); }
+        p.illustration { text-indent: 0; text-align: center; margin: \(noteMargin); }
+        p.illustration img { max-width: 100%; height: auto; }
+        p.illustration-fold { text-indent: 0; text-align: center; margin: \(noteMargin); font-size: 0.9em; }
         a { color: \(isLightText ? "#64A8F0" : "#1F6FC5"); text-decoration: underline; }
         """
     }
@@ -169,16 +211,29 @@ final class TextChapterSource: EPUBChapterSource {
     /// 始终生成相同章节时设置，以便跨阅读器会话缓存排版结果。
     /// `nil`（在线章节）使排版结果仅在当前会话内使用。
     let layoutIdentity: String?
+    let imageLoader: TextChapterImageLoader?
+    /// 后台在线插图下载完成后回调（参数为章节单元索引），供 YueduCoreText 静默重排替换占位图。
+    var onIllustrationsUpdated: (@MainActor (Int) -> Void)?
     private let units: [Unit]
     private var cache: [Int: String] = [:]
+    private var illustrationURLsByKey: [String: URL] = [:]
+    private var chapterIllustrationKeys: [Int: [String]] = [:]
+    private var failedIllustrationKeys: Set<String> = []
+    private var inFlightIllustrationKeys: Set<String> = []
+    private var backgroundTasks: [Task<Void, Never>] = []
 
-    init(bookTitle: String, units: [Unit], layoutIdentity: String? = nil) {
+    init(bookTitle: String, units: [Unit], layoutIdentity: String? = nil, imageLoader: TextChapterImageLoader? = nil) {
         self.bookTitle = bookTitle
         self.layoutIdentity = layoutIdentity
+        self.imageLoader = imageLoader
         self.units = units
         toc = units.enumerated().compactMap { index, unit in
             unit.tocTitle.map { EPUBTOCEntry(title: $0, spineIndex: index) }
         }
+    }
+
+    deinit {
+        for task in backgroundTasks { task.cancel() }
     }
 
     var chapterCount: Int { units.count }
@@ -187,7 +242,16 @@ final class TextChapterSource: EPUBChapterSource {
 
     func chapterHTML(at index: Int) async throws -> String {
         if let cached = cache[index] { return displayProjection.applyHTML(cached) }
-        let html = TextChapterXHTML.document(try await units[index].load())
+        let content = try await units[index].load()
+        var keys: [String] = []
+        for paragraph in content.paragraphs {
+            guard let url = paragraph.illustrationURL else { continue }
+            let key = TextChapterXHTML.illustrationKey(for: url)
+            illustrationURLsByKey[key] = url
+            if !keys.contains(key) { keys.append(key) }
+        }
+        if !keys.isEmpty { chapterIllustrationKeys[index] = keys }
+        let html = TextChapterXHTML.document(content)
         cache[index] = html
         return displayProjection.applyHTML(html)
     }
@@ -200,7 +264,106 @@ final class TextChapterSource: EPUBChapterSource {
         [TextChapterXHTML.css(textColor: themeTextColor, vertical: vertical)]
     }
 
-    func images(forChapterHTML html: String, chapterHref: String) async -> [String: UIImage] { [:] }
+    /// YueduCoreText 首屏零延迟策略：命中缓存直接返回真图；未命中立即返回紧凑加载占位图，
+    /// 后台下载完成后通知模型刷新，失败则回退为失败占位图，绝不阻断正文阅读。
+    func images(forChapterHTML html: String, chapterHref: String) async -> [String: UIImage] {
+        guard let loader = imageLoader, html.contains("<img"),
+              let chapterIndex = Self.chapterIndex(fromHref: chapterHref),
+              let keys = chapterIllustrationKeys[chapterIndex], !keys.isEmpty else { return [:] }
+        var images: [String: UIImage] = [:]
+        var missing: [(key: String, url: URL)] = []
+        for key in keys {
+            guard let url = illustrationURLsByKey[key] else { continue }
+            let path = TextChapterXHTML.illustrationPathPrefix + key
+            if let cached = loader.cachedImage(url, 2048) {
+                failedIllustrationKeys.remove(key)
+                images[path] = cached
+            } else if failedIllustrationKeys.contains(key) {
+                images[path] = Self.placeholderImage(text: "插图加载失败（点按重试）")
+            } else {
+                images[path] = Self.placeholderImage(text: "正在加载插图…")
+                if !inFlightIllustrationKeys.contains(key) {
+                    inFlightIllustrationKeys.insert(key)
+                    missing.append((key, url))
+                }
+            }
+        }
+        if !missing.isEmpty {
+            let task = Task { [weak self] in
+                await withTaskGroup(of: (String, Bool).self) { group in
+                    for item in missing {
+                        group.addTask {
+                            let loaded = await loader.loadImage(item.url, 2048)
+                            return (item.key, loaded != nil)
+                        }
+                    }
+                    var updated = false
+                    for await (key, succeeded) in group {
+                        guard let self, !Task.isCancelled else { continue }
+                        self.inFlightIllustrationKeys.remove(key)
+                        if succeeded { self.failedIllustrationKeys.remove(key) }
+                        else { self.failedIllustrationKeys.insert(key) }
+                        updated = true
+                    }
+                    if updated, let self, !Task.isCancelled {
+                        self.onIllustrationsUpdated?(chapterIndex)
+                    }
+                }
+            }
+            backgroundTasks.append(task)
+        }
+        return images
+    }
+
+    func illustrationURL(forResourcePath path: String) -> URL? {
+        guard let range = path.range(of: TextChapterXHTML.illustrationPathPrefix) else { return nil }
+        let key = String(path[range.upperBound...]).split(separator: "?").first.map(String.init) ?? ""
+        return illustrationURLsByKey[key]
+    }
+
+    func illustrationURL(forActionHref href: String) -> URL? {
+        guard href.hasPrefix(TextChapterXHTML.illustrationActionScheme) else { return nil }
+        let key = String(href.dropFirst(TextChapterXHTML.illustrationActionScheme.count))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return illustrationURLsByKey[key]
+    }
+
+    func chapterIllustrationURLs(forChapter index: Int) -> [URL] {
+        (chapterIllustrationKeys[index] ?? []).compactMap { illustrationURLsByKey[$0] }
+    }
+
+    private static func chapterIndex(fromHref href: String) -> Int? {
+        guard href.hasPrefix("chapter-"), href.hasSuffix(".xhtml") else { return nil }
+        let start = href.index(href.startIndex, offsetBy: "chapter-".count)
+        let end = href.index(href.endIndex, offsetBy: -".xhtml".count)
+        return Int(href[start..<end])
+    }
+
+    /// 紧凑占位图（仅用于在线分页图片加载中或失败兜底，不阻断正文排版）。
+    private static func placeholderImage(text: String) -> UIImage {
+        let size = CGSize(width: 280, height: 64)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            let path = UIBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 8)
+            UIColor.secondarySystemFill.withAlphaComponent(0.35).setFill()
+            path.fill()
+            UIColor.separator.withAlphaComponent(0.4).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: UIColor.secondaryLabel,
+                .paragraphStyle: style
+            ]
+            let attributed = NSAttributedString(string: text, attributes: attrs)
+            let textSize = attributed.boundingRect(with: size, options: .usesLineFragmentOrigin, context: nil)
+            let drawRect = CGRect(x: 8, y: (size.height - textSize.height) / 2, width: size.width - 16, height: textSize.height)
+            attributed.draw(in: drawRect)
+        }
+    }
 
     func spineIndex(forLinkHref href: String, relativeTo chapterHref: String) -> Int? { nil }
 

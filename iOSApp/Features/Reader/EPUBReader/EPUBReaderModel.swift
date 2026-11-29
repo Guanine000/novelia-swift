@@ -137,6 +137,10 @@ final class EPUBReaderModel: ObservableObject {
 
     /// 书内图片（点图查看与目录页“图片”）；仅 EPUB 挂上容器。
     let imageLibrary = ReaderImageLibrary()
+    /// 在线分页章节的远程插图查看器；点击正文插图或折叠链接时弹出。
+    @Published var remoteIllustration: IllustrationViewerPresentation?
+    /// 后台预取章节的在线插图下载完成后登记于此，翻入该章时静默重排替换占位图。
+    var staleIllustrationChapters = Set<Int>()
     /// 普通链接点击提示（本轮不导航）。
     @Published var plainLinkMessage: String?
     /// 当前章原计划竖排但因包含竖排暂不支持的版式而回退横排时的提示文本；每代次每章最多提示一次。
@@ -356,15 +360,25 @@ final class EPUBReaderModel: ObservableObject {
     /// 视图点击点 → 链接语义。注脚返回其文本；普通链接返回 href（本轮不导航）。
     /// 点按位置是正文图片时打开查看器并返回 true（只用于页面中部，左右两侧仍翻页）。
     func openImage(at point: CGPoint) -> Bool {
-        guard let pageBook, let container else { return false }
+        guard let pageBook else { return false }
         let leaf = leafIndex(atX: point.x, spineIndex: location.spineIndex)
         let id = pageID(location.spineIndex, location.pageIndex + leaf)
         let localPoint = CGPoint(x: point.x - leafOriginX(for: leaf, spineIndex: location.spineIndex), y: point.y)
-        guard let source = pageBook.imageSource(at: localPoint, for: id),
-              let path = EPUBContainer.resolveImagePath(src: source, chapterHref: container.chapterHref(at: id.spineIndex))
-        else { return false }
-        imageLibrary.presentTapped(path: path)
-        return true
+        guard let imgSource = pageBook.imageSource(at: localPoint, for: id) else { return false }
+        if let container,
+           let path = EPUBContainer.resolveImagePath(src: imgSource, chapterHref: container.chapterHref(at: id.spineIndex)) {
+            imageLibrary.presentTapped(path: path)
+            return true
+        }
+        if let textSource = source as? TextChapterSource,
+           let url = textSource.illustrationURL(forResourcePath: imgSource) {
+            remoteIllustration = IllustrationViewerPresentation(
+                urls: textSource.chapterIllustrationURLs(forChapter: id.spineIndex),
+                start: url
+            )
+            return true
+        }
+        return false
     }
 
     func linkHit(at point: CGPoint) -> EPUBLinkHit? {
@@ -552,7 +566,18 @@ final class EPUBReaderModel: ObservableObject {
         restoredNativePosition = nil
         isRestoringPosition = true
         positionHandler = onPosition
-        if let text = source as? TextChapterSource { text.displayProjection = settings.projection }
+        if let text = source as? TextChapterSource {
+            text.displayProjection = settings.projection
+            text.onIllustrationsUpdated = { [weak self] chapterIndex in
+                guard let self, self.status == .ready else { return }
+                if chapterIndex == self.location.spineIndex {
+                    self.staleIllustrationChapters.remove(chapterIndex)
+                    self.scheduleRelayout(.styleChange)
+                } else {
+                    self.staleIllustrationChapters.insert(chapterIndex)
+                }
+            }
+        }
         self.source = source
         layoutBookID = (source as? TextChapterSource)?.layoutIdentity.map { $0 + "|" + settings.projection.identity }
         bookKind = layoutBookID == nil ? "online" : "txt"

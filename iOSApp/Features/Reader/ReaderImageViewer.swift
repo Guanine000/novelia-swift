@@ -551,6 +551,18 @@ private struct ReaderImageThumbnail: View {
     }
 }
 
+/// 全屏远程插图查看器的展示载荷，供滚动、YueduCoreText 与 Readium 共用。
+struct IllustrationViewerPresentation: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+    let startIndex: Int
+
+    init(urls: [URL], start: URL) {
+        self.urls = urls.isEmpty ? [start] : urls
+        startIndex = self.urls.firstIndex(of: start) ?? 0
+    }
+}
+
 /// 在线章节插图查看。缩放和分享沿用书内图片查看器，图片来自远程地址而不是 EPUB。
 struct RemoteIllustrationViewer: View {
     let urls: [URL]

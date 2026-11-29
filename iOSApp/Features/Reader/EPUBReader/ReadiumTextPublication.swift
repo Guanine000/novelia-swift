@@ -78,26 +78,50 @@ private final class TextContainer: Container {
     }
 
     subscript(url: any URLConvertible) -> Resource? {
-        guard let index = resources[url.anyURL.removingQuery().removingFragment()] else { return nil }
-        return DataResource { [source] in
-            do {
-                try Task.checkCancellation()
-                let html = try await source.chapterHTML(at: index)
-                try Task.checkCancellation()
-                // 不固化主题色，由 ReadiumCSS 统一处理明暗主题。
-                let css = """
-                h1 { font-size: 1.35em; text-indent: 0; margin: 0.4em 0 1.2em; }
-                p { text-indent: 2em; line-height: 1.75; margin: 0 0 0.55em; text-align: justify; }
-                .secondary { opacity: 0.7; }
-                .subtitle, .note { text-indent: 0; opacity: 0.7; }
-                .note { text-align: center; }
-                """
-                return .success(Data(html.replacingOccurrences(of: "</head>", with: "<style>\(css)</style></head>").utf8))
-            } catch {
-                return .failure(ReadError.wrap(error) ?? .access(.other(error)))
+        let normalized = url.anyURL.removingQuery().removingFragment()
+        if let index = resources[normalized] {
+            return DataResource { [source] in
+                do {
+                    try Task.checkCancellation()
+                    let html = try await source.chapterHTML(at: index)
+                    try Task.checkCancellation()
+                    // 不固化主题色，由 ReadiumCSS 统一处理明暗主题。
+                    let css = """
+                    h1 { font-size: 1.35em; text-indent: 0; margin: 0.4em 0 1.2em; }
+                    p { text-indent: 2em; line-height: 1.75; margin: 0 0 0.55em; text-align: justify; }
+                    .secondary { opacity: 0.7; }
+                    .subtitle, .note { text-indent: 0; opacity: 0.7; }
+                    .note { text-align: center; }
+                    .illustration { text-indent: 0; text-align: center; margin: 0.8em 0; }
+                    .illustration img { max-width: 100%; height: auto; }
+                    .illustration-fold { text-indent: 0; text-align: center; margin: 0.8em 0; font-size: 0.9em; }
+                    """
+                    return .success(Data(html.replacingOccurrences(of: "</head>", with: "<style>\(css)</style></head>").utf8))
+                } catch {
+                    return .failure(ReadError.wrap(error) ?? .access(.other(error)))
+                }
             }
         }
+        let path = normalized.string
+        guard path.contains(TextChapterXHTML.illustrationPathPrefix) else { return nil }
+        return DataResource { [source] in
+            let remoteURL = await MainActor.run { source.illustrationURL(forResourcePath: path) }
+            guard let remoteURL, let loader = await MainActor.run(body: { source.imageLoader }) else {
+                return .success(Self.failedIllustrationSVG)
+            }
+            if let fetched = await loader.loadRawData(remoteURL) {
+                return .success(fetched.data)
+            }
+            return .success(Self.failedIllustrationSVG)
+        }
     }
+
+    private static let failedIllustrationSVG = Data("""
+    <svg xmlns="http://www.w3.org/2000/svg" width="280" height="64" viewBox="0 0 280 64">
+      <rect x="1" y="1" width="278" height="62" rx="8" fill="rgba(128,128,128,0.12)" stroke="rgba(128,128,128,0.35)"/>
+      <text x="140" y="37" text-anchor="middle" font-size="13" fill="rgba(128,128,128,0.85)" font-family="-apple-system,sans-serif">插图加载失败（点按查看或重试）</text>
+    </svg>
+    """.utf8)
 }
 
 /// 首屏、翻页与目录高亮共用的静态导航索引。

@@ -238,9 +238,10 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 在导航器视图坐标处查找正文图片（`<img>` 或 SVG `<image>`，边长不足 32pt 的小图不算），
-    /// 找到则按包内路径打开查看器。
+    /// 找到则按包内路径或在线插图地址打开查看器。
     func openImage(at point: CGPoint) async -> Bool {
-        guard let container = imageContainer, let root = navigator?.view,
+        let textSource = textBook?.source as? TextChapterSource
+        guard (imageContainer != nil || textSource != nil), let root = navigator?.view,
               let (webView, local) = Self.visibleWebView(containing: point, in: root) else { return false }
         let script = """
         (function(x, y) {
@@ -264,10 +265,21 @@ extension ReadiumEPUBReaderModel {
                 continuation.resume(returning: result as? String)
             }
         }
-        guard let source, !source.isEmpty, let url = URL(string: source),
-              let path = await container.packagePath(forImageURL: url) else { return false }
-        imageLibrary.presentTapped(path: path)
-        return true
+        guard let source, !source.isEmpty else { return false }
+        if let container = imageContainer, let url = URL(string: source),
+           let path = await container.packagePath(forImageURL: url) {
+            imageLibrary.presentTapped(path: path)
+            return true
+        }
+        if let textSource, let remoteURL = textSource.illustrationURL(forResourcePath: source) {
+            let chapter = locator.flatMap { navigationIndex?.resourceIndex(for: $0.href) } ?? 0
+            remoteIllustration = IllustrationViewerPresentation(
+                urls: textSource.chapterIllustrationURLs(forChapter: chapter),
+                start: remoteURL
+            )
+            return true
+        }
+        return false
     }
 
     /// 包含该点、当前正显示在屏幕上的章节 WebView，以及该点在 WebView 内的坐标。

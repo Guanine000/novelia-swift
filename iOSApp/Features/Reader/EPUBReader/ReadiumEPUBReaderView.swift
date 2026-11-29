@@ -263,6 +263,9 @@ private struct ReadiumEPUBReaderViewContent: View {
         .sheet(isPresented: $isShowingTOC) { tocSheet.keyboardDismissible() }
         .modifier(ReaderImagePresenter(library: model.imageLibrary, chapterTitle: { model.imageChapterTitle($0) },
                                        onJump: { model.jump(toImage: $0) }))
+        .sheet(item: $model.remoteIllustration) { presentation in
+            RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
+        }
         .sheet(isPresented: $isShowingBookmarks) {
             if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,

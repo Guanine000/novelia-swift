@@ -47,6 +47,9 @@ extension EPUBReaderModel {
         if cause != "speech" { onManualNavigation?() }
         location = target
         locationCause = nil
+        if staleIllustrationChapters.remove(target.spineIndex) != nil {
+            scheduleRelayout(.styleChange)
+        }
     }
 
     /// 用户点了「标记问题」：记录标记与当前位置，便于在分享日志中找到问题发生的时刻。

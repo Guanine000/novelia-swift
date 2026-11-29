@@ -277,4 +277,65 @@ extension TextChapterSourceTests {
             XCTAssertEqual(pages.pageIndex(spineIndex: 0, containingSourceOffset: restored), page)
         }
     }
+
+    /// 在线分页插图：展开生成本地虚拟 img、折叠生成可点按链接且不请求网络；
+    /// 未命中缓存时立即返回占位图并后台拉图回调，失败时回退占位图不阻断正文。
+    func testOnlineIllustrationsFoldAndNonBlockingFallback() async throws {
+        let imgURL = URL(string: "https://example.com/scene.png")!
+        let expectedPath = TextChapterXHTML.illustrationResourcePath(for: imgURL)
+        let expectedHref = TextChapterXHTML.illustrationActionHref(for: imgURL)
+
+        let foldedHTML = TextChapterXHTML.document(TextChapterContent(
+            title: "一", subtitle: nil,
+            paragraphs: [TextChapterParagraph(text: "", illustrationURL: imgURL)],
+            linksURLs: true, foldIllustrations: true
+        ))
+        XCTAssertTrue(foldedHTML.contains(#"<a href="\#(expectedHref)">插图（点击查看）</a>"#), foldedHTML)
+        XCTAssertFalse(foldedHTML.contains("<img"))
+
+        let expandedHTML = TextChapterXHTML.document(TextChapterContent(
+            title: "一", subtitle: nil,
+            paragraphs: [TextChapterParagraph(text: "", illustrationURL: imgURL)],
+            linksURLs: true, foldIllustrations: false
+        ))
+        XCTAssertTrue(expandedHTML.contains(#"<img src="\#(expectedPath)""#), expandedHTML)
+
+        final class Counter: @unchecked Sendable { var loads = 0 }
+        let counter = Counter()
+        let failingLoader = TextChapterImageLoader(
+            cachedImage: { _, _ in nil },
+            loadImage: { _, _ in counter.loads += 1; return nil },
+            loadRawData: { _ in nil }
+        )
+        let foldedSource = TextChapterSource(bookTitle: "在线", units: [.init(tocTitle: "一") {
+            TextChapterContent(title: "一", subtitle: nil,
+                               paragraphs: [TextChapterParagraph(text: "", illustrationURL: imgURL)],
+                               linksURLs: true, foldIllustrations: true)
+        }], imageLoader: failingLoader)
+        let foldedDoc = try await foldedSource.chapterHTML(at: 0)
+        let foldedImages = await foldedSource.images(forChapterHTML: foldedDoc, chapterHref: foldedSource.chapterHref(at: 0))
+        XCTAssertTrue(foldedImages.isEmpty)
+        XCTAssertEqual(counter.loads, 0, "折叠模式不得发起网络拉图")
+        XCTAssertEqual(foldedSource.illustrationURL(forActionHref: expectedHref), imgURL)
+
+        let updated = expectation(description: "background illustration callback")
+        let expandedSource = TextChapterSource(bookTitle: "在线", units: [.init(tocTitle: "一") {
+            TextChapterContent(title: "一", subtitle: nil,
+                               paragraphs: [TextChapterParagraph(text: "正文", role: .body),
+                                            TextChapterParagraph(text: "", illustrationURL: imgURL)],
+                               linksURLs: true, foldIllustrations: false)
+        }], imageLoader: failingLoader)
+        expandedSource.onIllustrationsUpdated = { chapter in
+            if chapter == 0 { updated.fulfill() }
+        }
+        let doc = try await expandedSource.chapterHTML(at: 0)
+        let firstPass = await expandedSource.images(forChapterHTML: doc, chapterHref: expandedSource.chapterHref(at: 0))
+        XCTAssertNotNil(firstPass[expectedPath], "未命中缓存时应立即返回占位图以零延迟出字")
+        await fulfillment(of: [updated], timeout: 2.0)
+        XCTAssertEqual(counter.loads, 1)
+        let afterFail = await expandedSource.images(forChapterHTML: doc, chapterHref: expandedSource.chapterHref(at: 0))
+        XCTAssertNotNil(afterFail[expectedPath], "下载失败后应继续返回失败占位图而不影响正文")
+        XCTAssertEqual(expandedSource.illustrationURL(forResourcePath: expectedPath), imgURL)
+        XCTAssertEqual(expandedSource.chapterIllustrationURLs(forChapter: 0), [imgURL])
+    }
 }

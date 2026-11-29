@@ -225,4 +225,35 @@ extension ReadiumTextPublicationTests {
         XCTAssertLessThan(setup, .seconds(2))
         XCTAssertLessThan(refresh, .seconds(2))
     }
+
+    func testReadiumTextContainerProxiesRemoteIllustrationsAndFallsBackToSVGOnFailure() async throws {
+        let okURL = URL(string: "https://example.com/ok.png")!
+        let failURL = URL(string: "https://example.com/fail.png")!
+        let samplePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let loader = TextChapterImageLoader(
+            cachedImage: { _, _ in nil },
+            loadImage: { _, _ in nil },
+            loadRawData: { url in url == okURL ? (samplePNG, "image/png") : nil }
+        )
+        let source = TextChapterSource(bookTitle: "在线", units: [.init(tocTitle: "一") {
+            TextChapterContent(title: "一", subtitle: nil, paragraphs: [
+                TextChapterParagraph(text: "正文"),
+                TextChapterParagraph(text: "", illustrationURL: okURL),
+                TextChapterParagraph(text: "", illustrationURL: failURL)
+            ], linksURLs: true, foldIllustrations: false)
+        }], imageLoader: loader)
+        let publication = ReadiumTextPublication.make(source: source)
+        let chapterData = try await publication.get(publication.readingOrder[0].url())?.read().get()
+        let chapterHTML = try XCTUnwrap(chapterData.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertTrue(chapterHTML.contains(TextChapterXHTML.illustrationResourcePath(for: okURL)))
+
+        let okPath = try XCTUnwrap(AnyURL(string: TextChapterXHTML.illustrationResourcePath(for: okURL)))
+        let okBytes = try await publication.get(okPath)?.read().get()
+        XCTAssertEqual(okBytes, samplePNG)
+
+        let failPath = try XCTUnwrap(AnyURL(string: TextChapterXHTML.illustrationResourcePath(for: failURL)))
+        let failBytes = try await publication.get(failPath)?.read().get()
+        let failSVG = try XCTUnwrap(failBytes.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertTrue(failSVG.contains("<svg"), "下载失败应返回轻量 SVG 占位而不中断阅读")
+    }
 }

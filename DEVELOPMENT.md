@@ -286,7 +286,7 @@ Readium 的 HTML 根背景设为透明，阅读背景由宿主绘制在导航器
 
 在线章节缓存需要保持相同请求的合并、成功内容复用和失败后的重试。长 TXT/章节采用拆分与导航索引，修改时关注首屏耗时、索引构建次数和内存，避免每次翻页重复扫描全书。
 
-在线滚动阅读在文字投影前识别段首 `<图片>`。只有 HTTPS 地址会加载；`ChapterIllustration.referer` 只给 `i.pximg.net` 的 443 端口返回 Pixiv Referer。`CoverImageLoader` 把原始字节放在封面磁盘缓存里，内存按像素尺寸分开，失败不写入缓存。折叠开关是 `SettingsKey.readerFoldIllustrations`。分页、Readium 和生成文件不把标记换成图片。
+在线阅读在文字投影前识别段首 `<图片>`。只有 HTTPS 地址会加载；`ChapterIllustration.referer` 只给 `i.pximg.net` 的 443 端口返回 Pixiv Referer。`CoverImageLoader` 把原始字节放在封面磁盘缓存里，内存按像素尺寸分开，失败不写入缓存。折叠开关是 `SettingsKey.readerFoldIllustrations`，三个在线引擎共用同一开关：滚动模式用 `DisclosureGroup` 原地收起，分页模式（YueduCoreText 与 Readium）在折叠时渲染 `novelia-illustration://` 轻量链接且不主动拉图，点击后与点击正文插图一样弹出 `RemoteIllustrationViewer`。YueduCoreText 通过注入的 `TextChapterImageLoader` 在未命中缓存时先以紧凑占位图出字、后台并发拉图完成后按锚点静默重排（失败回退失败占位，不阻断文字）；Readium 通过 `TextContainer` 代理 `illustrations/<sha256>` 异步返回图片字节，失败回退内联 SVG 占位。官网生成的 EPUB／TXT 仍把 `<图片>` 保留为文字。
 
 网络小说下载的新参数在 `WebNovelFileDownload`，请求官网 `/novel/{provider}/{id}/file`。旧记录没有这些可选字段时，更新仍调用原来的单译源 EPUB 方法。收藏夹创建、改名、删除和阅读历史的暂停、清空、单本删除都在对应服务协议上，页面不直接发 HTTP。作品评论的编辑、删除和屏蔽使用小说会话访问论坛来源；处罚记录使用论坛令牌访问认证服务的 `me/strikes`。作者编辑窗口是发表后 20 分钟，身份优先用令牌里的 `uid`。
 

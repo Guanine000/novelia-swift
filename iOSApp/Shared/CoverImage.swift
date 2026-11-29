@@ -34,6 +34,52 @@ final class CoverImageLoader: @unchecked Sendable {
         memory.object(forKey: memoryKey(url, maxPixelSize: Self.maxPixelSize))
     }
 
+    /// 同步查询内存与磁盘缓存（不发起网络请求），供分页阅读器首屏零延迟出图。
+    func cachedImage(for url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let key = memoryKey(url, maxPixelSize: maxPixelSize)
+        if let cached = memory.object(forKey: key) { return cached }
+        guard !url.isFileURL else {
+            guard let image = Self.downsampledFile(url, maxPixelSize: maxPixelSize) else { return nil }
+            store(image, for: url, maxPixelSize: maxPixelSize)
+            return image
+        }
+        let file = directory.appendingPathComponent(Self.filename(for: url))
+        guard FileManager.default.fileExists(atPath: file.path),
+              let image = Self.downsampledFile(file, maxPixelSize: maxPixelSize) else { return nil }
+        store(image, for: url, maxPixelSize: maxPixelSize)
+        return image
+    }
+
+    /// 获取远程图片的原始字节与推断 MIME 类型，复用 ECH 会话、Pixiv Referer 与磁盘缓存。
+    func rawData(for url: URL) async -> (data: Data, mediaType: String)? {
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            return (data, Self.sniffMediaType(data))
+        }
+        let file = directory.appendingPathComponent(Self.filename(for: url))
+        if let cached = try? Data(contentsOf: file), !cached.isEmpty {
+            return (cached, Self.sniffMediaType(cached))
+        }
+        var request = URLRequest(url: url)
+        if let referer = ChapterIllustration.referer(for: url) {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        guard let (downloaded, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              !downloaded.isEmpty else { return nil }
+        try? downloaded.write(to: file, options: .atomic)
+        return (downloaded, Self.sniffMediaType(downloaded))
+    }
+
+    private static func sniffMediaType(_ data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 8, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 { return "image/png" }
+        if bytes.count >= 3, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 { return "image/gif" }
+        if bytes.count >= 12, bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 { return "image/webp" }
+        return "image/jpeg"
+    }
+
     func image(for url: URL) async -> UIImage? {
         await image(for: url, maxPixelSize: Self.maxPixelSize)
     }
