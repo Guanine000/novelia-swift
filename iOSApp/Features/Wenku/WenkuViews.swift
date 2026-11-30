@@ -500,8 +500,12 @@ struct WenkuDetailView: View {
             await loadDetail()
         }
         .sheet(item: $downloadRequest) { request in
-            WenkuDownloadSheet(detail: request.detail, volume: request.volume)
-                .environmentObject(localLibrary)
+            WenkuDownloadSheet(
+                detail: request.detail,
+                volume: request.volume,
+                defaults: services.local.readerSettings.defaults
+            )
+            .environmentObject(localLibrary)
         }
         .alert("收藏失败", isPresented: Binding(get: { favoriteError != nil }, set: { if !$0 { favoriteError = nil } })) {
             Button("好", role: .cancel) { favoriteError = nil }
@@ -798,9 +802,11 @@ private struct WenkuDownloadSheet: View {
     @EnvironmentObject private var localLibrary: WenkuLocalLibraryStore
     let detail: WenkuNovelDetail
     let volume: WenkuVolumeAvailability
-    @State private var mode: WenkuEPUBMode = .translated
-    @State private var translator: WenkuTranslator = .sakura
-    @State private var hasCustomTranslatorSelection = false
+    private let defaults: UserDefaults
+    @State private var storedPreferences: WenkuDownloadPreferences
+    @State private var mode: WenkuEPUBMode
+    @State private var translator: WenkuTranslator
+    @State private var hasCustomTranslatorSelection: Bool
     @State private var translationsMode: WenkuTranslationsMode = .priority
     @State private var isDownloading = false
     @State private var downloadTask: Task<Void, Never>?
@@ -811,6 +817,19 @@ private struct WenkuDownloadSheet: View {
     @EnvironmentObject private var services: AppServices
     private var api: any NovelDownloadService { services.api.downloads }
 
+    init(detail: WenkuNovelDetail, volume: WenkuVolumeAvailability, defaults: UserDefaults = .standard) {
+        self.detail = detail
+        self.volume = volume
+        self.defaults = defaults
+        let saved = WenkuDownloadPreferences.load(from: defaults)
+        let available = WenkuTranslator.allCases.filter { volume.count(for: $0) > 0 }
+        let resolvedTranslator = saved.resolvedTranslator(availableTranslators: available)
+        _storedPreferences = State(initialValue: saved)
+        _mode = State(initialValue: saved.resolvedMode)
+        _translator = State(initialValue: resolvedTranslator.translator)
+        _hasCustomTranslatorSelection = State(initialValue: resolvedTranslator.isCustomSelection)
+    }
+
     private var availableTranslators: [WenkuTranslator] {
         WenkuTranslator.allCases.filter { volume.count(for: $0) > 0 }
     }
@@ -820,7 +839,15 @@ private struct WenkuDownloadSheet: View {
             Form {
                 Section("卷") { Text(volume.volumeId); Text("有译文的章节：\(volume.total)") }
                 Section("下载内容") {
-                    Picker("内容", selection: $mode) {
+                    Picker("内容", selection: Binding(
+                        get: { mode },
+                        set: { newValue in
+                            guard newValue != .original else { return }
+                            mode = newValue
+                            storedPreferences.mode = newValue
+                            storedPreferences.save(to: defaults)
+                        }
+                    )) {
                         ForEach(WenkuEPUBMode.allCases) { option in
                             Text(option.title).tag(option).disabled(option == .original)
                         }
@@ -837,7 +864,12 @@ private struct WenkuDownloadSheet: View {
                             "翻译源",
                             selection: Binding(
                                 get: { translator },
-                                set: { translator = $0; hasCustomTranslatorSelection = true }
+                                set: { newValue in
+                                    translator = newValue
+                                    hasCustomTranslatorSelection = true
+                                    storedPreferences.translator = newValue
+                                    storedPreferences.save(to: defaults)
+                                }
                             )
                         ) {
                             ForEach(availableTranslators) { source in
@@ -870,9 +902,6 @@ private struct WenkuDownloadSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .compatTopBarLeading) { Button("关闭") { dismiss() } }
-            }
-            .onAppear {
-                if let first = availableTranslators.first { translator = first }
             }
         }
     }

@@ -36,6 +36,8 @@ final class SettingsKeysTests: XCTestCase {
         XCTAssertEqual(SettingsKey.tabBarLaunch, "tabBar.launch")
         XCTAssertEqual(SettingsKey.tabBarLastSelected, "tabBar.lastSelected")
         XCTAssertEqual(SettingsKey.importedFontSync, "readerFonts.sync.v1")
+        XCTAssertEqual(SettingsKey.Download.webNovelPreferences, "download.webNovel.preferences.v1")
+        XCTAssertEqual(SettingsKey.Download.wenkuPreferences, "download.wenku.preferences.v1")
         XCTAssertEqual(SettingsKey.bookmarks(novelID: "syosetu/n1"), "bookmarks.syosetu/n1")
         XCTAssertEqual([SettingsKey.WebDAV.enabled, SettingsKey.WebDAV.address, SettingsKey.WebDAV.username,
                         SettingsKey.WebDAV.syncBooks, SettingsKey.WebDAV.syncTags, SettingsKey.WebDAV.syncBackgrounds,
@@ -60,5 +62,74 @@ final class SettingsKeysTests: XCTestCase {
         XCTAssertEqual(store.chapterIndex(novelID: "a"), 7)
         XCTAssertEqual(store.updatedAt(novelID: "a"), date)
         XCTAssertEqual(defaults.integer(forKey: "progress.a"), 7, "same storage as @AppStorage in the reader")
+    }
+
+    func testWebNovelDownloadPreferencesPersistenceAndFallbacks() {
+        let suite = "WebNovelDownloadPrefsTest-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(WebNovelDownloadPreferences.load(from: defaults), .default)
+
+        let custom = WebNovelDownloadPreferences(
+            language: .japaneseThenChinese,
+            translations: [.sakura, .gpt],
+            translationsMode: .parallel,
+            fileType: .txt,
+            filenameLanguage: .japanese
+        )
+        custom.save(to: defaults)
+        let loaded = WebNovelDownloadPreferences.load(from: defaults)
+        XCTAssertEqual(loaded, custom)
+
+        // 无译文时强制原文，有译文时恢复记忆语言。
+        XCTAssertEqual(loaded.resolvedLanguage(availableSources: []), .original)
+        XCTAssertEqual(loaded.resolvedLanguage(availableSources: [.youdao]), .japaneseThenChinese)
+
+        // 保留记忆顺序并过滤掉当前作品缺失的译源；完全无交集时回退为当前作品可用译源。
+        XCTAssertEqual(loaded.resolvedTranslations(availableSources: [.youdao, .gpt, .sakura]), [.sakura, .gpt])
+        XCTAssertEqual(loaded.resolvedTranslations(availableSources: [.youdao, .sakura]), [.sakura])
+        XCTAssertEqual(loaded.resolvedTranslations(availableSources: [.youdao]), [.youdao])
+        XCTAssertEqual(loaded.resolvedTranslations(availableSources: []), [])
+
+        // 损坏数据回退为默认值。
+        defaults.set(Data("not-json".utf8), forKey: SettingsKey.Download.webNovelPreferences)
+        XCTAssertEqual(WebNovelDownloadPreferences.load(from: defaults), .default)
+    }
+
+    func testWenkuDownloadPreferencesPersistenceAndFallbacks() {
+        let suite = "WenkuDownloadPrefsTest-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let initial = WenkuDownloadPreferences.load(from: defaults)
+        XCTAssertEqual(initial, .default)
+        XCTAssertEqual(initial.resolvedMode, .translated)
+        let defaultPick = initial.resolvedTranslator(availableTranslators: [.youdao, .sakura])
+        XCTAssertEqual(defaultPick.translator, .youdao)
+        XCTAssertFalse(defaultPick.isCustomSelection)
+
+        let custom = WenkuDownloadPreferences(mode: .translationThenOriginal, translator: .gpt)
+        custom.save(to: defaults)
+        let loaded = WenkuDownloadPreferences.load(from: defaults)
+        XCTAssertEqual(loaded, custom)
+        XCTAssertEqual(loaded.resolvedMode, .translationThenOriginal)
+
+        // 当前卷存在记忆译源时直接选用并标记自定义；不存在时回退为首个可用译源。
+        let matched = loaded.resolvedTranslator(availableTranslators: [.baidu, .gpt, .sakura])
+        XCTAssertEqual(matched.translator, .gpt)
+        XCTAssertTrue(matched.isCustomSelection)
+
+        let fallback = loaded.resolvedTranslator(availableTranslators: [.baidu, .sakura])
+        XCTAssertEqual(fallback.translator, .baidu)
+        XCTAssertFalse(fallback.isCustomSelection)
+
+        // 异常保存为 .original 时回退为 .translated。
+        WenkuDownloadPreferences(mode: .original, translator: .sakura).save(to: defaults)
+        XCTAssertEqual(WenkuDownloadPreferences.load(from: defaults).resolvedMode, .translated)
+
+        // 损坏数据回退为默认值。
+        defaults.set(Data("{bad".utf8), forKey: SettingsKey.Download.wenkuPreferences)
+        XCTAssertEqual(WenkuDownloadPreferences.load(from: defaults), .default)
     }
 }

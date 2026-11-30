@@ -79,6 +79,12 @@ enum SettingsKey {
     /// 导入的 EPUB 阅读器字体，以 `[hash: SyncedImportedFont]` 形式参与 WebDAV 同步。
     static let importedFontSync = "readerFonts.sync.v1"
 
+    /// 下载偏好，只存本机，不参与 WebDAV 同步。
+    enum Download {
+        static let webNovelPreferences = "download.webNovel.preferences.v1"
+        static let wenkuPreferences = "download.wenku.preferences.v1"
+    }
+
     static func bookmarks(novelID: String) -> String { "bookmarks.\(novelID)" }
 
     enum WebDAV {
@@ -131,5 +137,144 @@ struct ReadingProgressStore {
     func save(chapterIndex: Int, updatedAt: Date, novelID: String) {
         defaults.set(chapterIndex, forKey: Self.chapterKey(novelID: novelID))
         defaults.set(updatedAt, forKey: Self.timeKey(novelID: novelID))
+    }
+}
+
+/// 网络小说下载面板的语言选项。
+public enum WebNovelDownloadLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
+    case original, chinese, chineseThenJapanese, japaneseThenChinese
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .original: "原文"
+        case .chinese: "中文"
+        case .chineseThenJapanese: "中日"
+        case .japaneseThenChinese: "日中"
+        }
+    }
+
+    public var mode: WebNovelDownloadMode {
+        switch self {
+        case .original: .original
+        case .chinese: .translated
+        case .chineseThenJapanese, .japaneseThenChinese: .bilingual
+        }
+    }
+
+    public var order: WebNovelBilingualFileOrder {
+        self == .japaneseThenChinese ? .japaneseThenChinese : .chineseThenJapanese
+    }
+}
+
+/// 网络小说下载面板的本机记忆偏好；仅存本机，不参与 WebDAV 同步。
+public struct WebNovelDownloadPreferences: Equatable, Codable, Sendable {
+    public var language: WebNovelDownloadLanguage
+    public var translations: [NovelTranslationSource]
+    public var translationsMode: WebNovelTranslationsPackaging
+    public var fileType: WebNovelGeneratedFileKind
+    public var filenameLanguage: WebNovelFilenameLanguage
+
+    public static let `default` = WebNovelDownloadPreferences(
+        language: .chineseThenJapanese,
+        translations: NovelTranslationSource.allCases,
+        translationsMode: .priority,
+        fileType: .epub,
+        filenameLanguage: .chinese
+    )
+
+    public init(language: WebNovelDownloadLanguage,
+                translations: [NovelTranslationSource],
+                translationsMode: WebNovelTranslationsPackaging,
+                fileType: WebNovelGeneratedFileKind,
+                filenameLanguage: WebNovelFilenameLanguage) {
+        self.language = language
+        self.translations = translations
+        self.translationsMode = translationsMode
+        self.fileType = fileType
+        self.filenameLanguage = filenameLanguage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = Self.default
+        language = try c.decodeIfPresent(WebNovelDownloadLanguage.self, forKey: .language) ?? fallback.language
+        translations = try c.decodeIfPresent([NovelTranslationSource].self, forKey: .translations) ?? fallback.translations
+        translationsMode = try c.decodeIfPresent(WebNovelTranslationsPackaging.self, forKey: .translationsMode) ?? fallback.translationsMode
+        fileType = try c.decodeIfPresent(WebNovelGeneratedFileKind.self, forKey: .fileType) ?? fallback.fileType
+        filenameLanguage = try c.decodeIfPresent(WebNovelFilenameLanguage.self, forKey: .filenameLanguage) ?? fallback.filenameLanguage
+    }
+
+    /// 作品无译文时仅允许原文；有译文时恢复用户上次选择。
+    public func resolvedLanguage(availableSources: [NovelTranslationSource]) -> WebNovelDownloadLanguage {
+        availableSources.isEmpty ? .original : language
+    }
+
+    /// 按用户记忆的顺序过滤当前作品可用的译源；若无交集则回退为当前作品全部可用译源。
+    public func resolvedTranslations(availableSources: [NovelTranslationSource]) -> [NovelTranslationSource] {
+        var seen = Set<NovelTranslationSource>()
+        let matched = translations.filter { availableSources.contains($0) && seen.insert($0).inserted }
+        if !matched.isEmpty { return matched }
+        return NovelTranslationSource.allCases.filter { availableSources.contains($0) }
+    }
+
+    public static func load(from defaults: UserDefaults) -> WebNovelDownloadPreferences {
+        guard let data = defaults.data(forKey: SettingsKey.Download.webNovelPreferences),
+              let decoded = try? JSONDecoder().decode(WebNovelDownloadPreferences.self, from: data) else {
+            return .default
+        }
+        return decoded
+    }
+
+    public func save(to defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: SettingsKey.Download.webNovelPreferences)
+    }
+}
+
+/// 文库下载面板的本机记忆偏好；仅存本机，不参与 WebDAV 同步。
+public struct WenkuDownloadPreferences: Equatable, Codable, Sendable {
+    public var mode: WenkuEPUBMode
+    public var translator: WenkuTranslator?
+
+    public static let `default` = WenkuDownloadPreferences(mode: .translated, translator: nil)
+
+    public init(mode: WenkuEPUBMode, translator: WenkuTranslator?) {
+        self.mode = mode
+        self.translator = translator
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = Self.default
+        mode = try c.decodeIfPresent(WenkuEPUBMode.self, forKey: .mode) ?? fallback.mode
+        translator = try c.decodeIfPresent(WenkuTranslator.self, forKey: .translator)
+    }
+
+    /// 上游暂不支持原文单独下载，若历史值异常为原文则回退为译文。
+    public var resolvedMode: WenkuEPUBMode {
+        mode == .original ? .translated : mode
+    }
+
+    /// 记忆译源在当前分卷可用时直接选用并标记为自定义选择，否则回退为当前分卷首个可用译源。
+    public func resolvedTranslator(availableTranslators: [WenkuTranslator]) -> (translator: WenkuTranslator, isCustomSelection: Bool) {
+        if let saved = translator, availableTranslators.contains(saved) {
+            return (saved, true)
+        }
+        return (availableTranslators.first ?? .sakura, false)
+    }
+
+    public static func load(from defaults: UserDefaults) -> WenkuDownloadPreferences {
+        guard let data = defaults.data(forKey: SettingsKey.Download.wenkuPreferences),
+              let decoded = try? JSONDecoder().decode(WenkuDownloadPreferences.self, from: data) else {
+            return .default
+        }
+        return decoded
+    }
+
+    public func save(to defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: SettingsKey.Download.wenkuPreferences)
     }
 }

@@ -118,7 +118,7 @@ public struct WenkuVolumeAvailability: Identifiable, Hashable, Sendable, Decodab
     }
 }
 
-public enum WenkuTranslator: String, CaseIterable, Identifiable, Sendable {
+public enum WenkuTranslator: String, CaseIterable, Identifiable, Codable, Sendable {
     case baidu
     case youdao
     case gpt
@@ -138,7 +138,7 @@ public enum WenkuTranslator: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum WenkuEPUBMode: String, CaseIterable, Identifiable, Sendable {
+public enum WenkuEPUBMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case original = "jp"
     case translated = "zh"
     case originalThenTranslation = "jp-zh"
