@@ -286,6 +286,11 @@ struct ReaderView: View {
                     }
                     ReaderKeepScreenOnMenuItem()
                     Button("本书文字处理") { isShowingBookPreferences = true }
+                    NavigationLink {
+                        NovelDetailView(novel: novel)
+                    } label: {
+                        Label("书籍主页", systemImage: "book.closed")
+                    }
                     NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) }
                     Button {
                         isShowingChapterDirectory = true
@@ -1003,14 +1008,14 @@ private struct OnlinePagedReader: View {
         // 显示模式或来源变化会重新生成所有章节：从章节开头重新打开。
         Group {
             #if NOVELIA_READIUM_ONLY
-            ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: AnyView(Group { scrollButton; menu; NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) } }),
+            ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
                                   statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             #else
             if usesReadium {
-                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: AnyView(Group { scrollButton; menu; NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) } }),
+                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
                                       statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             } else {
-                EPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: AnyView(Group { scrollButton; menu; NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) } }),
+                EPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
                                statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             }
             #endif
@@ -1056,6 +1061,19 @@ private struct OnlinePagedReader: View {
         guard novel.isRemote else { return }
         let chapterID = novel.chapters[unit].id
         Task { await readingHistory.recordRead(novel: novel, chapterId: chapterID, account: auth.username) }
+    }
+
+    private var accessoryView: AnyView {
+        AnyView(Group {
+            scrollButton
+            menu
+            NavigationLink {
+                NovelDetailView(novel: novel)
+            } label: {
+                Label("书籍主页", systemImage: "book.closed")
+            }
+            NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) }
+        })
     }
 
     /// 与 TXT 分页阅读器使用相同的控件和位置。
