@@ -50,7 +50,8 @@ final class AppServices: ObservableObject {
         let api = APIServiceCollection.novelia(
             configuration: configuration, session: transportSession,
             novelToken: { [store = account.tokenStore] in store.read() },
-            forumToken: { [store = forum.tokenStore] in store.read() })
+            forumToken: { [store = forum.tokenStore] in store.read() },
+            fileDownloader: NoveliaECHController.shared.fileDownloader)
         return AppServices(configuration: configuration, api: api, account: account, forumAccount: forum,
                            speechService: EdgeSpeechClient(),
                            readingAI: ReadingAIStore(defaults: .standard, keys: ReadingAIKeychain(), client: OpenAIReadingClient()))

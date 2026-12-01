@@ -552,9 +552,6 @@ private struct WebNovelDownloadSheet: View {
     @State private var translationsMode: WebNovelTranslationsPackaging
     @State private var fileType: WebNovelGeneratedFileKind
     @State private var chineseFilename: Bool
-    @State private var isDownloading = false
-    @State private var didFinish = false
-    @State private var downloadTask: Task<Void, Never>?
     @StateObject private var intake = DownloadedEPUBIntake()
 
     init(novel: Novel, availableSources: [NovelTranslationSource], defaults: UserDefaults = .standard) {
@@ -591,6 +588,8 @@ private struct WebNovelDownloadSheet: View {
     }
 
     private var progress: WebNovelDownloadProgress? { downloads.progress[novel.id] }
+    private var isDownloading: Bool { progress != nil }
+    private var didFinish: Bool { downloads.completedNovelIDs.contains(novel.id) && !isDownloading }
 
     var body: some View {
         CompatNavigationStack {
@@ -713,7 +712,7 @@ private struct WebNovelDownloadSheet: View {
                 if let progress {
                     Section("下载进度") {
                         ProgressView(value: progress.fraction)
-                        Text(progress.completed == progress.total ? "整本小说已下载" : "正在从 Novelia 获取整本小说…")
+                        Text(progress.completed == progress.total ? "整本小说已下载" : "正在从 Novelia 获取整本小说…关闭此窗口后下载仍会继续。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -724,35 +723,43 @@ private struct WebNovelDownloadSheet: View {
                     Section { Label("\(fileType.title) 下载完成，可在“书库”中阅读或导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                 }
                 Section {
-                    Button {
-                        isDownloading = true
-                        didFinish = false
-                        downloadTask = Task {
+                    if isDownloading {
+                        Button(role: .destructive) {
+                            downloads.cancelDownload(novelID: novel.id)
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text("取消下载")
+                                Spacer()
+                            }
+                        }
+                    } else {
+                        Button {
                             let request = fileRequest
-                            didFinish = await downloads.download(novel, mode: request.mode,
-                                                                 translationSource: request.effectiveTranslations.first,
-                                                                 file: request,
-                                                                 prepareForIntake: { url in
-                                                                     if request.fileType == .txt { return url }
-                                                                     return try await intake.preparedFile(at: url)
-                                                                 })
-                            isDownloading = false
-                            downloadTask = nil
+                            downloads.startDownload(
+                                novel,
+                                mode: request.mode,
+                                translationSource: request.effectiveTranslations.first,
+                                file: request,
+                                prepareForIntake: { url in
+                                    if request.fileType == .txt { return url }
+                                    return try await intake.preparedFile(at: url)
+                                }
+                            )
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text("开始下载")
+                                Spacer()
+                            }
                         }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isDownloading { ProgressView() } else { Text("开始下载") }
-                            Spacer()
-                        }
+                        .disabled(!fileRequest.isValid || (language != .original && availableSources.isEmpty))
                     }
-                    .disabled(isDownloading || progress != nil || !fileRequest.isValid || (language != .original && availableSources.isEmpty))
                 }
             }
             .downloadedEPUBIntakeAlert(intake)
             .onDisappear {
-                downloadTask?.cancel()
-                intake.resolve(.skipProblematic)
+                intake.detachSheet()
             }
             .navigationTitle("下载全书")
             .navigationBarTitleDisplayMode(.inline)

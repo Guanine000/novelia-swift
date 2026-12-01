@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import CFNetwork
+import CryptoKit
 import Foundation
 import Network
 import UIKit
@@ -96,6 +97,15 @@ final class NoveliaECHController: @unchecked Sendable {
     /// 供小说 API、论坛 API、原生登录/续期与站内图片共用的 URLSession；
     /// 关闭 ECH 时 `NoveliaECHURLProtocol.canInit` 直接返回 false，零开销回落标准传输。
     lazy var session: URLSession = makeURLSession(baseConfiguration: .default)
+
+    /// 基于 Go `EchDownloadEngine` 的文件下载传输层（支持断点续传、并发限速、指数退避重试与 ECH 复用）。
+    var fileDownloader: (any NoveliaSessionRenewal.FileDownloading)? {
+        #if canImport(NoveliaECH)
+        return NoveliaGoDownloadTransport.shared
+        #else
+        return nil
+        #endif
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -712,3 +722,131 @@ final class NoveliaECHURLProtocol: URLProtocol {
         )
     }
 }
+
+#if canImport(NoveliaECH)
+/// 基于 Go `EchDownloadEngine` 的生产大文件下载传输层：
+/// 复用 `NoveliaECHController` 的 ECH 客户端与 iOS 系统代理，提供断点续传（`.part`）、
+/// 全局并发限制（默认 2）、令牌桶限速与指数退避重试；401 不在 Go 侧重试，交由 `NoveliaSessionRenewal` 续期。
+final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @unchecked Sendable {
+    static let shared = NoveliaGoDownloadTransport()
+
+    private let lock = NSLock()
+    private var engineStorage: EchDownloadEngine?
+    private let workerQueue = DispatchQueue(label: "cc.novelia.go-download.worker", qos: .userInitiated, attributes: .concurrent)
+    private let partsDirectory: URL
+
+    init(fileManager: FileManager = .default) {
+        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fileManager.temporaryDirectory
+        partsDirectory = caches.appendingPathComponent("NoveliaDownloadParts", isDirectory: true)
+    }
+
+    private func engine() -> EchDownloadEngine? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let engineStorage { return engineStorage }
+        let created = EchNewDownloadEngine(NoveliaECHController.shared.client(), IOSSystemECHProxyResolver(), 2, 0)
+        engineStorage = created
+        return created
+    }
+
+    func download(request: URLRequest) async throws -> (URL, URLResponse) {
+        guard let url = request.url else { throw NoveliaAPIError.invalidURL }
+        guard let engine = engine() else {
+            throw NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotLoadFromNetwork,
+                          userInfo: [NSLocalizedDescriptionKey: "Go 下载引擎初始化失败。"])
+        }
+
+        let headersJSON = Self.encodeHeaders(request.allHTTPHeaderFields)
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let partURL = partsDirectory.appendingPathComponent("\(digest).part")
+        let destinationURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("novelia-go-dl-\(UUID().uuidString)")
+        let useECH = NoveliaECHController.shared.shouldIntercept(request)
+        let timeoutMillis = Int64(max(30, request.timeoutInterval > 0 ? request.timeoutInterval : 300) * 1_000)
+
+        let task = try engine.newTask(
+            url.absoluteString,
+            headersJSON: headersJSON,
+            destinationPath: destinationURL.path,
+            partPath: partURL.path,
+            useECH: useECH,
+            timeoutMillis: timeoutMillis,
+            maxRetries: 3
+        )
+
+        let bgTaskID = await MainActor.run { () -> UIBackgroundTaskIdentifier in
+            UIApplication.shared.beginBackgroundTask(withName: "cc.novelia.go-download") {
+                task.cancel()
+            }
+        }
+        defer {
+            if bgTaskID != .invalid {
+                Task { @MainActor in UIApplication.shared.endBackgroundTask(bgTaskID) }
+            }
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                workerQueue.async {
+                    do {
+                        let result = try task.execute(nil)
+                        let headers = Self.decodeHeaders(result.headersJSON)
+                        guard let httpResponse = HTTPURLResponse(
+                            url: url,
+                            statusCode: Int(result.statusCode),
+                            httpVersion: "HTTP/1.1",
+                            headerFields: headers
+                        ) else {
+                            try? FileManager.default.removeItem(at: destinationURL)
+                            continuation.resume(throwing: NoveliaAPIError.invalidResponse)
+                            return
+                        }
+                        continuation.resume(returning: (destinationURL, httpResponse))
+                    } catch {
+                        try? FileManager.default.removeItem(at: destinationURL)
+                        if Task.isCancelled || error.localizedDescription.lowercased().contains("context canceled") {
+                            continuation.resume(throwing: CancellationError())
+                        } else {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static func encodeHeaders(_ fields: [String: String]?) -> String {
+        guard let fields, !fields.isEmpty else { return "{}" }
+        var map: [String: [String]] = [:]
+        for (name, value) in fields {
+            map[name] = [value]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: map),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return json
+    }
+
+    private static func decodeHeaders(_ json: String) -> [String: String] {
+        guard let data = json.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: [String]] else {
+            return [:]
+        }
+        var result: [String: String] = [:]
+        for (name, values) in raw {
+            let lower = name.lowercased()
+            if lower == "connection" || lower == "transfer-encoding" { continue }
+            let clean = values.filter { value in
+                value.unicodeScalars.allSatisfy { $0.value == 0x09 || ($0.value >= 0x20 && $0.value != 0x7f) }
+            }
+            guard !clean.isEmpty else { continue }
+            result[name] = clean.joined(separator: ", ")
+        }
+        return result
+    }
+}
+#endif

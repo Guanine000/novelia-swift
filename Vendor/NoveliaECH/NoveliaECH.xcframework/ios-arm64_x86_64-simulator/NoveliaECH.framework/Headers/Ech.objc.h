@@ -13,12 +13,21 @@
 
 @class EchCall;
 @class EchClient;
+@class EchDownloadEngine;
+@class EchDownloadResult;
+@class EchDownloadTask;
 @class EchReadChunk;
 @class EchReply;
+@protocol EchDownloadProgressListener;
+@class EchDownloadProgressListener;
 @protocol EchProxyResolver;
 @class EchProxyResolver;
 @protocol EchUpload;
 @class EchUpload;
+
+@protocol EchDownloadProgressListener <NSObject>
+- (void)onProgress:(int64_t)receivedBytes totalBytes:(int64_t)totalBytes attempt:(long)attempt;
+@end
 
 @protocol EchProxyResolver <NSObject>
 - (NSString* _Nonnull)resolveProxy:(NSString* _Nullable)rawURL error:(NSError* _Nullable* _Nullable)error;
@@ -87,6 +96,49 @@
 @end
 
 /**
+ * DownloadEngine 管理下载并发上限、全局字节限速与传输复用（支持复用 ECH 或走标准代理传输）。
+ */
+@interface EchDownloadEngine : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nullable instancetype)init:(EchClient* _Nullable)echClient proxy:(id<EchProxyResolver> _Nullable)proxy maxConcurrent:(long)maxConcurrent maxBytesPerSecond:(int64_t)maxBytesPerSecond;
+- (EchDownloadTask* _Nullable)newTask:(NSString* _Nullable)rawURL headersJSON:(NSString* _Nullable)headersJSON destinationPath:(NSString* _Nullable)destinationPath partPath:(NSString* _Nullable)partPath useECH:(BOOL)useECH timeoutMillis:(int64_t)timeoutMillis maxRetries:(long)maxRetries error:(NSError* _Nullable* _Nullable)error;
+- (void)setMaxBytesPerSecond:(int64_t)maxBytesPerSecond;
+- (void)setMaxConcurrent:(long)maxConcurrent;
+@end
+
+/**
+ * DownloadResult 描述单次下载任务的最终 HTTP 结果与落盘统计。
+ */
+@interface EchDownloadResult : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nonnull instancetype)init;
+@property (nonatomic) long statusCode;
+@property (nonatomic) NSString* _Nonnull headersJSON;
+@property (nonatomic) int64_t bytesWritten;
+@property (nonatomic) BOOL resumed;
+@property (nonatomic) long attempts;
+@end
+
+/**
+ * DownloadTask 表示单次可取消、可断点续传的文件下载任务。
+ */
+@interface EchDownloadTask : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nonnull instancetype)init;
+- (void)cancel;
+- (EchDownloadResult* _Nullable)execute:(id<EchDownloadProgressListener> _Nullable)listener error:(NSError* _Nullable* _Nullable)error;
+@end
+
+/**
  * ReadChunk 显式区分正文数据与正常 EOF，避免 gomobile 把空切片映射为 ObjC nil 导致 Swift try 误判为错误。
  */
 @interface EchReadChunk : NSObject <goSeqRefInterface> {
@@ -118,9 +170,24 @@ FOUNDATION_EXPORT EchClient* _Nullable EchNewClient(void);
 
 FOUNDATION_EXPORT EchClient* _Nullable EchNewClientWithProxyResolver(id<EchProxyResolver> _Nullable proxy);
 
+FOUNDATION_EXPORT EchDownloadEngine* _Nullable EchNewDownloadEngine(EchClient* _Nullable echClient, id<EchProxyResolver> _Nullable proxy, long maxConcurrent, int64_t maxBytesPerSecond);
+
+@class EchDownloadProgressListener;
+
 @class EchProxyResolver;
 
 @class EchUpload;
+
+/**
+ * DownloadProgressListener 接收下载字节进度回调；在 Go 工作协程中调用，宿主需自行切回主线程更新 UI。
+ */
+@interface EchDownloadProgressListener : NSObject <goSeqRefInterface, EchDownloadProgressListener> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (void)onProgress:(int64_t)receivedBytes totalBytes:(int64_t)totalBytes attempt:(long)attempt;
+@end
 
 /**
  * ProxyResolver 由宿主平台系统代理配置实现（含绕过规则）。

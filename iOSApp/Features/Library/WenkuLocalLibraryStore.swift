@@ -8,6 +8,10 @@ import UniformTypeIdentifiers
 @MainActor
 final class WenkuLocalLibraryStore: ObservableObject {
     @Published private(set) var books: [LocalWenkuEPUB] = []
+    @Published private(set) var activeDownloadKeys: Set<String> = []
+    @Published private(set) var downloadErrors: [String: String] = [:]
+    @Published private(set) var completedDownloadKeys: Set<String> = []
+    private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
     private let fileManager: FileManager
     private let directory: URL
     private let indexURL: URL
@@ -58,6 +62,68 @@ final class WenkuLocalLibraryStore: ObservableObject {
 
     func fileURL(for book: LocalWenkuEPUB) -> URL {
         directory.appendingPathComponent(book.filename)
+    }
+
+    /// 由 Store 持有文库分卷下载任务，关闭下载面板后不中断，完成后直接登记书库。
+    func startDownload(
+        key: String,
+        filename: String,
+        title: String,
+        parentWenkuID: String,
+        parentWenkuTitle: String,
+        volumeID: String,
+        fetch: @escaping (URL) async throws -> Void,
+        prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }
+    ) {
+        guard activeDownloadTasks[key] == nil, !activeDownloadKeys.contains(key) else { return }
+        activeDownloadKeys.insert(key)
+        downloadErrors[key] = nil
+        completedDownloadKeys.remove(key)
+        activeDownloadTasks[key] = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.activeDownloadKeys.remove(key)
+                self.activeDownloadTasks[key] = nil
+            }
+            do {
+                try await self.loadIfNeeded()
+                let staging = self.fileManager.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try self.fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+                defer { try? self.fileManager.removeItem(at: staging) }
+                let downloaded = staging.appendingPathComponent(filename)
+                try await fetch(downloaded)
+                guard let prepared = try await prepareForIntake(downloaded) else { return }
+                try Task.checkCancellation()
+                let destination = self.downloadDestination(for: filename)
+                try self.fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try self.fileManager.moveItem(at: prepared, to: destination)
+                do {
+                    try await self.registerDownloadedFile(
+                        at: destination,
+                        title: title,
+                        parentWenkuID: parentWenkuID,
+                        parentWenkuTitle: parentWenkuTitle,
+                        volumeID: volumeID
+                    )
+                } catch {
+                    try? self.fileManager.removeItem(at: destination)
+                    throw error
+                }
+                self.completedDownloadKeys.insert(key)
+            } catch is CancellationError {
+                // 主动取消不作为错误提示。
+            } catch {
+                if !Task.isCancelled {
+                    self.downloadErrors[key] = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancelDownload(key: String) {
+        activeDownloadTasks[key]?.cancel()
+        activeDownloadTasks[key] = nil
     }
 
     func syncFiles(for book: LocalWenkuEPUB) -> [String: URL] {

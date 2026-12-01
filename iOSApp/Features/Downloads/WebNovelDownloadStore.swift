@@ -26,6 +26,8 @@ final class WebNovelDownloadStore: ObservableObject {
     @Published private(set) var books: [DownloadedWebNovel] = []
     @Published private(set) var progress: [String: WebNovelDownloadProgress] = [:]
     @Published private(set) var errors: [String: String] = [:]
+    @Published private(set) var completedNovelIDs: Set<String> = []
+    private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
 
     private let fileManager: FileManager
     private let directory: URL
@@ -81,6 +83,27 @@ final class WebNovelDownloadStore: ObservableObject {
 
     func isDownloaded(_ novelID: String) -> Bool {
         books.contains { $0.id == novelID }
+    }
+
+    /// 由 Store 持有下载任务，关闭下载面板后不中断；同本小说在途时忽略重复启动。
+    func startDownload(_ novel: Novel, mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?,
+                       file: WebNovelFileDownload? = nil,
+                       prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }) {
+        guard activeDownloadTasks[novel.id] == nil, progress[novel.id] == nil else { return }
+        completedNovelIDs.remove(novel.id)
+        errors[novel.id] = nil
+        activeDownloadTasks[novel.id] = Task { [weak self] in
+            guard let self else { return }
+            let ok = await self.download(novel, mode: mode, translationSource: translationSource,
+                                         file: file, prepareForIntake: prepareForIntake)
+            self.activeDownloadTasks[novel.id] = nil
+            if ok { self.completedNovelIDs.insert(novel.id) }
+        }
+    }
+
+    func cancelDownload(novelID: String) {
+        activeDownloadTasks[novelID]?.cancel()
+        activeDownloadTasks[novelID] = nil
     }
 
     func download(_ novel: Novel, mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?,

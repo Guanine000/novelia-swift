@@ -574,14 +574,25 @@ enum EPUBIntakeInspection {
 final class DownloadedEPUBIntake: ObservableObject {
     @Published private(set) var issueSummary: String?
     private var decision: CheckedContinuation<LibraryImportModel.EPUBRepairDecision, Never>?
+    private var isSheetPresented = true
+
+    /// 面板已关闭：若正在等待修复确认则释放等待，若尚未进入确认则后续下载完成后直接按原件入库。
+    func detachSheet() {
+        isSheetPresented = false
+        if decision != nil {
+            resolve(.skipProblematic)
+        }
+    }
 
     /// 返回原件、修复副本，或 nil（跳过）；修复失败交给下载入口报告。
     func preparedFile(at file: URL) async throws -> URL? {
         try Task.checkCancellation()
+        guard isSheetPresented else { return file }
         guard EPUBIntakeInspection.isEnabled else { return file }
         let report = try await EPUBIntakeInspection.actionableReport(at: file)
         try Task.checkCancellation()
         guard let report else { return file }
+        guard isSheetPresented else { return file }
 
         let choice = await withCheckedContinuation { continuation in
             decision = continuation

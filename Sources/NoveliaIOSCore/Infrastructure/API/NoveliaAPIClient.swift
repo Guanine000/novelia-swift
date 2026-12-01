@@ -10,17 +10,20 @@ public struct NoveliaAPIClient: Sendable {
     private let baseURL: URL
     private let session: URLSession
     private let tokenProvider: @Sendable () -> String?
+    private let fileDownloader: (any NoveliaSessionRenewal.FileDownloading)?
 
     public init(
         baseURL: URL = NoveliaAPIClient.defaultBaseURL,
         session: URLSession = .shared,
         tokenProvider: @escaping @Sendable () -> String? = { NoveliaSessionTokenVault.read() },
-        bookCommentsBaseURL: URL = NoveliaAPIClient.forumBaseURL
+        bookCommentsBaseURL: URL = NoveliaAPIClient.forumBaseURL,
+        fileDownloader: (any NoveliaSessionRenewal.FileDownloading)? = nil
     ) {
         self.bookCommentsBaseURL = bookCommentsBaseURL
         self.baseURL = baseURL
         self.session = session
         self.tokenProvider = tokenProvider
+        self.fileDownloader = fileDownloader
     }
 
     public func searchNovels(query: String, page: Int = 1, exactTag: Bool = false,
@@ -147,7 +150,7 @@ public struct NoveliaAPIClient: Sendable {
         let response: URLResponse
         do {
             (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-                session: session, request: request, app: "n", tokenProvider: tokenProvider)
+                session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
         } catch {
             let nsError = error as NSError
             let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - downloadStartedAt) * 1_000)
@@ -258,7 +261,7 @@ public struct NoveliaAPIClient: Sendable {
         request.setValue("application/epub+zip, application/octet-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = NoveliaRequestTimeout.wenkuVolume
         let (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-            session: session, request: request, app: "n", tokenProvider: tokenProvider)
+            session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
         try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
     }
 
@@ -289,7 +292,7 @@ public struct NoveliaAPIClient: Sendable {
                          forHTTPHeaderField: "Accept")
         request.timeoutInterval = NoveliaRequestTimeout.generatedNovelFile
         let (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-            session: session, request: request, app: "n", tokenProvider: tokenProvider)
+            session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
         if file.fileType == .txt {
             try acceptTextDownload(at: temporaryURL, response: response, to: destinationURL)
         } else {

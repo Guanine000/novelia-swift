@@ -93,6 +93,57 @@ final class WebNovelFileDownloadTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "第一章 正文")
     }
 
+    func testCustomFileDownloaderInjectedIntoNoveliaAPIClientWithoutDoubleRetry() async throws {
+        final class StubFileDownloader: NoveliaSessionRenewal.FileDownloading, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var callCount = 0
+            private(set) var lastAuthorization: String?
+            let statusCode: Int
+            let payload: Data
+
+            init(statusCode: Int, payload: Data) {
+                self.statusCode = statusCode
+                self.payload = payload
+            }
+
+            func download(request: URLRequest) async throws -> (URL, URLResponse) {
+                lock.lock()
+                callCount += 1
+                lastAuthorization = request.value(forHTTPHeaderField: "Authorization")
+                lock.unlock()
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stub-dl-\(UUID().uuidString)")
+                try payload.write(to: tmp)
+                let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (tmp, response)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 成功路径：确认走自定义下载器并携带 Bearer 令牌。
+        let okDownloader = StubFileDownloader(statusCode: 200, payload: Data("正文内容".utf8))
+        let client = NoveliaAPIClient(tokenProvider: { "test-jwt" }, fileDownloader: okDownloader)
+        let dest = dir.appendingPathComponent("out.txt")
+        let req = WebNovelFileDownload(mode: .translated, translations: [.sakura], translationsMode: .priority,
+                                       bilingualOrder: .chineseThenJapanese, fileType: .txt, filenameLanguage: .chinese)
+        try await client.downloadWebNovelFile(to: dest, providerId: "syosetu", novelId: "n1", title: "书", japaneseTitle: nil, request: req)
+        XCTAssertEqual(okDownloader.callCount, 1)
+        XCTAssertEqual(okDownloader.lastAuthorization, "Bearer test-jwt")
+        XCTAssertEqual(try String(contentsOf: dest, encoding: .utf8), "正文内容")
+
+        // 503 路径：自定义下载器内部已负责重试，外层 NoveliaSessionRenewal 不应二次重试。
+        let failDownloader = StubFileDownloader(statusCode: 503, payload: Data("busy".utf8))
+        let failClient = NoveliaAPIClient(tokenProvider: { nil }, fileDownloader: failDownloader)
+        do {
+            try await failClient.downloadWebNovelFile(to: dir.appendingPathComponent("fail.txt"), providerId: "syosetu", novelId: "n1", title: "书", japaneseTitle: nil, request: req)
+            XCTFail("expected 503 error")
+        } catch {
+            XCTAssertEqual(failDownloader.callCount, 1)
+        }
+    }
+
     func testCommentBackwardCompatibilityAndAccountClaims() throws {
         let legacyJSON = Data(#"{"id":42,"subjectKey":"web-syosetu-n1","content":"你好","authorId":9,"authorUsername":"alice","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0}"#.utf8)
         let comment = try JSONDecoder().decode(NoveliaComment.self, from: legacyJSON)

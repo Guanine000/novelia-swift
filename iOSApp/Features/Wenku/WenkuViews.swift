@@ -808,14 +808,14 @@ private struct WenkuDownloadSheet: View {
     @State private var translator: WenkuTranslator
     @State private var hasCustomTranslatorSelection: Bool
     @State private var translationsMode: WenkuTranslationsMode = .priority
-    @State private var isDownloading = false
-    @State private var downloadTask: Task<Void, Never>?
     @StateObject private var intake = DownloadedEPUBIntake()
-    @State private var errorMessage: String?
-    @State private var finished = false
 
     @EnvironmentObject private var services: AppServices
     private var api: any NovelDownloadService { services.api.downloads }
+    private var downloadKey: String { "\(detail.id)/\(volume.volumeId)" }
+    private var isDownloading: Bool { localLibrary.activeDownloadKeys.contains(downloadKey) }
+    private var errorMessage: String? { localLibrary.downloadErrors[downloadKey] }
+    private var finished: Bool { localLibrary.completedDownloadKeys.contains(downloadKey) && !isDownloading }
 
     init(detail: WenkuNovelDetail, volume: WenkuVolumeAvailability, defaults: UserDefaults = .standard) {
         self.detail = detail
@@ -878,81 +878,86 @@ private struct WenkuDownloadSheet: View {
                         }
                     }
                 }
+                if isDownloading {
+                    Section("下载进度") {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在下载 EPUB…关闭此窗口后下载仍会继续。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if let errorMessage { Section { Text(errorMessage).font(.footnote).foregroundStyle(NoveliaStyle.danger) } }
                 if finished { Section { Label("下载完成，可在“书库”中阅读或导出", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } }
                 Section {
-                    Button {
-                        downloadTask = Task { await download() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isDownloading { ProgressView() } else { Text("下载到本地") }
-                            Spacer()
+                    if isDownloading {
+                        Button(role: .destructive) {
+                            localLibrary.cancelDownload(key: downloadKey)
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text("取消下载")
+                                Spacer()
+                            }
                         }
+                    } else {
+                        Button {
+                            guard mode == .translated || mode == .originalThenTranslation || mode == .translationThenOriginal else { return }
+                            let filenameTranslators = hasCustomTranslatorSelection ? [translator] : WenkuTranslator.websiteDefaultPriority
+                            let filename = mode.websiteDownloadFilename(
+                                volumeId: volume.volumeId,
+                                translationsMode: translationsMode,
+                                translators: filenameTranslators,
+                                authors: detail.authors
+                            )
+                            let downloadAPI = api
+                            let novelId = detail.id
+                            let volumeId = volume.volumeId
+                            let selectedMode = mode
+                            let selectedTranslator = translator
+                            let authors = detail.authors
+                            let packagingMode = translationsMode
+                            localLibrary.startDownload(
+                                key: downloadKey,
+                                filename: filename,
+                                title: "\(detail.displayTitle) · \(volume.volumeId)",
+                                parentWenkuID: detail.id,
+                                parentWenkuTitle: detail.displayTitle,
+                                volumeID: volume.volumeId,
+                                fetch: { destination in
+                                    try await downloadAPI.downloadWenkuEPUB(
+                                        to: destination,
+                                        novelId: novelId,
+                                        volumeId: volumeId,
+                                        mode: selectedMode,
+                                        translator: selectedTranslator,
+                                        filenameTranslators: filenameTranslators,
+                                        filenameAuthors: authors,
+                                        translationsMode: packagingMode
+                                    )
+                                },
+                                prepareForIntake: { url in try await intake.preparedFile(at: url) }
+                            )
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text("下载到本地")
+                                Spacer()
+                            }
+                        }
+                        .disabled(availableTranslators.isEmpty)
                     }
-                    .disabled(isDownloading || availableTranslators.isEmpty)
                 }
             }
             .downloadedEPUBIntakeAlert(intake)
             .onDisappear {
-                downloadTask?.cancel()
-                intake.resolve(.skipProblematic)
+                intake.detachSheet()
             }
             .navigationTitle("下载 EPUB")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .compatTopBarLeading) { Button("关闭") { dismiss() } }
             }
-        }
-    }
-
-    private func download() async {
-        guard mode == .translated || mode == .originalThenTranslation || mode == .translationThenOriginal else { return }
-        isDownloading = true
-        errorMessage = nil
-        finished = false
-        defer {
-            isDownloading = false
-            downloadTask = nil
-        }
-        do {
-            let filenameTranslators = hasCustomTranslatorSelection ? [translator] : WenkuTranslator.websiteDefaultPriority
-            let filename = mode.websiteDownloadFilename(
-                volumeId: volume.volumeId,
-                translationsMode: translationsMode,
-                translators: filenameTranslators,
-                authors: detail.authors
-            )
-            try await localLibrary.loadIfNeeded()
-            let staging = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: staging) }
-            let downloaded = staging.appendingPathComponent(filename)
-            try await api.downloadWenkuEPUB(
-                to: downloaded,
-                novelId: detail.id,
-                volumeId: volume.volumeId,
-                mode: mode,
-                translator: translator,
-                filenameTranslators: filenameTranslators,
-                filenameAuthors: detail.authors,
-                translationsMode: translationsMode
-            )
-            guard let prepared = try await intake.preparedFile(at: downloaded) else { return }
-            try Task.checkCancellation()
-            let destination = localLibrary.downloadDestination(for: filename)
-            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: prepared, to: destination)
-            do {
-                try await localLibrary.registerDownloadedFile(at: destination, title: "\(detail.displayTitle) · \(volume.volumeId)", parentWenkuID: detail.id, parentWenkuTitle: detail.displayTitle, volumeID: volume.volumeId)
-            } catch {
-                try? FileManager.default.removeItem(at: destination)
-                throw error
-            }
-            finished = true
-        } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 }

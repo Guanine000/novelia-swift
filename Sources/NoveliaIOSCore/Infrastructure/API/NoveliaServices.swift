@@ -12,10 +12,12 @@ extension APIServiceCollection {
     /// 书籍评论使用配置的论坛来源和小说令牌；不要按域名误换为论坛令牌。
     public static func novelia(configuration: APIConfiguration, session: URLSession = .shared,
                                novelToken: @escaping @Sendable () -> String?,
-                               forumToken: @escaping @Sendable () -> String?) -> Self {
+                               forumToken: @escaping @Sendable () -> String?,
+                               fileDownloader: (any NoveliaSessionRenewal.FileDownloading)? = nil) -> Self {
         let novel = NoveliaAPIClient(baseURL: configuration.novelAPI, session: session,
                                     tokenProvider: novelToken,
-                                    bookCommentsBaseURL: configuration.bookCommentsOrigin)
+                                    bookCommentsBaseURL: configuration.bookCommentsOrigin,
+                                    fileDownloader: fileDownloader)
         let forumAuthAPI = configuration.authentication.origin
             .appendingPathComponent("api").appendingPathComponent("v1")
         let forum = ForumAPIClient(baseURL: configuration.forumAPI, authAPI: forumAuthAPI,

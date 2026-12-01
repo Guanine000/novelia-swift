@@ -416,10 +416,39 @@ public actor NoveliaSessionRenewal {
         try await send(request, app: app, tokenProvider: tokenProvider) { try await session.data(for: $0) }
     }
 
+    /// 可选的大文件下载传输层（生产由 App 组装注入 Go 下载引擎，测试默认沿用 URLSession）。
+    public protocol FileDownloading: Sendable {
+        func download(request: URLRequest) async throws -> (URL, URLResponse)
+    }
+
     /// 写入临时位置的大文件。认证和重试逻辑见 `send`。
     public static func download(session: URLSession, request: URLRequest, app: String,
-                                tokenProvider: @Sendable () -> String?) async throws -> (URL, URLResponse) {
-        try await send(request, app: app, tokenProvider: tokenProvider) { try await session.download(for: $0) }
+                                tokenProvider: @Sendable () -> String?,
+                                fileDownloader: (any FileDownloading)? = nil) async throws -> (URL, URLResponse) {
+        if let fileDownloader {
+            // Go 下载引擎内部已具备指数退避重试与断点续传，这里仅保留令牌预续期与 401 强制续期一次，避免重试相乘。
+            return try await sendAuthenticatedOnly(request, app: app, tokenProvider: tokenProvider) {
+                try await fileDownloader.download(request: $0)
+            }
+        }
+        return try await send(request, app: app, tokenProvider: tokenProvider) { try await session.download(for: $0) }
+    }
+
+    private static func sendAuthenticatedOnly<Body>(_ request: URLRequest, app: String,
+                                                    tokenProvider: @Sendable () -> String?,
+                                                    perform: (URLRequest) async throws -> (Body, URLResponse)) async throws -> (Body, URLResponse) {
+        let initial = tokenProvider()
+        let token = await shared.token(app: app, current: initial)
+        var authenticated = request
+        authenticated.setValue(token.map { "Bearer \($0)" }, forHTTPHeaderField: "Authorization")
+        let result = try await perform(authenticated)
+        guard (result.1 as? HTTPURLResponse)?.statusCode == 401, let token else { return result }
+        let replacement = await shared.token(app: app, current: token, force: true)
+        guard let replacement, replacement != token,
+              Self.claims(tokenProvider() ?? "")?.subject == Self.claims(token)?.subject else { return result }
+        discard(result.0)
+        authenticated.setValue("Bearer \(replacement)", forHTTPHeaderField: "Authorization")
+        return try await perform(authenticated)
     }
 
     /// 两个 API 客户端的请求都经过这里：账户令牌在即将过期时续期；
