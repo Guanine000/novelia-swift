@@ -3,7 +3,8 @@ import UIKit
 
 // MARK: - 全书阅读完读卡片
 
-/// 完读分享卡预览与导出：支持浅色书纸／深色墨纸切换与可选摘录，使用 UIGraphicsImageRenderer 跨 iOS 15+ 渲染高清图。
+/// 完读分享卡预览与导出：4:5 封面海报，支持米白书纸／夜读墨纸。
+/// 预览与分享图走同一套 UIGraphicsImageRenderer 绘制，保证衬线字体与版式一致，兼容 iOS 15+。
 struct LibraryCompletionCardSheet: View {
     enum CardTheme: String, CaseIterable, Identifiable {
         case paper
@@ -19,7 +20,6 @@ struct LibraryCompletionCardSheet: View {
     let coverFitMode: LibraryBookCoverFitMode
     let wordCount: Int?
     let statistics: ReadingBookStatistics?
-    let annotations: [ReaderAnnotation]
     var allowsMarkAsRead: Bool = false
     var onMarkAsRead: (() -> Void)? = nil
     var secondaryActionTitle: String? = nil
@@ -28,17 +28,11 @@ struct LibraryCompletionCardSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var theme: CardTheme = .paper
     @State private var markedRead = false
-    @State private var selectedQuoteID: UUID?
     @State private var loadedCover: UIImage?
     @State private var exportedImage: UIImage?
 
     private var isCompleted: Bool {
         markedRead || bookStatus == .completed || (readingStatus.fraction ?? 0) >= 0.98
-    }
-
-    private var selectedQuote: String? {
-        guard let selectedQuoteID else { return nil }
-        return annotations.first(where: { $0.id == selectedQuoteID })?.quote
     }
 
     private var readingTimeSummary: String? {
@@ -74,27 +68,6 @@ struct LibraryCompletionCardSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 20)
-
-                    if !annotations.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("附带一条本书摘录")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(NoveliaStyle.muted)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    quoteChip(title: "不附带", isSelected: selectedQuoteID == nil) {
-                                        selectedQuoteID = nil
-                                    }
-                                    ForEach(Array(annotations.prefix(12))) { item in
-                                        quoteChip(title: quoteChipTitle(item.quote), isSelected: selectedQuoteID == item.id) {
-                                            selectedQuoteID = item.id
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                    }
 
                     if allowsMarkAsRead {
                         markAsReadControl
@@ -135,7 +108,6 @@ struct LibraryCompletionCardSheet: View {
                 }
             }
             .task {
-                if selectedQuoteID == nil { selectedQuoteID = annotations.first?.id }
                 if let url = book.coverURL {
                     loadedCover = await CoverImageLoader.shared.image(for: url)
                 }
@@ -172,134 +144,40 @@ struct LibraryCompletionCardSheet: View {
         .accessibilityLabel((markedRead || bookStatus == .completed) ? "已标记为读过" : "标记为读过")
     }
 
-    private func quoteChipTitle(_ quote: String) -> String {
-
-        guard quote.count > 18 else { return quote }
-        return String(quote.prefix(18)) + "…"
-    }
-
-    private func quoteChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? .white : NoveliaStyle.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule().fill(isSelected ? NoveliaStyle.brandGreen : NoveliaStyle.card)
-                )
-                .overlay(
-                    Capsule().stroke(isSelected ? Color.clear : NoveliaStyle.hairline, lineWidth: 0.75)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
+    /// 预览直接使用导出图，避免 SwiftUI 与 Core Graphics 两套版式或字体不一致。
     private var cardPreview: some View {
-        let isDark = theme == .ink
-        let bg = isDark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color(red: 0.97, green: 0.95, blue: 0.91)
-        let fg = isDark ? Color(white: 0.94) : Color(red: 0.14, green: 0.13, blue: 0.12)
-        let muted = isDark ? Color(white: 0.62) : Color(red: 0.45, green: 0.43, blue: 0.40)
-        let accent = NoveliaStyle.brandGreen
-
-        return VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text(isCompleted ? "FINISHED READING · 已读完" : "READING RECORD · 阅读记录")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(accent)
-                Spacer()
-                Text(recordDateText)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(muted)
-            }
-
-            HStack(alignment: .top, spacing: 16) {
-                LibraryCoverView(book: book, width: 88, height: 124, elevated: false, fitMode: coverFitMode)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(book.title)
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(fg)
-                        .lineLimit(3)
-                    Text(book.author.isEmpty ? "未知作者" : book.author)
-                        .font(.system(size: 13))
-                        .foregroundStyle(muted)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(isCompleted ? "已读完 · 100%" : readingStatus.detail)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(accent.opacity(isDark ? 0.22 : 0.12), in: Capsule())
-                }
-            }
-
-            if let quote = selectedQuote {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("“\(quote)”")
-                        .font(.system(size: 13, design: .serif))
-                        .foregroundStyle(fg.opacity(0.9))
-                        .lineSpacing(4)
-                        .lineLimit(4)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(fg.opacity(isDark ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-
-            HStack(spacing: 14) {
-                if let wordCount {
-                    statBadge(label: "全书字数", value: BookWordCount.format(wordCount), fg: fg, muted: muted)
-                }
-                if let readingTimeSummary {
-                    statBadge(label: "阅读时长", value: readingTimeSummary, fg: fg, muted: muted)
-                }
-                Spacer(minLength: 0)
-            }
-
-            Rectangle()
-                .fill(muted.opacity(0.22))
-                .frame(height: 0.5)
-
-            HStack {
-                Text("Novelia")
-                    .font(.system(size: 12, weight: .semibold, design: .serif))
-                    .foregroundStyle(muted)
-                Spacer()
-                Text(book.categoryTitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(muted.opacity(0.8))
-            }
-        }
-        .padding(22)
-        .background(bg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(muted.opacity(0.18), lineWidth: 1)
-        )
+        Image(uiImage: renderCardImage())
+            .resizable()
+            .aspectRatio(Self.canvasSize.width / Self.canvasSize.height, contentMode: .fit)
+            .shadow(color: Color.black.opacity(theme == .ink ? 0.35 : 0.12), radius: 16, x: 0, y: 8)
+            .accessibilityLabel(previewAccessibilityLabel)
     }
 
-    private func statBadge(label: String, value: String, fg: Color, muted: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(muted)
-            Text(value)
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(fg)
-        }
+    private var previewAccessibilityLabel: String {
+        let author = book.author.isEmpty ? "未知作者" : book.author
+        let status = isCompleted ? "已读完" : "阅读记录"
+        return "\(book.title)，\(author)，\(status) \(recordDateText)"
     }
+
+    // MARK: - 导出绘制（1080 × 1350，4:5）
+
+    private static let canvasSize = CGSize(width: 1080, height: 1350)
 
     /// 使用 CoreGraphics / UIKit 渲染高清分享图，iOS 15 与 iOS 17 输出一致。
     private func renderCardImage() -> UIImage {
-        let width: CGFloat = 1080
-        let hasQuote = selectedQuote != nil
-        let height: CGFloat = hasQuote ? 1420 : 1140
+        let width = Self.canvasSize.width
+        let height = Self.canvasSize.height
         let isDark = theme == .ink
-        let bgColor = isDark ? UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1) : UIColor(red: 0.97, green: 0.95, blue: 0.91, alpha: 1)
-        let fgColor = isDark ? UIColor(white: 0.94, alpha: 1) : UIColor(red: 0.14, green: 0.13, blue: 0.12, alpha: 1)
-        let mutedColor = isDark ? UIColor(white: 0.62, alpha: 1) : UIColor(red: 0.45, green: 0.43, blue: 0.40, alpha: 1)
-        let accentColor = UIColor(red: 0.22, green: 0.56, blue: 0.42, alpha: 1)
+        let bgColor = isDark
+            ? UIColor(red: 28 / 255, green: 28 / 255, blue: 31 / 255, alpha: 1)
+            : UIColor(red: 247 / 255, green: 242 / 255, blue: 232 / 255, alpha: 1)
+        let fgColor = isDark
+            ? UIColor(red: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 1)
+            : UIColor(red: 36 / 255, green: 33 / 255, blue: 31 / 255, alpha: 1)
+        let mutedColor = isDark
+            ? UIColor(red: 158 / 255, green: 158 / 255, blue: 158 / 255, alpha: 1)
+            : UIColor(red: 115 / 255, green: 110 / 255, blue: 102 / 255, alpha: 1)
+        let accentColor = UIColor(red: 56 / 255, green: 143 / 255, blue: 107 / 255, alpha: 1)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -309,140 +187,228 @@ struct LibraryCompletionCardSheet: View {
             bgColor.setFill()
             cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
+            if isDark {
+                drawInkVignette(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            } else {
+                drawPaperTexture(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+
             let margin: CGFloat = 48
             let borderRect = CGRect(x: margin, y: margin, width: width - margin * 2, height: height - margin * 2)
             let borderPath = UIBezierPath(roundedRect: borderRect, cornerRadius: 36)
-            mutedColor.withAlphaComponent(0.22).setStroke()
+            let borderBlend: CGFloat = isDark ? 0.28 : 0.22
+            mutedColor.withAlphaComponent(borderBlend).setStroke()
             borderPath.lineWidth = 2
             borderPath.stroke()
 
-            let pad: CGFloat = 96
-            var y: CGFloat = 104
+            let coverSize = CGSize(width: 460, height: 690)
+            let coverRect = CGRect(
+                x: (width - coverSize.width) / 2,
+                y: 88,
+                width: coverSize.width,
+                height: coverSize.height
+            )
+            drawCover(in: coverRect, context: cg, isDark: isDark)
 
-            let badgeText = isCompleted ? "FINISHED READING · 已读完" : "READING RECORD · 阅读记录"
-            let badgeAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 28, weight: .bold),
-                .foregroundColor: accentColor,
-                .kern: 2.0,
-            ]
-            (badgeText as NSString).draw(at: CGPoint(x: pad, y: y), withAttributes: badgeAttrs)
+            let centerPara = NSMutableParagraphStyle()
+            centerPara.alignment = .center
+            centerPara.lineBreakMode = .byTruncatingTail
+            centerPara.lineSpacing = 4
 
-            let dateAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 28, weight: .medium),
-                .foregroundColor: mutedColor,
-            ]
-            let dateSize = (recordDateText as NSString).size(withAttributes: dateAttrs)
-            (recordDateText as NSString).draw(at: CGPoint(x: width - pad - dateSize.width, y: y), withAttributes: dateAttrs)
-            y += 96
-
-            let coverRect = CGRect(x: pad, y: y, width: 260, height: 364)
-            cg.saveGState()
-            UIBezierPath(roundedRect: coverRect, cornerRadius: 20).addClip()
-            if let cover = loadedCover {
-                let cardFill = isDark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.93, alpha: 1)
-                cardFill.setFill()
-                cg.fill(coverRect)
-                let drawRect = aspectRect(imageSize: cover.size, in: coverRect, fit: coverFitMode == .fit)
-                cover.draw(in: drawRect)
-            } else {
-                accentColor.withAlphaComponent(0.22).setFill()
-                cg.fill(coverRect)
-                let fallbackStyle = NSMutableParagraphStyle()
-                fallbackStyle.lineBreakMode = .byTruncatingTail
-                (book.title as NSString).draw(
-                    in: coverRect.insetBy(dx: 24, dy: 30),
-                    withAttributes: [
-                        .font: UIFont.systemFont(ofSize: 30, weight: .semibold),
-                        .foregroundColor: fgColor,
-                        .paragraphStyle: fallbackStyle,
-                    ]
-                )
-            }
-            cg.restoreGState()
-
-            let textX = coverRect.maxX + 44
-            let textW = width - pad - textX
-            let titlePara = NSMutableParagraphStyle()
-            titlePara.lineSpacing = 8
-            titlePara.lineBreakMode = .byTruncatingTail
-            let titleRect = CGRect(x: textX, y: y + 8, width: textW, height: 190)
-            (book.title as NSString).draw(in: titleRect, withAttributes: [
-                .font: UIFont.systemFont(ofSize: 48, weight: .bold),
+            let titleFont = Self.serifFont(ofSize: 48, weight: .bold)
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: titleFont,
                 .foregroundColor: fgColor,
-                .paragraphStyle: titlePara,
-            ])
+                .paragraphStyle: centerPara,
+            ]
+            let textWidth: CGFloat = width - 192
+            let titleMaxHeight: CGFloat = titleFont.lineHeight * 2 + 8
+            let titleBound = (book.title as NSString).boundingRect(
+                with: CGSize(width: textWidth, height: titleMaxHeight),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: titleAttrs,
+                context: nil
+            )
+            let titleHeight = min(titleMaxHeight, ceil(titleBound.height))
+            let titleRect = CGRect(x: 96, y: 834, width: textWidth, height: titleHeight)
+            (book.title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
 
             let author = book.author.isEmpty ? "未知作者" : book.author
-            (author as NSString).draw(in: CGRect(x: textX, y: y + 206, width: textW, height: 50), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 34, weight: .regular),
+            let authorFont = Self.serifFont(ofSize: 28, weight: .regular)
+            let authorY = max(890, titleRect.maxY + 12)
+            let authorAttrs: [NSAttributedString.Key: Any] = [
+                .font: authorFont,
                 .foregroundColor: mutedColor,
-            ])
-
-            let statusText = isCompleted ? "已读完 · 100%" : readingStatus.detail
-            let statusAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 30, weight: .semibold),
-                .foregroundColor: accentColor,
+                .paragraphStyle: centerPara,
             ]
-            let statusSize = (statusText as NSString).size(withAttributes: statusAttrs)
-            let pillRect = CGRect(x: textX, y: y + 290, width: statusSize.width + 44, height: 58)
-            accentColor.withAlphaComponent(isDark ? 0.24 : 0.13).setFill()
-            UIBezierPath(roundedRect: pillRect, cornerRadius: 29).fill()
-            (statusText as NSString).draw(at: CGPoint(x: pillRect.minX + 22, y: pillRect.minY + 11), withAttributes: statusAttrs)
+            let authorRect = CGRect(x: 96, y: authorY, width: textWidth, height: ceil(authorFont.lineHeight))
+            (author as NSString).draw(in: authorRect, withAttributes: authorAttrs)
 
-            y = coverRect.maxY + 64
+            let statusText = isCompleted
+                ? "已读完  ·  \(recordDateText)"
+                : "阅读记录  ·  \(recordDateText)"
+            let statusFont = UIFont.monospacedDigitSystemFont(ofSize: 24, weight: .medium)
+            let statusAttrs: [NSAttributedString.Key: Any] = [
+                .font: statusFont,
+                .foregroundColor: accentColor,
+                .paragraphStyle: centerPara,
+            ]
+            let statusY = max(935, authorRect.maxY + 22)
+            let statusRect = CGRect(x: 96, y: statusY, width: textWidth, height: ceil(statusFont.lineHeight))
+            (statusText as NSString).draw(in: statusRect, withAttributes: statusAttrs)
 
-            if let quote = selectedQuote {
-                let quoteBox = CGRect(x: pad, y: y, width: width - pad * 2, height: 240)
-                fgColor.withAlphaComponent(isDark ? 0.07 : 0.045).setFill()
-                UIBezierPath(roundedRect: quoteBox, cornerRadius: 24).fill()
-                let quotePara = NSMutableParagraphStyle()
-                quotePara.lineSpacing = 12
-                quotePara.lineBreakMode = .byTruncatingTail
-                ("“\(quote)”" as NSString).draw(in: quoteBox.insetBy(dx: 34, dy: 28), withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 34, weight: .regular),
-                    .foregroundColor: fgColor.withAlphaComponent(0.92),
-                    .paragraphStyle: quotePara,
-                ])
-                y = quoteBox.maxY + 56
+            var cursorY = statusRect.maxY
+            if !isCompleted, !readingStatus.detail.isEmpty {
+                let progressFont = UIFont.systemFont(ofSize: 22, weight: .regular)
+                let progressAttrs: [NSAttributedString.Key: Any] = [
+                    .font: progressFont,
+                    .foregroundColor: mutedColor,
+                    .paragraphStyle: centerPara,
+                ]
+                let progressRect = CGRect(x: 96, y: cursorY + 8, width: textWidth, height: ceil(progressFont.lineHeight))
+                (readingStatus.detail as NSString).draw(in: progressRect, withAttributes: progressAttrs)
+                cursorY = progressRect.maxY
             }
 
-            var statX = pad
+            var stats: [(String, String)] = []
             if let wordCount {
-                statX = drawStat(label: "全书字数", value: BookWordCount.format(wordCount), at: CGPoint(x: statX, y: y), fg: fgColor, muted: mutedColor)
+                stats.append(("全书字数", BookWordCount.format(wordCount)))
             }
             if let readingTimeSummary {
-                _ = drawStat(label: "阅读时长", value: readingTimeSummary, at: CGPoint(x: statX, y: y), fg: fgColor, muted: mutedColor)
+                stats.append(("阅读时长", readingTimeSummary))
+            }
+            if !stats.isEmpty {
+                let statsY = max(994, cursorY + 30)
+                drawStats(stats, y: statsY, canvasWidth: width, fg: fgColor, muted: mutedColor)
             }
 
-            let footerY = height - 150
-            mutedColor.withAlphaComponent(0.24).setFill()
-            cg.fill(CGRect(x: pad, y: footerY, width: width - pad * 2, height: 2))
-            ("Novelia" as NSString).draw(at: CGPoint(x: pad, y: footerY + 28), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 32, weight: .semibold),
-                .foregroundColor: mutedColor,
-            ])
-            let catAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 28, weight: .regular),
-                .foregroundColor: mutedColor.withAlphaComponent(0.8),
+            let footerY: CGFloat = 1194
+            mutedColor.withAlphaComponent(0.28).setFill()
+            cg.fill(CGRect(x: 96, y: footerY, width: width - 192, height: 2))
+
+            let wordmarkColor = mutedColor.blend(with: accentColor, fraction: 0.35)
+            let wordmarkAttrs: [NSAttributedString.Key: Any] = [
+                .font: Self.serifFont(ofSize: 32, weight: .regular),
+                .foregroundColor: wordmarkColor,
             ]
-            let catSize = (book.categoryTitle as NSString).size(withAttributes: catAttrs)
-            (book.categoryTitle as NSString).draw(at: CGPoint(x: width - pad - catSize.width, y: footerY + 30), withAttributes: catAttrs)
+            let wordmark = "Novelia" as NSString
+            let wordmarkSize = wordmark.size(withAttributes: wordmarkAttrs)
+            wordmark.draw(
+                at: CGPoint(x: (width - wordmarkSize.width) / 2, y: 1220),
+                withAttributes: wordmarkAttrs
+            )
         }
     }
 
-    private func drawStat(label: String, value: String, at origin: CGPoint, fg: UIColor, muted: UIColor) -> CGFloat {
-        (label as NSString).draw(at: origin, withAttributes: [
-            .font: UIFont.systemFont(ofSize: 26, weight: .regular),
+    private func drawCover(in rect: CGRect, context cg: CGContext, isDark: Bool) {
+        let path = UIBezierPath(roundedRect: rect, cornerRadius: 16)
+        cg.saveGState()
+        let shadowColor = UIColor.black.withAlphaComponent(isDark ? 0.55 : 0.28).cgColor
+        cg.setShadow(offset: CGSize(width: 0, height: 18), blur: 28, color: shadowColor)
+        (isDark ? UIColor.black : UIColor(white: 0.25, alpha: 1)).setFill()
+        path.fill()
+        cg.restoreGState()
+
+        cg.saveGState()
+        path.addClip()
+        if let cover = loadedCover {
+            let fill = isDark ? UIColor(white: 0.12, alpha: 1) : UIColor(red: 236 / 255, green: 230 / 255, blue: 218 / 255, alpha: 1)
+            fill.setFill()
+            cg.fill(rect)
+            let drawRect = aspectRect(imageSize: cover.size, in: rect, fit: coverFitMode == .fit)
+            cover.draw(in: drawRect)
+        } else {
+            UIColor(red: 52 / 255, green: 86 / 255, blue: 72 / 255, alpha: 1).setFill()
+            cg.fill(rect)
+            let glyph = typographicGlyph(for: book.title)
+            if !glyph.isEmpty {
+                let font = Self.serifFont(ofSize: 220, weight: .regular)
+                let para = NSMutableParagraphStyle()
+                para.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor(red: 236 / 255, green: 230 / 255, blue: 218 / 255, alpha: 1),
+                    .paragraphStyle: para,
+                ]
+                let size = (glyph as NSString).size(withAttributes: attrs)
+                let origin = CGPoint(
+                    x: rect.midX - size.width / 2,
+                    y: rect.midY - size.height / 2
+                )
+                (glyph as NSString).draw(at: origin, withAttributes: attrs)
+            }
+        }
+        cg.restoreGState()
+    }
+
+    private func typographicGlyph(for title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "" }
+        return String(first)
+    }
+
+    private func drawStats(
+        _ stats: [(String, String)],
+        y: CGFloat,
+        canvasWidth: CGFloat,
+        fg: UIColor,
+        muted: UIColor
+    ) {
+        let labelFont = UIFont.systemFont(ofSize: 24, weight: .regular)
+        let valueFont = UIFont.monospacedDigitSystemFont(ofSize: 36, weight: .semibold)
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: labelFont,
             .foregroundColor: muted,
-        ])
-        let valAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 36, weight: .semibold),
+        ]
+        let valueAttrs: [NSAttributedString.Key: Any] = [
+            .font: valueFont,
             .foregroundColor: fg,
         ]
-        (value as NSString).draw(at: CGPoint(x: origin.x, y: origin.y + 38), withAttributes: valAttrs)
-        let width = max((label as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 26)]).width,
-                        (value as NSString).size(withAttributes: valAttrs).width)
-        return origin.x + width + 72
+        let measured: [(String, String, CGFloat)] = stats.map { label, value in
+            let width = max(
+                (label as NSString).size(withAttributes: labelAttrs).width,
+                (value as NSString).size(withAttributes: valueAttrs).width
+            )
+            return (label, value, width)
+        }
+        let contentLeft: CGFloat = 96
+        let contentWidth = canvasWidth - 192
+        let slotWidth = contentWidth / CGFloat(measured.count)
+        for (index, item) in measured.enumerated() {
+            let slotMid = contentLeft + slotWidth * (CGFloat(index) + 0.5)
+            let x = slotMid - item.2 / 2
+            (item.0 as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: labelAttrs)
+            (item.1 as NSString).draw(at: CGPoint(x: x, y: y + 34), withAttributes: valueAttrs)
+        }
+    }
+
+    private func drawPaperTexture(_ cg: CGContext, in rect: CGRect) {
+        // 极淡的暖色罩，避免纯平色块。
+        UIColor(red: 1, green: 0.97, blue: 0.90, alpha: 0.06).setFill()
+        cg.fill(rect)
+        Self.paperGrain.draw(in: rect, blendMode: .softLight, alpha: 0.22)
+    }
+
+    private func drawInkVignette(_ cg: CGContext, in rect: CGRect) {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let endRadius = hypot(rect.width, rect.height) / 2
+        let colors = [
+            UIColor.black.withAlphaComponent(0).cgColor,
+            UIColor.black.withAlphaComponent(0.18).cgColor,
+        ] as CFArray
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.35, 1]) else {
+            return
+        }
+        cg.saveGState()
+        cg.drawRadialGradient(
+            gradient,
+            startCenter: center,
+            startRadius: 0,
+            endCenter: center,
+            endRadius: endRadius,
+            options: [.drawsAfterEndLocation]
+        )
+        cg.restoreGState()
     }
 
     private func aspectRect(imageSize: CGSize, in container: CGRect, fit: Bool) -> CGRect {
@@ -457,6 +423,66 @@ struct LibraryCompletionCardSheet: View {
             y: container.midY - h / 2,
             width: w,
             height: h
+        )
+    }
+
+    private static func serifFont(ofSize size: CGFloat, weight: UIFont.Weight) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        guard let descriptor = base.fontDescriptor.withDesign(.serif) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
+    }
+
+    /// 固定种子的细纸纹，导出结果可复现，幅度控制在约 ±3/255。
+    private static let paperGrain: UIImage = {
+        let width = 1080
+        let height = 1350
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        var seed: UInt32 = 0x4E564C41
+        for i in 0..<(width * height) {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let delta = Int((seed >> 24) % 7) - 3
+            let gray = UInt8(clamping: 128 + delta)
+            let o = i * 4
+            pixels[o] = gray
+            pixels[o + 1] = gray
+            pixels[o + 2] = UInt8(clamping: 128 + delta - 1)
+            pixels[o + 3] = 255
+        }
+        let data = Data(pixels)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cgImage = CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+              ) else {
+            return UIImage()
+        }
+        return UIImage(cgImage: cgImage)
+    }()
+}
+
+private extension UIColor {
+    func blend(with other: UIColor, fraction: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        guard getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+              other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else {
+            return self
+        }
+        let t = max(0, min(1, fraction))
+        return UIColor(
+            red: r1 + (r2 - r1) * t,
+            green: g1 + (g2 - g1) * t,
+            blue: b1 + (b2 - b1) * t,
+            alpha: a1 + (a2 - a1) * t
         )
     }
 }

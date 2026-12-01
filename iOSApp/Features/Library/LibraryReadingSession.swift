@@ -95,7 +95,6 @@ struct LibraryCompletionCardContainer: View {
 
     @EnvironmentObject private var state: LibraryStateStore
     @EnvironmentObject private var wordCounts: LibraryWordCountStore
-    @EnvironmentObject private var readerSettings: ReaderSettings
     @EnvironmentObject private var statisticsStore: ReadingStatisticsStore
 
     private var hash: String? { state.hashByBook[book.key] ?? book.cloudFileHash }
@@ -109,7 +108,6 @@ struct LibraryCompletionCardContainer: View {
             coverFitMode: state.coverFitMode(for: book),
             wordCount: wordCounts.total(hash: hash),
             statistics: statisticsStore.statistics.books[book.key],
-            annotations: annotations,
             allowsMarkAsRead: allowsMarkAsRead,
             onMarkAsRead: allowsMarkAsRead ? { state.setBookStatus(.completed, for: book) } : nil,
             secondaryActionTitle: secondaryActionTitle,
@@ -118,18 +116,6 @@ struct LibraryCompletionCardContainer: View {
         .task {
             if let hash { wordCounts.request(book, hash: hash) }
         }
-    }
-
-    private var annotations: [ReaderAnnotation] {
-        let keys = state.annotationStorageKeys(for: book)
-        var seen = Set<UUID>()
-        var result: [ReaderAnnotation] = []
-        for key in keys {
-            for item in readerSettings.annotations.annotations(for: key) where seen.insert(item.id).inserted {
-                result.append(item)
-            }
-        }
-        return result
     }
 }
 
