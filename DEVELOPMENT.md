@@ -525,6 +525,8 @@ WebDAV 请求使用 `reloadIgnoringLocalCacheData` 与 `Cache-Control: no-cache,
 
 原站 ECH（Encrypted Client Hello）由 `iOSApp/App/Integrations/NoveliaECHTransport.swift` 的 `NoveliaECHController` 与 `NoveliaECHURLProtocol` 提供，底层链接本地 Swift 包 `Vendor/NoveliaECH`（通过 `scripts/build_ech_xcframework.sh` 从 `Vendor/NoveliaECH/ech` 编译 `NoveliaECH.xcframework`，兼容 iOS 15+）。开关与可选自定义 DoH 节点分别保存在 `SettingsKey.networkECHEnabled`（默认关闭）与 `SettingsKey.networkECHCustomDoH`（留空使用内置默认节点，最多 8 个不含查询参数的 `https://` 地址，入口位于“我的 → 加密连接（ECH）”）。开启后仅拦截 `n.novelia.cc`、`auth.novelia.cc`、`forum.novelia.cc`（HTTPS 443），严格要求 TLS 1.3 + ECH 接受、不静默降级，并桥接 iOS 系统 HTTP 代理与 `NWPathMonitor` / 前台恢复时的连接池重置；WebDAV、外部图床、公开更新检查、Edge TTS 与 AI 客户端不经过 ECH。连接诊断（`ProbeDiagnostics`）与最近 30 条 ECH 请求的阶段耗时/失败分类可在设置页展开查看，同时经 `ShareableLogger(category: "ech")` 与 `AppDiagnosticMessage.echRequest` / `echProbe` 写入可分享应用日志（只保留固定分类字段，不含 URL、自定义 DoH 地址、请求头或凭据）。
 
+整本文件下载由 App 注入 `NoveliaGoDownloadTransport`，沿用 `NovelDownloadService` 和原有入库流程。残片文件名使用最终认证请求的 URL 与排序后请求头的摘要，令牌变化时重新取文件。Go 在进程内对残片路径互斥，等待同一路径不占传输槽；元数据记录请求和最终响应地址摘要、长度及强 ETag。只有响应的 ETag、最终地址及完整字节范围一致才追加。进度通过当前请求的 `NovelFileTransferObservation` 回传原有 Store，只保留最新快照，跳过耗时较短的中间状态。系统回收 App 的后台执行时间后仍会取消 Go 任务。
+
 封面加载由 `CoverImage` 处理下采样、内存/磁盘缓存与并发去重；论坛 Markdown 缓存解析结果。修改共享缓存时保持内容身份、失效、容量、清理与取消规则，避免返回错误版本或让大图/富文本在主线程重复解析。
 
 分享日志使用 `ShareableLogPolicy` 的事件允许清单，只导出 App 子系统的受控记录。新增诊断需同时定义可分享格式和回归；自由文本、用户书名/正文、路径、URL、账号和凭据不能直接进入分享文件。系统/框架日志与未知事件不透传，内部完整诊断的动态敏感字段继续使用私有日志标记。构建日志属于本机排障材料，不作为发布附件。

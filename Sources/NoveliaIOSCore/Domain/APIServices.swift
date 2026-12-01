@@ -80,6 +80,53 @@ public protocol ReadingHistoryService: Sendable {
     func deleteReadingHistory(providerId: String, novelId: String) async throws
 }
 
+/// 整本文件传输快照，已知文件长度时提供可显示的进度。
+enum NovelFileTransferProgress: Equatable, Sendable {
+    case queued
+    case waiting
+    case retrying
+    case receiving(bytes: Int64, total: Int64?)
+    case preparing
+
+    var fraction: Double? {
+        switch self {
+        case .receiving(let bytes, let total?) where total > 0:
+            min(1, Double(bytes) / Double(total))
+        case .preparing:
+            1
+        default:
+            nil
+        }
+    }
+}
+
+/// 观察者只属于本次整本请求。服务替身和普通 URLSession 可以没有逐字节事件。
+enum NovelFileTransferObservation {
+    @TaskLocal static var observer: (@Sendable (NovelFileTransferProgress) -> Void)?
+
+    @MainActor
+    static func observe(
+        _ receive: @escaping @MainActor (NovelFileTransferProgress) -> Void,
+        operation: @MainActor () async throws -> Void
+    ) async rethrows {
+        // 只保留最新快照，慢界面不会拖住文件写入或积压跨线程通知。
+        let (events, continuation) = AsyncStream.makeStream(
+            of: NovelFileTransferProgress.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        let consumer = Task {
+            for await event in events {
+                guard !Task.isCancelled else { break }
+                receive(event)
+            }
+        }
+        defer {
+            continuation.finish()
+            consumer.cancel()
+        }
+        try await $observer.withValue({ _ = continuation.yield($0) }, operation: operation)
+    }
+}
+
 /// 将 EPUB 交付到指定目标；文件入库、索引和下载界面状态由本地 Store 负责。
 public protocol NovelDownloadService: Sendable {
     func downloadWebNovelEPUB(

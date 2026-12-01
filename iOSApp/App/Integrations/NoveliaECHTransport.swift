@@ -724,6 +724,27 @@ final class NoveliaECHURLProtocol: URLProtocol {
 }
 
 #if canImport(NoveliaECH)
+private final class GoDownloadProgressBridge: NSObject, EchDownloadProgressListenerProtocol, @unchecked Sendable {
+    private let emit: @Sendable (NovelFileTransferProgress) -> Void
+
+    init(emit: @escaping @Sendable (NovelFileTransferProgress) -> Void) {
+        self.emit = emit
+    }
+
+    func onStage(_ stage: String?, attempt: Int) {
+        switch stage {
+        case "queued": emit(.queued)
+        case "waiting": emit(.waiting)
+        case "retrying": emit(.retrying)
+        default: break
+        }
+    }
+
+    func onProgress(_ receivedBytes: Int64, totalBytes: Int64, attempt: Int) {
+        emit(.receiving(bytes: receivedBytes, total: totalBytes > 0 ? totalBytes : nil))
+    }
+}
+
 /// 基于 Go `EchDownloadEngine` 的生产大文件下载传输层：
 /// 复用 `NoveliaECHController` 的 ECH 客户端与 iOS 系统代理，提供断点续传（`.part`）、
 /// 全局并发限制（默认 2）、令牌桶限速与指数退避重试；401 不在 Go 侧重试，交由 `NoveliaSessionRenewal` 续期。
@@ -756,8 +777,10 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
                           userInfo: [NSLocalizedDescriptionKey: "Go 下载引擎初始化失败。"])
         }
 
-        let headersJSON = Self.encodeHeaders(request.allHTTPHeaderFields)
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let headersJSON = try Self.encodeHeaders(request.allHTTPHeaderFields)
+        // 绑定最终认证请求和资源参数。令牌轮换也新开残片，磁盘路径仅保留请求摘要。
+        let requestIdentity = "v2\n\(url.absoluteString)\n\(headersJSON)"
+        let digest = SHA256.hash(data: Data(requestIdentity.utf8))
             .map { String(format: "%02x", $0) }.joined()
         let partURL = partsDirectory.appendingPathComponent("\(digest).part")
         let destinationURL = FileManager.default.temporaryDirectory
@@ -786,11 +809,12 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
             }
         }
 
-        return try await withTaskCancellationHandler {
+        let listener = NovelFileTransferObservation.observer.map { GoDownloadProgressBridge(emit: $0) }
+        let downloaded: (URL, URLResponse) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 workerQueue.async {
                     do {
-                        let result = try task.execute(nil)
+                        let result = try task.execute(listener)
                         let headers = Self.decodeHeaders(result.headersJSON)
                         guard let httpResponse = HTTPURLResponse(
                             url: url,
@@ -816,19 +840,20 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
         } onCancel: {
             task.cancel()
         }
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw CancellationError()
+        }
+        return downloaded
     }
 
-    private static func encodeHeaders(_ fields: [String: String]?) -> String {
-        guard let fields, !fields.isEmpty else { return "{}" }
+    private static func encodeHeaders(_ fields: [String: String]?) throws -> String {
         var map: [String: [String]] = [:]
-        for (name, value) in fields {
-            map[name] = [value]
+        for (name, value) in fields ?? [:] {
+            map[name.lowercased()] = [value]
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: map),
-              let json = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return json
+        let data = try JSONSerialization.data(withJSONObject: map, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
     }
 
     private static func decodeHeaders(_ json: String) -> [String: String] {

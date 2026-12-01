@@ -1,4 +1,4 @@
-=== Go 1.27.1 runtime and standard library ===
+=== Go 1.27.4 runtime and standard library ===
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without

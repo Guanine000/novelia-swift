@@ -1,12 +1,6 @@
 import Combine
 import Foundation
 
-struct WebNovelDownloadProgress: Equatable {
-    let completed: Int
-    let total: Int
-    var fraction: Double { total == 0 ? 0 : Double(completed) / Double(total) }
-}
-
 enum WebNovelEPUBUpdateError: LocalizedError {
     case unavailable, busy, changed, configurationRequired
     var errorDescription: String? {
@@ -24,7 +18,7 @@ enum WebNovelEPUBUpdateError: LocalizedError {
 @MainActor
 final class WebNovelDownloadStore: ObservableObject {
     @Published private(set) var books: [DownloadedWebNovel] = []
-    @Published private(set) var progress: [String: WebNovelDownloadProgress] = [:]
+    @Published private(set) var progress: [String: NovelFileTransferProgress] = [:]
     @Published private(set) var errors: [String: String] = [:]
     @Published private(set) var completedNovelIDs: Set<String> = []
     private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
@@ -115,7 +109,7 @@ final class WebNovelDownloadStore: ObservableObject {
               progress[novel.id] == nil else { return false }
 
         errors[novel.id] = nil
-        progress[novel.id] = WebNovelDownloadProgress(completed: 0, total: 1)
+        progress[novel.id] = .waiting
         defer { progress[novel.id] = nil }
 
         do {
@@ -131,26 +125,28 @@ final class WebNovelDownloadStore: ObservableObject {
             try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? fileManager.removeItem(at: staging) }
             let downloaded = staging.appendingPathComponent(filename)
-            if file == nil {
-                try await api.downloadWebNovelEPUB(
-                    to: downloaded,
-                    providerId: providerId,
-                    novelId: novelId,
-                    title: novel.title,
-                    translationSource: effectiveSource,
-                    mode: mode
-                )
-            } else {
-                try await api.downloadWebNovelFile(
-                    to: downloaded,
-                    providerId: providerId,
-                    novelId: novelId,
-                    title: novel.title,
-                    japaneseTitle: novel.originalTitle,
-                    request: request
-                )
+            try await NovelFileTransferObservation.observe({ self.progress[novel.id] = $0 }) {
+                if file == nil {
+                    try await api.downloadWebNovelEPUB(
+                        to: downloaded,
+                        providerId: providerId,
+                        novelId: novelId,
+                        title: novel.title,
+                        translationSource: effectiveSource,
+                        mode: mode
+                    )
+                } else {
+                    try await api.downloadWebNovelFile(
+                        to: downloaded,
+                        providerId: providerId,
+                        novelId: novelId,
+                        title: novel.title,
+                        japaneseTitle: novel.originalTitle,
+                        request: request
+                    )
+                }
             }
-            progress[novel.id] = WebNovelDownloadProgress(completed: 1, total: 1)
+            progress[novel.id] = .preparing
 
             guard let prepared = try await prepareForIntake(downloaded) else { return false }
             try Task.checkCancellation()
@@ -203,7 +199,7 @@ final class WebNovelDownloadStore: ObservableObject {
         guard progress[book.id] == nil else { throw WebNovelEPUBUpdateError.busy }
         try await loadIfNeeded()
         guard books.first(where: { $0.id == book.id }) == book else { throw WebNovelEPUBUpdateError.changed }
-        progress[book.id] = .init(completed: 0, total: 1)
+        progress[book.id] = .waiting
         errors[book.id] = nil
         defer { progress[book.id] = nil }
         let source = selected.effectiveSource
@@ -215,14 +211,17 @@ final class WebNovelDownloadStore: ObservableObject {
         defer { if !committed { try? fileManager.removeItem(at: destination) } }
         do {
             try Task.checkCancellation()
-            if let generated {
-                try await api.downloadWebNovelFile(to: destination, providerId: provider, novelId: novel,
-                                                    title: book.novel.title, japaneseTitle: book.novel.originalTitle,
-                                                    request: generated)
-            } else {
-                try await api.downloadWebNovelEPUB(to: destination, providerId: provider, novelId: novel,
-                                                 title: book.novel.title, translationSource: source, mode: selected.mode)
+            try await NovelFileTransferObservation.observe({ self.progress[book.id] = $0 }) {
+                if let generated {
+                    try await api.downloadWebNovelFile(to: destination, providerId: provider, novelId: novel,
+                                                        title: book.novel.title, japaneseTitle: book.novel.originalTitle,
+                                                        request: generated)
+                } else {
+                    try await api.downloadWebNovelEPUB(to: destination, providerId: provider, novelId: novel,
+                                                     title: book.novel.title, translationSource: source, mode: selected.mode)
+                }
             }
+            progress[book.id] = .preparing
             try Task.checkCancellation()
             let oldURL = fileURL(for: book)
             let same = try await Task.detached(priority: .utility) {

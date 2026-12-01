@@ -21,6 +21,8 @@
 
 单元测试、离线回归、App 编译和 EPUB 排版扫描的命令与选择方法见[开发文档 → 构建与验证](../DEVELOPMENT.md#构建与验证)。
 
+Go 下载传输的本机回归运行 `scripts/test_ech_downloads.sh`，通过回环 HTTP 模拟异常并开启竞态检测。修改 Go 接口后使用 `scripts/build_ech_xcframework.sh` 重建真机和模拟器框架。详情见 [NoveliaECH](../Vendor/NoveliaECH/README.md)。
+
 ## 手动 Actions 构建验证
 
 手动触发 `Build iOS IPA` 会依次编译两个 scheme，并校验两个 IPA 的版本、最低系统、未签名状态、许可资源、隐私及 Release 验证代码排除。全部成功后，在同一个 `Novelia-unsigned-ipas` artifact 中提供 `Novelia-unsigned.ipa` 与 `NoveliaLegacy-unsigned.ipa`。该工作流不生成完整对应源码和依赖源码附件，不直接作为分发流程；实际分发使用下述本地发布脚本。

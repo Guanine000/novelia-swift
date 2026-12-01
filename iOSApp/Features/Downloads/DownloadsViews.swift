@@ -3,6 +3,47 @@ import OSLog
 import UIKit
 import UniformTypeIdentifiers
 
+struct NovelFileTransferProgressView: View {
+    let progress: NovelFileTransferProgress
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction)
+            } else {
+                ProgressView()
+            }
+            Text(progress.downloadLabel)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text("关闭此窗口后下载仍会继续。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension NovelFileTransferProgress {
+    var downloadLabel: String {
+        switch self {
+        case .queued: "排队中"
+        case .waiting: "等待书源响应…"
+        case .retrying: "等待重试…"
+        case .receiving(let bytes, let total):
+            if let total, let fraction {
+                "下载中 \(fraction.formatted(.percent.precision(.fractionLength(0)))) · \(Self.fileSize(bytes)) / \(Self.fileSize(total))"
+            } else {
+                "下载中 · 已接收 \(Self.fileSize(bytes))"
+            }
+        case .preparing: "下载完成，正在检查或保存文件…"
+        }
+    }
+
+    private static func fileSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
 private enum LibraryImportError: LocalizedError {
     case unsupportedFile
 

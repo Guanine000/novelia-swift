@@ -880,11 +880,7 @@ private struct WenkuDownloadSheet: View {
                 }
                 if isDownloading {
                     Section("下载进度") {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在下载 EPUB…关闭此窗口后下载仍会继续。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                        NovelFileTransferProgressView(progress: localLibrary.downloadProgress[downloadKey] ?? .waiting)
                     }
                 }
                 if let errorMessage { Section { Text(errorMessage).font(.footnote).foregroundStyle(NoveliaStyle.danger) } }

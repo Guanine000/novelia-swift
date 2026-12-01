@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,12 +21,27 @@ import (
 type recordingProgress struct {
 	mu     sync.Mutex
 	events [][3]int64
+	stages []string
 }
 
 func (r *recordingProgress) OnProgress(received, total int64, attempt int) {
 	r.mu.Lock()
 	r.events = append(r.events, [3]int64{received, total, int64(attempt)})
 	r.mu.Unlock()
+}
+
+func (r *recordingProgress) OnStage(stage string, attempt int) {
+	r.mu.Lock()
+	r.stages = append(r.stages, stage)
+	r.mu.Unlock()
+}
+
+func TestStrongETag(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{{`"v1"`, `"v1"`}, {`W/"v1"`, ""}, {"v1", ""}} {
+		if got := strongETag(tc.in); got != tc.want {
+			t.Errorf("strongETag(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
 }
 
 func TestDownloadEngineResumeAfterMidStreamDrop(t *testing.T) {
@@ -98,6 +114,10 @@ func TestDownloadEngineResumeAfterMidStreamDrop(t *testing.T) {
 	if !sawIfRange.Load() {
 		t.Fatalf("expected If-Range header matching stored ETag")
 	}
+	wantFinal := [3]int64{int64(len(payload)), int64(len(payload)), 2}
+	if len(progress.events) == 0 || progress.events[len(progress.events)-1] != wantFinal {
+		t.Fatalf("final progress = %v, want %v", progress.events, wantFinal)
+	}
 	got, err := os.ReadFile(dest)
 	if err != nil {
 		t.Fatalf("read destination failed: %v", err)
@@ -132,9 +152,6 @@ func TestDownloadEngineFallbackWhenServerIgnoresRangeOrReturns416(t *testing.T) 
 	if err := os.WriteFile(part, bytes.Repeat([]byte("X"), 100), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(part+".meta.json", []byte(fmt.Sprintf(`{"url":%q}`, server.URL+"/out.txt")), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	engine := NewDownloadEngine(nil, nil, 2, 0)
 	engine.retryBaseDelay = 5 * time.Millisecond
@@ -142,11 +159,16 @@ func TestDownloadEngineFallbackWhenServerIgnoresRangeOrReturns416(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := task.saveMetadata(partMetadata{
+		Request: task.resumeIdentity(), Response: fingerprint(task.rawURL), ETag: `"old"`, Total: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res, err := task.Execute(nil)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
-	if res.StatusCode != http.StatusOK || res.BytesWritten != int64(len(payload)) {
+	if res.StatusCode != http.StatusOK || res.BytesWritten != int64(len(payload)) || calls.Load() != 2 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	got, _ := os.ReadFile(dest)
@@ -167,7 +189,7 @@ func TestDownloadEngineRetries429And503ButNot401(t *testing.T) {
 		n := attempts.Add(1)
 		switch n {
 		case 1:
-			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusTooManyRequests)
 		case 2:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -187,12 +209,21 @@ func TestDownloadEngineRetries429And503ButNot401(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := task.Execute(nil)
+	progress := &recordingProgress{}
+	started := time.Now()
+	res, err := task.Execute(progress)
 	if err != nil {
 		t.Fatalf("expected retry success, got %v", err)
 	}
 	if res.StatusCode != http.StatusOK || res.Attempts != 3 {
 		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	if elapsed := time.Since(started); elapsed < 900*time.Millisecond {
+		t.Fatalf("Retry-After was ignored: %v", elapsed)
+	}
+	if want := []string{"queued", "waiting", "retrying", "waiting", "retrying", "waiting"}; !slices.Equal(progress.stages, want) {
+		t.Fatalf("stages = %v, want %v", progress.stages, want)
 	}
 
 	// 401 绝不重试，直接返回给宿主做令牌续期。
@@ -301,5 +332,234 @@ func TestDownloadEngineCancel(t *testing.T) {
 	_, err = task.Execute(nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	for _, path := range []string{task.destinationPath, task.partPath, task.metaPath()} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unverified canceled download left %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+// 本地假书源分别伪造版本变化、错误范围和无请求的 206，验证结果不会混入旧字节。
+func TestDownloadEngineValidatesPartialResponse(t *testing.T) {
+	for _, scenario := range []struct {
+		name, etag, contentRange string
+	}{
+		{"changed version", `"new"`, "bytes 3-7/8"},
+		{"missing validator", "", "bytes 3-7/8"},
+		{"shifted start", `"old"`, "bytes 2-6/8"},
+		{"short range", `"old"`, "bytes 3-6/8"},
+		{"changed total", `"old"`, "bytes 3-8/9"},
+		{"unknown total", `"old"`, "bytes 3-7/*"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch calls.Add(1) {
+				case 1:
+					if r.Header.Get("Range") != "bytes=3-" || r.Header.Get("If-Range") != `"old"` {
+						t.Errorf("first request did not use the saved validator: %v", r.Header)
+					}
+					w.Header().Set("ETag", scenario.etag)
+					w.Header().Set("Content-Range", scenario.contentRange)
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write([]byte("stale"))
+				default:
+					if r.Header.Get("Range") != "" {
+						t.Error("invalid partial response must lead to a full request")
+					}
+					_, _ = w.Write([]byte("new-data"))
+				}
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			dest, part := filepath.Join(dir, "book.epub"), filepath.Join(dir, "book.part")
+			task, err := NewDownloadEngine(nil, nil, 1, 0).NewTask(server.URL, "{}", dest, part, false, 2_000, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(part, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := task.saveMetadata(partMetadata{
+				Request: task.resumeIdentity(), Response: fingerprint(task.rawURL), ETag: `"old"`, Total: 8,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			result, err := task.Execute(nil)
+			if err != nil || result.Resumed || calls.Load() != 2 {
+				t.Fatalf("expected full fallback: result=%+v calls=%d err=%v", result, calls.Load(), err)
+			}
+			if data, err := os.ReadFile(dest); err != nil || string(data) != "new-data" {
+				t.Fatalf("full file=%q, err=%v", data, err)
+			}
+		})
+	}
+
+	t.Run("unsolicited partial", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", "bytes 0-3/8")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("half"))
+		}))
+		defer server.Close()
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "book.epub")
+		task, err := NewDownloadEngine(nil, nil, 1, 0).NewTask(server.URL, "{}", dest, dest+".part", false, 2_000, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := task.Execute(nil); err == nil {
+			t.Fatal("unsolicited 206 must not succeed")
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Fatalf("unexpected delivered file: %v", err)
+		}
+	})
+}
+
+type signalingProgress struct {
+	stage func(string)
+}
+
+func (r signalingProgress) OnProgress(int64, int64, int) {}
+func (r signalingProgress) OnStage(stage string, _ int)  { r.stage(stage) }
+
+func TestDownloadEngineRetryAfterCanBeCancelled(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "10")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out")
+	task, err := NewDownloadEngine(nil, nil, 1, 0).NewTask(server.URL, "{}", dest, dest+".part", false, 2_000, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = task.Execute(signalingProgress{stage: func(stage string) {
+		if stage == "retrying" {
+			task.Cancel()
+		}
+	}})
+	if !errors.Is(err, context.Canceled) || calls.Load() != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("retry delay was not cancellable: calls=%d, elapsed=%v, err=%v", calls.Load(), time.Since(start), err)
+	}
+}
+
+func TestDownloadEngineSerializesSamePartAndCancelsWaiter(t *testing.T) {
+	firstRequest := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(firstRequest)
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write([]byte("payload"))
+	}))
+	defer server.Close()
+	defer close(releaseFirst)
+	dir := t.TempDir()
+	part := filepath.Join(dir, "shared.part")
+	newTask := func(filename string) *DownloadTask {
+		task, err := NewDownloadEngine(nil, nil, 2, 0).NewTask(server.URL, "{}", filepath.Join(dir, filename), part, false, 2_000, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	first, waiter := newTask("first"), newTask("waiter")
+	defer first.Cancel()
+	firstResult := make(chan error, 1)
+	go func() { _, err := first.Execute(nil); firstResult <- err }()
+	select {
+	case <-firstRequest:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first download never reached the server")
+	}
+
+	queued := make(chan struct{})
+	waiterResult := make(chan error, 1)
+	go func() {
+		_, err := waiter.Execute(signalingProgress{stage: func(stage string) {
+			if stage == "queued" {
+				close(queued)
+			}
+		}})
+		waiterResult <- err
+	}()
+	<-queued
+	select {
+	case err := <-waiterResult:
+		t.Fatalf("duplicate finished while the first task still owned the part: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	waiter.Cancel()
+	select {
+	case err := <-waiterResult:
+		if !errors.Is(err, context.Canceled) || requests.Load() != 1 {
+			t.Fatalf("waiting download used network or did not cancel: requests=%d err=%v", requests.Load(), err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiting for a busy part ignored cancellation")
+	}
+	first.Cancel()
+	if err := <-firstResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("could not stop first download: %v", err)
+	}
+	if _, err := newTask("replacement").Execute(nil); err != nil {
+		t.Fatalf("part was not released after cancellation: %v", err)
+	}
+}
+
+// 两个认证请求即使被调用者错误地给了同一个残片路径，也不能共享残片。
+func TestDownloadEngineRejectsPartFromDifferentCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-b" || r.Header.Get("Range") != "" {
+			t.Errorf("unexpected account or resumed range: range=%q", r.Header.Get("Range"))
+		}
+		w.Header().Set("ETag", `"same-tag"`)
+		_, _ = w.Write([]byte("second"))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	dest, part := filepath.Join(dir, "file"), filepath.Join(dir, "file.part")
+	engine := NewDownloadEngine(nil, nil, 1, 0)
+	old, err := engine.NewTask(server.URL, `{"Authorization":["Bearer fixture-a"]}`, dest, part, false, 2_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part, []byte("fir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := partMetadata{Request: old.resumeIdentity(), Response: fingerprint(old.rawURL), ETag: `"same-tag"`, Total: 6}
+	if err := old.saveMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(old.metaPath())
+	if err != nil || bytes.Contains(raw, []byte("fixture-a")) || bytes.Contains(raw, []byte(server.URL)) {
+		t.Fatalf("metadata should only store request and response fingerprints; read err=%v", err)
+	}
+
+	replacement, err := engine.NewTask(server.URL, `{"Authorization":["Bearer fixture-b"]}`, dest, part, false, 2_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := replacement.Execute(nil)
+	if err != nil || result.Resumed {
+		t.Fatalf("unexpected cross-account resume result=%+v err=%v", result, err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "second" {
+		t.Fatalf("full file=%q, err=%v", data, err)
 	}
 }

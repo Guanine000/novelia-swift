@@ -27,6 +27,7 @@
 
 @protocol EchDownloadProgressListener <NSObject>
 - (void)onProgress:(int64_t)receivedBytes totalBytes:(int64_t)totalBytes attempt:(long)attempt;
+- (void)onStage:(NSString* _Nullable)stage attempt:(long)attempt;
 @end
 
 @protocol EchProxyResolver <NSObject>
@@ -187,6 +188,7 @@ FOUNDATION_EXPORT EchDownloadEngine* _Nullable EchNewDownloadEngine(EchClient* _
 
 - (nonnull instancetype)initWithRef:(_Nonnull id)ref;
 - (void)onProgress:(int64_t)receivedBytes totalBytes:(int64_t)totalBytes attempt:(long)attempt;
+- (void)onStage:(NSString* _Nullable)stage attempt:(long)attempt;
 @end
 
 /**

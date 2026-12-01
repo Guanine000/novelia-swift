@@ -38,6 +38,30 @@ final class ChapterIllustrationTests: XCTestCase {
 }
 
 final class WebNovelFileDownloadTests: XCTestCase {
+    @MainActor
+    func testDownloadProgressIsIsolatedToTheObservedRequest() async {
+        let outer = expectation(description: "原请求收到排队状态")
+        let inner = expectation(description: "另一请求收到接收状态")
+
+        await NovelFileTransferObservation.observe({ progress in
+            XCTAssertEqual(progress, .queued)
+            XCTAssertNil(progress.fraction)
+            outer.fulfill()
+        }) {
+            await NovelFileTransferObservation.observe({ progress in
+                XCTAssertEqual(progress, .receiving(bytes: 5, total: 10))
+                XCTAssertEqual(progress.fraction, 0.5)
+                inner.fulfill()
+            }) {
+                NovelFileTransferObservation.observer?(.receiving(bytes: 5, total: 10))
+                await fulfillment(of: [inner], timeout: 2)
+            }
+            NovelFileTransferObservation.observer?(.queued)
+            await fulfillment(of: [outer], timeout: 2)
+        }
+        XCTAssertNil(NovelFileTransferObservation.observer)
+    }
+
     func testOfficialFilenameAndRepeatedTranslationQuery() {
         let request = WebNovelFileDownload(
             mode: .bilingual,

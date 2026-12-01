@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 final class WenkuLocalLibraryStore: ObservableObject {
     @Published private(set) var books: [LocalWenkuEPUB] = []
     @Published private(set) var activeDownloadKeys: Set<String> = []
+    @Published private(set) var downloadProgress: [String: NovelFileTransferProgress] = [:]
     @Published private(set) var downloadErrors: [String: String] = [:]
     @Published private(set) var completedDownloadKeys: Set<String> = []
     private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
@@ -77,12 +78,14 @@ final class WenkuLocalLibraryStore: ObservableObject {
     ) {
         guard activeDownloadTasks[key] == nil, !activeDownloadKeys.contains(key) else { return }
         activeDownloadKeys.insert(key)
+        downloadProgress[key] = .waiting
         downloadErrors[key] = nil
         completedDownloadKeys.remove(key)
         activeDownloadTasks[key] = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.activeDownloadKeys.remove(key)
+                self.downloadProgress[key] = nil
                 self.activeDownloadTasks[key] = nil
             }
             do {
@@ -92,7 +95,10 @@ final class WenkuLocalLibraryStore: ObservableObject {
                 try self.fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
                 defer { try? self.fileManager.removeItem(at: staging) }
                 let downloaded = staging.appendingPathComponent(filename)
-                try await fetch(downloaded)
+                try await NovelFileTransferObservation.observe({ self.downloadProgress[key] = $0 }) {
+                    try await fetch(downloaded)
+                }
+                self.downloadProgress[key] = .preparing
                 guard let prepared = try await prepareForIntake(downloaded) else { return }
                 try Task.checkCancellation()
                 let destination = self.downloadDestination(for: filename)

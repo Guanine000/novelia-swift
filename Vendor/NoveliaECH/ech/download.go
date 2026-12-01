@@ -2,6 +2,7 @@ package ech
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 // DownloadProgressListener 接收下载字节进度回调；在 Go 工作协程中调用，宿主需自行切回主线程更新 UI。
 type DownloadProgressListener interface {
 	OnProgress(receivedBytes, totalBytes int64, attempt int)
+	OnStage(stage string, attempt int)
 }
 
 // DownloadResult 描述单次下载任务的最终 HTTP 结果与落盘统计。
@@ -33,9 +35,44 @@ type DownloadResult struct {
 }
 
 type partMetadata struct {
-	URL          string `json:"url"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"lastModified,omitempty"`
+	Request  string `json:"request"`
+	Response string `json:"response"`
+	ETag     string `json:"etag"`
+	Total    int64  `json:"total"`
+}
+
+// 同一进程中的所有引擎共用路径互斥；等待同一残片时不占网络并发名额。
+var activeParts = struct {
+	sync.Mutex
+	paths map[string]chan struct{}
+}{paths: make(map[string]chan struct{})}
+
+func acquirePart(ctx context.Context, path string) (func(), error) {
+	for {
+		activeParts.Lock()
+		if err := ctx.Err(); err != nil {
+			activeParts.Unlock()
+			return nil, err
+		}
+		active := activeParts.paths[path]
+		if active == nil {
+			active = make(chan struct{})
+			activeParts.paths[path] = active
+			activeParts.Unlock()
+			return func() {
+				activeParts.Lock()
+				delete(activeParts.paths, path)
+				close(active)
+				activeParts.Unlock()
+			}, nil
+		}
+		activeParts.Unlock()
+		select {
+		case <-active:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // byteRateLimiter 是支持动态调整速率的令牌桶，0 表示不限速。
@@ -193,6 +230,10 @@ func (e *DownloadEngine) SetMaxBytesPerSecond(maxBytesPerSecond int64) {
 func (e *DownloadEngine) acquireSlot(ctx context.Context) error {
 	for {
 		e.semMu.Lock()
+		if err := ctx.Err(); err != nil {
+			e.semMu.Unlock()
+			return err
+		}
 		if e.activeCount < e.maxConcurrent {
 			e.activeCount++
 			e.semMu.Unlock()
@@ -271,6 +312,17 @@ func (e *DownloadEngine) NewTask(rawURL, headersJSON, destinationPath, partPath 
 	if strings.TrimSpace(destinationPath) == "" || strings.TrimSpace(partPath) == "" {
 		return nil, errors.New("invalid download path")
 	}
+	partPath, err = filepath.Abs(partPath)
+	if err != nil {
+		return nil, err
+	}
+	destinationPath, err = filepath.Abs(destinationPath)
+	if err != nil {
+		return nil, err
+	}
+	if destinationPath == partPath || destinationPath == partPath+".meta.json" {
+		return nil, errors.New("download destination overlaps partial file")
+	}
 	headers := make(map[string][]string)
 	if strings.TrimSpace(headersJSON) != "" {
 		if err := json.Unmarshal([]byte(headersJSON), &headers); err != nil {
@@ -310,31 +362,40 @@ func (t *DownloadTask) metaPath() string {
 	return t.partPath + ".meta.json"
 }
 
+func (t *DownloadTask) resumeIdentity() string {
+	// 请求头可能包含认证凭据，只持久化摘要。JSON 的 map 键以稳定顺序编码。
+	headers, _ := json.Marshal(t.headers)
+	return fingerprint(t.rawURL + "\n" + string(headers))
+}
+
+func fingerprint(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+func (m partMetadata) canResume(offset int64) bool {
+	return offset > 0 && offset < m.Total && m.Response != "" && strongETag(m.ETag) != ""
+}
+
 func (t *DownloadTask) loadResumeState() (int64, partMetadata) {
 	info, err := os.Stat(t.partPath)
-	if err != nil || info.IsDir() || info.Size() <= 0 {
+	if err != nil || !info.Mode().IsRegular() {
 		return 0, partMetadata{}
 	}
 	raw, err := os.ReadFile(t.metaPath())
-	if err != nil {
-		// 没有匹配的元数据时保守重置，避免拼接不同请求的历史残片。
-		_ = os.Remove(t.partPath)
-		return 0, partMetadata{}
-	}
 	var meta partMetadata
-	if err := json.Unmarshal(raw, &meta); err != nil || meta.URL != t.rawURL {
-		_ = os.Remove(t.partPath)
-		_ = os.Remove(t.metaPath())
+	if err != nil || json.Unmarshal(raw, &meta) != nil || meta.Request != t.resumeIdentity() || !meta.canResume(info.Size()) {
+		t.clearPartFiles()
 		return 0, partMetadata{}
 	}
 	return info.Size(), meta
 }
 
-func (t *DownloadTask) saveMetadata(meta partMetadata) {
-	if raw, err := json.Marshal(meta); err == nil {
-		_ = os.MkdirAll(filepath.Dir(t.metaPath()), 0o755)
-		_ = os.WriteFile(t.metaPath(), raw, 0o600)
+func (t *DownloadTask) saveMetadata(meta partMetadata) error {
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
 	}
+	return os.WriteFile(t.metaPath(), raw, 0o600)
 }
 
 func (t *DownloadTask) clearPartFiles() {
@@ -357,11 +418,7 @@ func (e *DownloadEngine) retryDelay(attempt int, resp *http.Response) time.Durat
 	if resp != nil {
 		if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
 			if seconds, err := strconv.Atoi(raw); err == nil && seconds >= 0 {
-				d := time.Duration(seconds) * time.Second
-				if d > 30*time.Second {
-					d = 30 * time.Second
-				}
-				return d
+				return time.Duration(min(seconds, 30)) * time.Second
 			}
 			if when, err := http.ParseTime(raw); err == nil {
 				if d := time.Until(when); d > 0 {
@@ -432,6 +489,15 @@ func parseContentRange(header string) (start, end, total int64, ok bool) {
 	return s, e, tot, true
 }
 
+// 只有带引号的强 ETag 才能作为 If-Range 验证器，弱验证器不能保证字节身份。
+func strongETag(value string) string {
+	v := strings.TrimSpace(value)
+	if v == "" || strings.HasPrefix(strings.ToUpper(v), "W/") || len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return ""
+	}
+	return v
+}
+
 func encodeHeadersJSON(h http.Header) string {
 	if h == nil {
 		return "{}"
@@ -451,10 +517,24 @@ func writeErrorPreview(destinationPath string, body io.Reader) int64 {
 }
 
 func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResult, error) {
+	if listener != nil {
+		listener.OnStage("queued", 0)
+	}
+	releasePart, err := acquirePart(t.ctx, t.partPath)
+	if err != nil {
+		return nil, err
+	}
+	defer releasePart()
 	if err := t.engine.acquireSlot(t.ctx); err != nil {
 		return nil, err
 	}
 	defer t.engine.releaseSlot()
+	waitForRetry := func(attempt int, response *http.Response) error {
+		if listener != nil {
+			listener.OnStage("retrying", attempt)
+		}
+		return sleepContext(t.ctx, t.engine.retryDelay(attempt, response))
+	}
 
 	if err := os.MkdirAll(filepath.Dir(t.destinationPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create destination dir: %w", err)
@@ -498,13 +578,14 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 		if req.Header.Get("User-Agent") == "" {
 			req.Header.Set("User-Agent", "Novelia-ECH/1")
 		}
+		// Range、Content-Length 和落盘计数应使用同一种字节表示。
+		req.Header.Set("Accept-Encoding", "identity")
 		if offset > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-			if meta.ETag != "" {
-				req.Header.Set("If-Range", meta.ETag)
-			} else if meta.LastModified != "" {
-				req.Header.Set("If-Range", meta.LastModified)
-			}
+			req.Header.Set("If-Range", meta.ETag)
+		}
+		if listener != nil {
+			listener.OnStage("waiting", attempt)
 		}
 
 		resp, err := t.engine.doRequest(t.useECH, req)
@@ -517,7 +598,7 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			}
 			lastErr = err
 			if attempt < maxAttempts {
-				if waitErr := sleepContext(t.ctx, t.engine.retryDelay(attempt, nil)); waitErr != nil {
+				if waitErr := waitForRetry(attempt, nil); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -543,13 +624,11 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 		// 可重试的 HTTP 状态码（408/429/5xx）。
 		if isRetryableStatus(resp.StatusCode) {
 			if attempt < maxAttempts {
-				delay := t.engine.retryDelay(attempt, resp)
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8*1024))
 				_ = resp.Body.Close()
 				if reqCancel != nil {
 					reqCancel()
 				}
-				if waitErr := sleepContext(t.ctx, delay); waitErr != nil {
+				if waitErr := waitForRetry(attempt, resp); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -588,51 +667,55 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			}, nil
 		}
 
-		appendMode := false
-		var totalBytes int64 = -1
-		if resp.StatusCode == http.StatusPartialContent && offset > 0 {
-			start, _, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
-			if ok && start == offset {
-				appendMode = true
-				resumedAny = true
-				totalBytes = total
-				if totalBytes < 0 && resp.ContentLength >= 0 {
-					totalBytes = offset + resp.ContentLength
-				}
-			} else {
-				// 服务端返回的起始偏移与预期不一致，回退为从 0 重下。
+		responseIdentity := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			responseIdentity = fingerprint(resp.Request.URL.String())
+		}
+		encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
+		if encoding != "" && !strings.EqualFold(encoding, "identity") {
+			_ = resp.Body.Close()
+			if reqCancel != nil {
+				reqCancel()
+			}
+			return nil, errors.New("unexpected download content encoding")
+		}
+		etag := strongETag(resp.Header.Get("ETag"))
+		totalBytes := resp.ContentLength
+		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		if resp.StatusCode == http.StatusPartialContent {
+			start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+			validLength := resp.ContentLength < 0 || resp.ContentLength == total-start
+			if !ok || offset == 0 || start != offset || total != meta.Total || end != total-1 ||
+				!validLength || etag != meta.ETag || responseIdentity != meta.Response {
+				// 版本、重定向目标或范围不符时，丢弃旧残片并允许一次完整请求。
 				_ = resp.Body.Close()
 				if reqCancel != nil {
 					reqCancel()
 				}
 				t.clearPartFiles()
-				offset = 0
-				meta = partMetadata{}
-				if attempt < maxAttempts {
-					continue
+				if offset == 0 || rangeResetDone {
+					return nil, errors.New("unverified partial download response")
 				}
-				return nil, errors.New("unexpected content-range from server")
+				offset, meta = 0, partMetadata{}
+				rangeResetDone = true
+				attempt--
+				continue
 			}
+			totalBytes = total
+			flags = os.O_WRONLY | os.O_APPEND
+			resumedAny = true
 		} else {
-			// 200 OK：从头覆盖写入（即使之前请求了 Range，服务端不支持也平滑降级）。
+			// 先废弃旧身份，避免全量重写在任一时刻被误认为旧版本的残片。
 			offset = 0
-			if resp.ContentLength >= 0 {
-				totalBytes = resp.ContentLength
+			resumedAny = false
+			if err := os.Remove(t.metaPath()); err != nil && !os.IsNotExist(err) {
+				_ = resp.Body.Close()
+				if reqCancel != nil {
+					reqCancel()
+				}
+				return nil, fmt.Errorf("reset partial download metadata: %w", err)
 			}
-		}
-
-		meta = partMetadata{
-			URL:          t.rawURL,
-			ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
-			LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
-		}
-		t.saveMetadata(meta)
-
-		flags := os.O_CREATE | os.O_WRONLY
-		if appendMode {
-			flags |= os.O_APPEND
-		} else {
-			flags |= os.O_TRUNC
+			meta = partMetadata{Request: t.resumeIdentity(), Response: responseIdentity, ETag: etag, Total: totalBytes}
 		}
 		file, err := os.OpenFile(t.partPath, flags, 0o600)
 		if err != nil {
@@ -642,6 +725,12 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			}
 			return nil, fmt.Errorf("open part file: %w", err)
 		}
+		if offset == 0 && meta.canResume(1) {
+			if err := t.saveMetadata(meta); err != nil {
+				// 元数据不可用时，本次传输仍可完整结束，出错时从头重来。
+				meta = partMetadata{}
+			}
+		}
 
 		written, streamErr := t.streamBody(reqCtx, file, resp.Body, offset, totalBytes, attempt, listener)
 		closeErr := file.Close()
@@ -650,25 +739,21 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			reqCancel()
 		}
 
-		if streamErr == nil && closeErr == nil {
-			// 校验已知 Content-Length 是否完整接收。
-			if totalBytes >= 0 && written < totalBytes {
-				streamErr = io.ErrUnexpectedEOF
-			}
+		if streamErr == nil && totalBytes >= 0 && written != totalBytes {
+			streamErr = io.ErrUnexpectedEOF
 		}
-
-		if streamErr != nil || closeErr != nil {
-			if t.ctx.Err() != nil {
-				return nil, t.ctx.Err()
-			}
+		if streamErr != nil || closeErr != nil || t.ctx.Err() != nil {
 			offset = written
-			if streamErr != nil {
-				lastErr = streamErr
-			} else {
-				lastErr = closeErr
+			if closeErr != nil || errors.Is(streamErr, errExcessDownloadBody) || !meta.canResume(offset) {
+				t.clearPartFiles()
+				offset, meta = 0, partMetadata{}
 			}
+			if err := t.ctx.Err(); err != nil {
+				return nil, err
+			}
+			lastErr = errors.Join(streamErr, closeErr)
 			if attempt < maxAttempts {
-				if waitErr := sleepContext(t.ctx, t.engine.retryDelay(attempt, nil)); waitErr != nil {
+				if waitErr := waitForRetry(attempt, nil); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -676,12 +761,11 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			return nil, lastErr
 		}
 
-		// 下载完整：清理元数据并原子移动到最终目标路径。
-		_ = os.Remove(t.metaPath())
-		_ = os.Remove(t.destinationPath)
+		// 原子交付文件后再删残片元数据，交付失败时保留原目标。
 		if err := os.Rename(t.partPath, t.destinationPath); err != nil {
 			return nil, fmt.Errorf("commit download file: %w", err)
 		}
+		_ = os.Remove(t.metaPath())
 		if listener != nil {
 			finalTotal := totalBytes
 			if finalTotal < 0 {
@@ -703,6 +787,8 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 	}
 	return nil, errors.New("download failed")
 }
+
+var errExcessDownloadBody = errors.New("download body exceeds its stated length")
 
 func (t *DownloadTask) streamBody(
 	ctx context.Context,
@@ -726,6 +812,9 @@ func (t *DownloadTask) streamBody(
 		}
 		n, readErr := body.Read(buf)
 		if n > 0 {
+			if totalBytes >= 0 && int64(n) > totalBytes-written {
+				return written, errExcessDownloadBody
+			}
 			if err := t.engine.limiter.wait(ctx, n); err != nil {
 				return written, err
 			}

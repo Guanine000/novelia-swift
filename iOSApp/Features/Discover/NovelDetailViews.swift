@@ -291,21 +291,21 @@ struct NovelDetailView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     if progress != nil {
-                                        ProgressView().tint(.white)
+                                        if progress?.fraction == nil { ProgressView().tint(.white) }
                                     } else {
                                         Image(systemName: webNovelDownloads.isDownloaded(displayNovel.id) ? "arrow.clockwise" : "arrow.down.to.line")
                                     }
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(progress == nil
                                              ? (webNovelDownloads.isDownloaded(displayNovel.id) ? "重新下载全书 EPUB" : "下载全书 EPUB")
-                                             : "正在下载整本小说…")
+                                             : (progress?.downloadLabel ?? "正在下载整本小说…"))
                                             .font(.system(size: 15, weight: .bold, design: .rounded))
                                         Text("选择原文、译文或双语 EPUB，下载后可在 App 内阅读")
                                             .font(.system(size: 12, weight: .medium)).opacity(0.82)
                                     }
                                     Spacer()
-                                    if let progress {
-                                        ProgressView(value: progress.fraction).tint(.white).frame(width: 48)
+                                    if let fraction = progress?.fraction {
+                                        ProgressView(value: fraction).tint(.white).frame(width: 48)
                                     }
                                 }
                                 .foregroundStyle(.white)
@@ -587,7 +587,7 @@ private struct WebNovelDownloadSheet: View {
         )
     }
 
-    private var progress: WebNovelDownloadProgress? { downloads.progress[novel.id] }
+    private var progress: NovelFileTransferProgress? { downloads.progress[novel.id] }
     private var isDownloading: Bool { progress != nil }
     private var didFinish: Bool { downloads.completedNovelIDs.contains(novel.id) && !isDownloading }
 
@@ -711,9 +711,7 @@ private struct WebNovelDownloadSheet: View {
                 .disabled(isDownloading)
                 if let progress {
                     Section("下载进度") {
-                        ProgressView(value: progress.fraction)
-                        Text(progress.completed == progress.total ? "整本小说已下载" : "正在从 Novelia 获取整本小说…关闭此窗口后下载仍会继续。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        NovelFileTransferProgressView(progress: progress)
                     }
                 }
                 if let error = downloads.errors[novel.id] {
