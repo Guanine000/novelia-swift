@@ -25,6 +25,8 @@ struct SyncedReadingPosition: Codable, Equatable, Sendable {
 
     /// 网络小说 EPUB 的源站章节 ID；spine 序号只作兼容显示。
     var chapterID: String? = nil
+    /// TXT：当前分章规则下的目录章数。旧客户端忽略此字段。
+    var chapterCount: Int? = nil
 
     /// 网络小说ID位置时间相同保留本机；旧身份保留原有不早于本机即替换的兼容规则。
     static func merged(_ local: [String: Self], _ remote: [String: Self]) -> [String: Self] {

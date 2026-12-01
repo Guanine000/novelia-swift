@@ -25,6 +25,7 @@ private struct ReadiumEPUBReaderViewContent: View {
     @EnvironmentObject private var services: AppServices
     @Environment(\.speechBookRoute) private var bookRoute
     @Environment(\.speechHandoff) private var speechHandoff
+    @Environment(\.libraryReaderContext) private var libraryReaderContext
     @ObservedObject private var settings: ReaderSettings
     @ObservedObject private var backgrounds: ReaderBackgroundStore
     @StateObject private var model: ReadiumEPUBReaderModel
@@ -362,6 +363,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                     .accessibilityLabel("TXT分章调整")
                 }
                 if let accessory { accessory }
+                if let context = libraryReaderContext {
+                    LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
+                }
                 if let key = model.bookmarkKey, model.status == .ready {
                     ReaderBookmarkButton(store: settings.bookmarks, bookKey: model.currentBookmarkKey ?? key, pageRange: model.currentPageRange,
                                          chapterTitle: model.currentChapterTitle, snippet: { await model.currentPageSnippet() }, chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) })

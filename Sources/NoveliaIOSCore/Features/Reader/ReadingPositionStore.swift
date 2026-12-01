@@ -93,13 +93,15 @@ final class ReadingPositionStore: ReadingPositionSynchronizing {
         let positionKey = "txt:\(hash)"
         var positions = all()
         positions[positionKey] = SyncedReadingPosition(chapterIndex: position.chapter, fraction: nil, updatedAt: Date(),
-            chapterOffset: position.offset, unit: position.unit, unitCount: position.unitCount)
+            chapterOffset: position.offset, unit: position.unit, unitCount: position.unitCount,
+            chapterProgression: position.chapterProgression, chapterCount: position.tocChapterCount)
         save(positions, dirtyKeysToMark: [positionKey])
     }
 
     func txtPosition(hash: String) -> TXTReadingPosition? {
         if let synced = all()["txt:\(hash)"], let chapter = synced.chapterIndex {
-            return TXTReadingPosition(chapter: chapter, unit: synced.unit, offset: synced.chapterOffset, unitCount: synced.unitCount)
+            return TXTReadingPosition(chapter: chapter, unit: synced.unit, offset: synced.chapterOffset, unitCount: synced.unitCount,
+                                          tocChapterCount: synced.chapterCount, chapterProgression: synced.chapterProgression)
         }
         // 0.12.0（52）测试构建将 TXT 阅读位置保存在仅本地使用的键中。
         return TXTReadingPosition.legacy(hash: hash, defaults: defaults)

@@ -352,14 +352,13 @@ private final class WebNovelEPUBReadingModel: ObservableObject {
 
 private struct WebNovelEPUBReaderContent: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var libraryState: LibraryStateStore
+    @Environment(\.libraryReaderContext) private var libraryContext
     let managementOnly: Bool
     @StateObject private var model: WebNovelEPUBReadingModel
     @State private var showingPanel = false
     @State private var choosingUpdateConfiguration = false
     @State private var readerIdentity = ""
     @State private var confirmingCorrection = false
-    @State private var atEnd = false
     @State private var operation: Task<Void, Never>?
     @State private var readerRevision = UUID()
     init(book: DownloadedWebNovel, catalog: any NovelCatalogService, content: any NovelContentService,
@@ -377,7 +376,13 @@ private struct WebNovelEPUBReaderContent: View {
         ZStack {
             if model.context != nil {
                 EPUBReaderHost(initialURL: model.url, statisticsID: "web:" + model.book.id, statisticsTitle: model.book.novel.title,
-                    webContext: model.context, onReachedEnd: { atEnd = true; showingPanel = true })
+                    webContext: model.context, onReachedEnd: {
+                        if let session = libraryContext?.session {
+                            session.reachedEnd()
+                        } else {
+                            showingPanel = true
+                        }
+                    })
                     .id(readerIdentity + readerRevision.uuidString)
             } else {
                 ProgressView("正在准备阅读…")
@@ -385,6 +390,18 @@ private struct WebNovelEPUBReaderContent: View {
             }
         }
         .task { await model.load(); readerIdentity = model.revision; if model.missing { showingPanel = true } }
+        .onAppear {
+            if let session = libraryContext?.session {
+                session.secondaryActionTitle = "检查或更新章节"
+                session.secondaryAction = { showingPanel = true }
+            }
+        }
+        .onDisappear {
+            if let session = libraryContext?.session {
+                session.secondaryActionTitle = nil
+                session.secondaryAction = nil
+            }
+        }
         .onValueChange(of: model.revision) { _, value in if !showingPanel { readerIdentity = value } }
         // 操作面板打开期间不重建背后的阅读器；返回时再应用新文件/映射，避免隐藏导航栏抢占面板。
         .sheet(isPresented: $showingPanel, onDismiss: { readerIdentity = model.revision }) { panel }
@@ -396,24 +413,6 @@ private struct WebNovelEPUBReaderContent: View {
                     ProgressView("正在准备本机目录…")
                     if let error = model.error { Text(error).foregroundStyle(NoveliaStyle.danger) }
                 } else {
-                if atEnd {
-                    Section {
-                        Text("已读完本机已下载章节").font(.title3.bold())
-                        Text(model.book.novel.title)
-                        let bookKey = "web:" + model.book.id
-                        if libraryState.bookStatus(forKey: bookKey) == .completed {
-                            Label("已标记为“读过”", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(NoveliaStyle.brandGreen)
-                        } else {
-                            Button {
-                                libraryState.setBookStatus(.completed, forKey: bookKey)
-                            } label: {
-                                Label("标记为“读过”", systemImage: "checkmark.circle")
-                            }
-                            .tint(NoveliaStyle.brandGreen)
-                        }
-                    }
-                }
                 if model.missing { Section { Text("本机版本未包含同步位置的章节，或该章节尚未核对。请核对章节对应或更新 EPUB。") } }
                 Section("章节更新") {
                     if model.checking { ProgressView("正在检查最新目录…") }
@@ -491,7 +490,7 @@ private struct WebNovelEPUBReaderContent: View {
         }
         .safeAreaInset(edge: .top) {
             HStack {
-                Text(atEnd ? "章节已读完" : "章节同步与更新").font(.headline)
+                Text("章节同步与更新").font(.headline)
                 Spacer()
                 Button(managementOnly ? "关闭" : "返回阅读") {
                     if managementOnly { dismiss() } else { showingPanel = false }
