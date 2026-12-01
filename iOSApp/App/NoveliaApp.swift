@@ -481,6 +481,7 @@ struct RootView: View {
         .id(paperStyleRaw)
         .environmentObject(services)
         .environmentObject(services.local.readerSettings)
+        .environmentObject(services.local.readerSettings.offlineChapterBatch)
         .environmentObject(services.local.library)
         .environmentObject(services.local.cloudBooks)
         .environmentObject(services.local.statistics)
@@ -507,6 +508,7 @@ struct RootView: View {
                                          characters: services.local.readerSettings.characters))
         .task { if services.performsUpdateChecks { await updates.check() } }
         .task(id: auth.username) {
+            services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
             favorites.syncAccount(auth.username)
@@ -562,6 +564,7 @@ struct RootView: View {
             .environmentObject(services)
             .environment(\.speechHandoff, services.speechHandoff)
             .environmentObject(services.local.readerSettings)
+            .environmentObject(services.local.readerSettings.offlineChapterBatch)
             .environmentObject(services.local.recording)
             .environmentObject(services.local.blockedTags)
             .environmentObject(services.local.backgrounds)

@@ -1,21 +1,18 @@
 import SwiftUI
 
-/// 只通过已注入的正文服务取章；缓存按账号隔离，离开页面取消尚未处理的批次。
+/// 只通过已注入的正文服务取章；缓存按账号隔离，批次由阅读服务持有。
 struct OfflineChapterManagementView: View {
     var novel: Novel? = nil
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var services: AppServices
     @EnvironmentObject private var auth: AccountAuthStore
+    @EnvironmentObject private var batch: OfflineChapterBatch
 
     @State private var entries: [OnlineChapterOfflineStore.Entry] = []
     @State private var first = "1"
     @State private var last = "20"
     @State private var message: String?
     @State private var lastBatchHadFailures = false
-    @State private var completed = 0
-    @State private var total = 0
-    @State private var job: Task<Void, Never>?
-    @State private var running = false
     @State private var confirmingClearAll = false
     @State private var clearingAll = false
     @State private var confirmingDelete: String?
@@ -25,6 +22,15 @@ struct OfflineChapterManagementView: View {
     private enum RangeField { case first, last }
 
     private var account: String { auth.offlineAccountScope }
+    private var running: Bool { batch.isRunning }
+    private var accountBatch: OfflineChapterBatch.Progress? {
+        guard let progress = batch.progress, progress.account == account else { return nil }
+        return progress
+    }
+    private var visibleBatch: OfflineChapterBatch.Progress? {
+        guard let progress = accountBatch, novel == nil || novel?.id == progress.bookID else { return nil }
+        return progress
+    }
     private var accountLabel: String { auth.username ?? "未登录（本地缓存）" }
     private var groups: [String: [OnlineChapterOfflineStore.Entry]] { Dictionary(grouping: entries, by: \.bookID) }
 
@@ -68,12 +74,16 @@ struct OfflineChapterManagementView: View {
                     batchDownloadCard(for: novel)
                 }
 
-                if running {
-                    downloadProgressCard
+                if let progress = visibleBatch, progress.isRunning {
+                    downloadProgressCard(progress)
                 }
 
                 if let message {
-                    statusBanner(message)
+                    statusBanner(message, warning: lastBatchHadFailures) { self.message = nil }
+                } else if let result = visibleBatch, !result.isRunning {
+                    statusBanner(result.summary, warning: result.failed > 0 || result.wasCancelled) {
+                        batch.dismissResult()
+                    }
                 }
 
                 if entries.isEmpty {
@@ -106,12 +116,30 @@ struct OfflineChapterManagementView: View {
         } message: {
             Text("将清除当前账号所有书籍的离线章节缓存。已下载的 EPUB、阅读进度和书签会保留，之后可以重新缓存章节。")
         }
-        .task(id: account) { job?.cancel(); await reload() }
-        .onDisappear { job?.cancel() }
+        .task(id: account) {
+            entries = []
+            message = nil
+            await reload()
+        }
+        .onValueChange(of: visibleBatch?.isRunning) { _, isRunning in
+            if isRunning == false { Task { await reload() } }
+        }
         .confirmationDialog("清理本书离线章节？进度、书签和已下载文件会保留。", isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }), titleVisibility: .visible) {
             Button("清理缓存", role: .destructive) {
-                let id = confirmingDelete; confirmingDelete = nil
-                Task { do { try await settings.offlineChapters.remove(account: account, bookID: id); await reload() } catch { message = error.localizedDescription; lastBatchHadFailures = true } }
+                let id = confirmingDelete
+                confirmingDelete = nil
+                guard let id, !isCaching(bookID: id) else { return }
+                let owner = account
+                Task {
+                    do {
+                        try await settings.offlineChapters.remove(account: owner, bookID: id)
+                        await reload()
+                    } catch {
+                        guard owner == account else { return }
+                        message = error.localizedDescription
+                        lastBatchHadFailures = true
+                    }
+                }
             }
         }
     }
@@ -288,7 +316,9 @@ struct OfflineChapterManagementView: View {
                 .buttonStyle(.plain)
                 .disabled(range == nil || running)
 
-                Text("每批最多 200 章。已缓存章节直接复用；清理后可重新下载最新正文。")
+                Text(running && visibleBatch == nil
+                     ? "有缓存任务正在运行。可在离线章节管理查看进度。"
+                     : "每批最多 200 章。可离开本页继续缓存，返回后查看进度。")
                     .font(NoveliaStyle.fontCaption)
                     .foregroundStyle(NoveliaStyle.muted)
             }
@@ -346,23 +376,27 @@ struct OfflineChapterManagementView: View {
 
     // MARK: - 下载进度与状态提示
 
-    private var downloadProgressCard: some View {
+    private func downloadProgressCard(_ progress: OfflineChapterBatch.Progress) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("正在缓存章节…", systemImage: "arrow.down.circle")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(NoveliaStyle.ink)
                 Spacer()
-                Text("\(completed) / \(max(1, total))")
+                Text("\(progress.completed) / \(progress.total)")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(NoveliaStyle.brandGreen)
             }
-            ProgressView(value: Double(completed), total: Double(max(1, total)))
+            if novel == nil {
+                Text(progress.title)
+                    .font(NoveliaStyle.fontBody)
+            }
+            ProgressView(value: Double(progress.completed), total: Double(progress.total))
                 .tint(NoveliaStyle.brandGreen)
             HStack {
                 Spacer()
-                Button("取消剩余下载", role: .destructive) { job?.cancel() }
+                Button("取消剩余下载", role: .destructive) { batch.cancel() }
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -375,10 +409,10 @@ struct OfflineChapterManagementView: View {
         .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
 
-    private func statusBanner(_ text: String) -> some View {
-        let tint = lastBatchHadFailures ? NoveliaStyle.warning : NoveliaStyle.brandGreen
+    private func statusBanner(_ text: String, warning: Bool, dismiss: @escaping () -> Void) -> some View {
+        let tint = warning ? NoveliaStyle.warning : NoveliaStyle.brandGreen
         return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: lastBatchHadFailures ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            Image(systemName: warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 15))
                 .foregroundStyle(tint)
                 .padding(.top, 1)
@@ -387,7 +421,7 @@ struct OfflineChapterManagementView: View {
                 .foregroundStyle(NoveliaStyle.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Button { message = nil } label: {
+            Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(NoveliaStyle.muted)
@@ -456,6 +490,7 @@ struct OfflineChapterManagementView: View {
                 Spacer(minLength: 8)
 
                 Button("清理本书缓存", role: .destructive) { confirmingDelete = id }
+                    .disabled(isCaching(bookID: id))
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -558,8 +593,12 @@ struct OfflineChapterManagementView: View {
 
     // MARK: - 操作逻辑
 
+    private func isCaching(bookID: String) -> Bool {
+        accountBatch?.isRunning == true && accountBatch?.bookID == bookID
+    }
+
     private func clearAll() {
-        guard !clearingAll else { return }
+        guard !clearingAll, !running else { return }
         let owner = account
         clearingAll = true
         Task {
@@ -580,8 +619,13 @@ struct OfflineChapterManagementView: View {
     }
 
     private func reload() async {
-        do { entries = try await settings.offlineChapters.entries(account: account).filter { novel == nil || $0.bookID == novel?.id } }
-        catch {
+        let owner = account
+        do {
+            let saved = try await settings.offlineChapters.entries(account: owner)
+            guard owner == account, !Task.isCancelled else { return }
+            entries = saved.filter { novel == nil || $0.bookID == novel?.id }
+        } catch {
+            guard owner == account, !Task.isCancelled else { return }
             lastBatchHadFailures = true
             message = error.localizedDescription
         }
@@ -590,20 +634,10 @@ struct OfflineChapterManagementView: View {
     private func download() {
         guard let novel, let range else { return }
         let owner = account
-        running = true; completed = 0; total = range.count; message = nil; lastBatchHadFailures = false
-        job = Task {
-            defer { running = false; job = nil }
-            var failed = 0
-            for index in range {
-                if Task.isCancelled || account != owner { break }
-                do { _ = try await settings.offlineChapters.chapter(novel.chapters[index], book: novel, account: owner, service: services.api.content) }
-                catch is CancellationError { break }
-                catch { failed += 1; message = error.localizedDescription }
-                completed += 1
-            }
-            await reload()
-            lastBatchHadFailures = failed > 0
-            message = "已处理\(completed)/\(total)章，失败\(failed)章。" + (message.map { " \($0)" } ?? "")
+        message = nil
+        batch.start(book: novel, range: range, account: owner, cache: settings.offlineChapters,
+                    service: services.api.content) { [auth] in
+            auth.offlineAccountScope == owner
         }
     }
 }

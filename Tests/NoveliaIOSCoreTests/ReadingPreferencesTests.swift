@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import NoveliaIOSCore
 
@@ -179,6 +180,38 @@ private actor PausedChapterService: NovelContentService {
 }
 
 final class OfflineChapterTests: XCTestCase {
+    @MainActor
+    func testBatchRetainsProgressWithoutAnObserverAndRejectsAnotherBook() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory)
+        let service = PausedChapterService()
+        let batch = OfflineChapterBatch()
+        let chapter = NovelChapter(id: "chapter", title: "章", originalText: "", translatedText: "")
+        func book(_ id: String) -> Novel {
+            Novel(id: id, title: id, author: "", summary: "", genres: [], chapters: [chapter],
+                  accent: .ocean, providerId: "source", novelId: id)
+        }
+        let first = book("first")
+        batch.start(book: first, range: 0...0, account: "a", cache: cache, service: service) { true }
+        await service.waitForRequest()
+
+        batch.start(book: book("second"), range: 0...0, account: "a", cache: cache,
+                    service: OfflineFixture()) { true }
+        XCTAssertEqual(batch.progress?.bookID, first.id)
+
+        let finished = expectation(description: "原批次继续完成")
+        let observer = batch.$progress.first { $0?.isRunning == false }.sink { _ in finished.fulfill() }
+        await service.finish()
+        await fulfillment(of: [finished], timeout: 3)
+        observer.cancel()
+
+        XCTAssertFalse(batch.isRunning)
+        XCTAssertEqual(batch.progress?.completed, 1)
+        let entries = try await cache.entries(account: "a")
+        XCTAssertEqual(entries.map(\.bookID), [first.id])
+    }
+
     func testRetryKeepsNextChapterAvailableOnDisk() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

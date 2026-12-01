@@ -21,6 +21,7 @@ final class ReaderSettings: ObservableObject {
     let remainingTime: ReadingTimeEstimateStore
     let txtAdjustments: TXTChapterAdjustmentStore
     let offlineChapters: OnlineChapterOfflineStore
+    let offlineChapterBatch = OfflineChapterBatch()
     private static let bookPreferencesKey = "reader.bookPreferences.v1"
     var usesBookPreferences: Bool { activeStylePreferences != nil }
     private var activeStylePreferences: BookReadingPreferences? {
@@ -269,5 +270,80 @@ enum ReaderBookBackgroundFollow: String, CaseIterable, Identifiable {
         case .ignoreNearWhite: min(red, green, blue) < Self.nearWhiteThreshold
         case .keepBackgroundImage: !hasBackgroundImage
         }
+    }
+}
+
+
+/// ReaderSettings 持有当前进程的单书缓存批次，页面重建时继续观察同一个任务。
+@MainActor
+final class OfflineChapterBatch: ObservableObject {
+    struct Progress {
+        let account: String
+        let bookID: String
+        let title: String
+        let total: Int
+        var completed = 0
+        var failed = 0
+        var lastError: String?
+        var isRunning = true
+        var wasCancelled = false
+
+        var summary: String {
+            let status = wasCancelled ? "已取消。已处理" : "已处理"
+            return "\(status)\(completed)/\(total)章，失败\(failed)章。" + (lastError.map { " \($0)" } ?? "")
+        }
+    }
+
+    @Published private(set) var progress: Progress?
+    private var job: Task<Void, Never>?
+
+    var isRunning: Bool { job != nil }
+
+    func start(book: Novel, range: ClosedRange<Int>, account: String, cache: OnlineChapterOfflineStore,
+               service: any NovelContentService, isCurrentAccount: @escaping @MainActor () -> Bool) {
+        guard job == nil, range.lowerBound >= 0, range.upperBound < book.chapters.count,
+              range.count <= 200, isCurrentAccount() else { return }
+
+        var state = Progress(account: account, bookID: book.id, title: book.title, total: range.count)
+        progress = state
+        job = Task {
+            defer {
+                state.wasCancelled = state.completed < state.total
+                state.isRunning = false
+                job = nil
+                progress = progress != nil && isCurrentAccount() ? state : nil
+            }
+
+            for index in range {
+                guard !Task.isCancelled, isCurrentAccount() else { break }
+                do {
+                    _ = try await cache.chapter(book.chapters[index], book: book, account: account, service: service)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    guard !Task.isCancelled, isCurrentAccount() else { break }
+                    state.failed += 1
+                    state.lastError = error.localizedDescription
+                }
+                guard progress != nil, isCurrentAccount() else { break }
+                state.completed += 1
+                progress = state
+            }
+        }
+    }
+
+    func cancel() {
+        job?.cancel()
+    }
+
+    func accountDidChange(to account: String) {
+        guard let progress, progress.account != account else { return }
+        cancel()
+        self.progress = nil
+    }
+
+    func dismissResult() {
+        guard !isRunning else { return }
+        progress = nil
     }
 }

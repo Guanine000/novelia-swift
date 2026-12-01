@@ -128,7 +128,7 @@ API 失败时尝试同一仓库的 `/releases/latest` 网页重定向，只从�
 
 共享封面组件位于 `iOSApp/Shared/CoverImage.swift`。日志、更新、设置键与通用哈希位于 Core 的 Support。不要因某文件被多个页面引用就把它的业务职责移动到 Shared 或 Support。
 
-在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
+在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效。 `ReaderSettings.offlineChapterBatch` 在进程内持有一个串行的单书批次，继续通过同一缓存与 Domain 正文服务取章。详情页与全局离线章节管理观察同一进度；Root 在账号变化时取消旧批次，批次在每章之间也复核账号。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
 
 典型调用链如下：
 
