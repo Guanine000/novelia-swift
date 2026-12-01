@@ -367,7 +367,7 @@ GitHub 匿名 API 限流或请求失败时，会尝试通过同一公开仓库�
 `NoveliaLegacy` 是面向 iOS 15 的第二个安装包，主屏幕名称为 Novelia 15，bundle id 为 `cc.novelia.ios.port.ios15`。iOS 17 安装包的行为不变。
 
 - **阅读**：分页只有 Readium（WebKit + ReadiumCSS）。没有 YueduCoreText 的单页／双页、跟手翻页和多字选取，设置里没有“分页使用 Readium 引擎”开关。书签、目录、书内搜索和图片查看仍走 Readium 已有路径。滚动阅读不受影响。
-- **导入**：不能把 AZW3／MOBI 转成 EPUB。文件选择器只接受 EPUB 与 TXT。
+- **导入**：同样支持 EPUB、TXT 以及 AZW3／MOBI（通过 libmobi 转换为 EPUB 后导入）。
 - **界面降级**（只在系统低于对应版本时出现；iOS 17 安装包在 iOS 17 上仍用原来的系统控件）：
   - 导航使用 `NavigationView` 栈，而不是 `NavigationStack`。
   - 目录和多选操作使用兼容旧系统的工具栏布局。

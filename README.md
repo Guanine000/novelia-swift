@@ -47,7 +47,7 @@
 [下载最新正式版](https://github.com/Guanine000/novelia-swift/releases/latest) · [查看预发布测试版与发行记录](https://github.com/Guanine000/novelia-swift/releases)
 
 > [!IMPORTANT]
-> Release 附件是**未签名 IPA**，安装到常规真机前需要自行签名。双安装包分别为：`Novelia` 面向 **iOS 17**，默认使用 YueduCoreText 原生分页；文件名含 `ios15` 的 `NoveliaLegacy`（bundle id `cc.novelia.ios.port.ios15`，主屏幕名称为 Novelia 15）面向 **iOS 15**，分页固定为 Readium，不能切回原生分页，也不导入 AZW3／MOBI。
+> Release 附件是**未签名 IPA**，安装到常规真机前需要自行签名。双安装包分别为：`Novelia` 面向 **iOS 17**，默认使用 YueduCoreText 原生分页；文件名含 `ios15` 的 `NoveliaLegacy`（bundle id `cc.novelia.ios.port.ios15`，主屏幕名称为 Novelia 15）面向 **iOS 15**，分页固定为 Readium，不能切回原生分页，同样支持 AZW3／MOBI 导入。
 >
 > **iOS 15 Legacy 版还没有在真实 iOS 15／16 上运行验证。** 已通过编译与自动化检查，但旧系统实际运行和真实书籍完整回归仍待验证。
 
