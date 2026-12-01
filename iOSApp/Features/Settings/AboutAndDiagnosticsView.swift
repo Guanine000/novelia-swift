@@ -362,9 +362,17 @@ private struct ThirdPartyLicensesView: View {
                 }
             }
             Section("附加声明") {
-                NavigationLink("NoveliaECH 原生传输库许可（Go / jissr-bypass）") {
+                NavigationLink {
                     licenseText("ECH-native.txt", title: "NoveliaECH 许可")
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("NoveliaECH 原生传输库许可")
+                        Text("移植自 Novelia 安卓版（nobYoQ/novelia）的 native/ech · GPL-3.0-only")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                Link("查看安卓 ECH 源码（fa93eef）", destination: URL(string: "https://github.com/nobYoQ/novelia/tree/fa93eef2508cfc9830db76842c8db82af6908e68/native/ech")!)
                 NavigationLink("Zip 内嵌 MiniZip / Info-ZIP 许可") {
                     licenseText("Zip-MiniZip-NOTICE.txt", title: "MiniZip / Info-ZIP")
                 }

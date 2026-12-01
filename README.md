@@ -71,7 +71,7 @@ iPad 书库与发现页支持系统双栏浏览，窄窗口收为单列；进入
 
 ## 致谢
 
-- 产品功能参考 [nobYoQ/novelia](https://github.com/nobYoQ/novelia)（GPL-3.0-only 安卓客户端）。
+- 产品功能参考 [nobYoQ/novelia](https://github.com/nobYoQ/novelia)（GPL-3.0-only 安卓客户端）。[NoveliaECH 原生传输库](Vendor/NoveliaECH/README.md)移植自该项目的 `native/ech`。
 - Novelia 网站与 API 来自 [AutoNovel](https://github.com/auto-novel/auto-novel)。
 - 阅读引擎：[YueduCoreText](https://github.com/CHANG-JUI-LIN/YueduCoreText)（MPL-2.0）、[Readium swift-toolkit](https://github.com/readium/swift-toolkit)（BSD-3-Clause）。
 - TXT 分章设计参考 [Qingdu Reader](https://github.com/zengchen666/qingdu-reader)（Apache-2.0），本项目为独立 Swift 实现。
