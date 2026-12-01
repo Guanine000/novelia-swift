@@ -32,6 +32,9 @@ parts = [
  'iOSApp/Features/Downloads/WebNovelDownloadStore.swift',
 ]
 code = '\n'.join((ROOT / name).read_text().replace('import UIKit\n', '') for name in parts)
+# 下载 API 仍由假服务提供，实际 Store 使用生产的请求进度类型和观察机制。
+services = (ROOT / 'Sources/NoveliaIOSCore/Domain/APIServices.swift').read_text()
+code += '\n' + services[services.index('enum NovelFileTransferProgress:'):services.index('/// 将 EPUB 交付到指定目标')]
 mover = (ROOT / 'iOSApp/Features/Downloads/DownloadsViews.swift').read_text()
 code += '\n' + mover[mover.index('@MainActor\nenum LibraryMover'):mover.index('private let epubImportLog')]
 code += '\n' + mover[mover.index('private enum LibraryMoveError:'):]
