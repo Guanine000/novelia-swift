@@ -100,6 +100,7 @@ struct LibraryReadingStatus: Equatable {
     /// 例如“读到 42%”“第 3 章”“已打开”“未读”。
     var detail: String
     var fraction: Double?
+    var hasReachedTXTEnd = false
     var isUnread: Bool { lastReadAt == nil }
 }
 
@@ -247,7 +248,8 @@ final class LibraryStateStore: ObservableObject, LibrarySeriesManaging {
         let status = readingStatus(for: book)
         guard book.isCloudOnly else { return status }
         let label = book.cloudFileMissing ? "云端文件缺失" : "未下载"
-        return LibraryReadingStatus(lastReadAt: status.lastReadAt, detail: "\(label) · \(status.detail)", fraction: status.fraction)
+        return LibraryReadingStatus(lastReadAt: status.lastReadAt, detail: "\(label) · \(status.detail)",
+                                    fraction: status.fraction, hasReachedTXTEnd: status.hasReachedTXTEnd)
     }
 
     private func readingStatus(for book: LibraryBook) -> LibraryReadingStatus {
@@ -265,7 +267,16 @@ final class LibraryStateStore: ObservableObject, LibrarySeriesManaging {
                 return LibraryReadingStatus(lastReadAt: lastReadAt, detail: "读到 \(Int((fraction * 100).rounded()))%", fraction: fraction)
             }
             if let chapter = position.chapterIndex {
-                return LibraryReadingStatus(lastReadAt: lastReadAt, detail: "第 \(chapter + 1) 章", fraction: nil)
+                let fraction = LibraryReadingCompletion.txtCompletionFraction(
+                    chapterIndex: chapter,
+                    chapterCount: position.chapterCount,
+                    chapterProgression: position.chapterProgression
+                )
+                let hasReachedTXTEnd = book.format == .txt && LibraryReadingCompletion.hasFinishedTXT(
+                    chapterIndex: chapter, chapterCount: position.chapterCount, chapterProgression: position.chapterProgression
+                )
+                return LibraryReadingStatus(lastReadAt: lastReadAt, detail: "第 \(chapter + 1) 章",
+                                            fraction: fraction, hasReachedTXTEnd: hasReachedTXTEnd)
             }
         }
         return LibraryReadingStatus(lastReadAt: lastReadAt, detail: lastReadAt == nil ? "未读" : "已打开", fraction: nil)
@@ -549,21 +560,30 @@ final class LibraryStateStore: ObservableObject, LibrarySeriesManaging {
         var hasProgress = (reading.fraction ?? 0) > 0
         if case .webNovel(let record) = book.origin, record.novel.isRemote,
            let provider = record.novel.providerId, let novel = record.novel.novelId,
-           let position = positions[WebNovelEPUBContext.key(provider: provider, novel: novel)],
-           let chapterID = position.chapterID {
-            hasProgress = true
-            if let lastID = record.novel.chapters.last?.id, lastID == chapterID {
-                isAtLastChapter = true
+           let position = positions[WebNovelEPUBContext.key(provider: provider, novel: novel)] {
+            if position.chapterID != nil || position.chapterIndex != nil || (position.fraction ?? 0) > 0 {
+                hasProgress = true
             }
+            isAtLastChapter = LibraryReadingCompletion.isAtLastChapter(
+                remoteLastChapterID: record.novel.chapters.last?.id,
+                positionChapterID: position.chapterID,
+                chapterIndex: position.chapterIndex,
+                chapterCount: position.chapterCount
+            )
         } else if let positionKey = positionStorageKey(for: book), let position = positions[positionKey] {
             if let fraction = position.fraction, fraction > 0 { hasProgress = true }
             if let chapter = position.chapterIndex, chapter > 0 { hasProgress = true }
+            isAtLastChapter = LibraryReadingCompletion.isAtLastChapter(
+                chapterIndex: position.chapterIndex,
+                chapterCount: position.chapterCount
+            )
         }
+        let isTXT = book.format == .txt
         return LibraryBookStatusAutoClassifier.BookProgressSnapshot(
             key: book.key,
-            fraction: reading.fraction,
+            fraction: isTXT ? nil : reading.fraction,
             hasProgress: hasProgress,
-            isAtLastChapter: isAtLastChapter,
+            isAtLastChapter: isTXT ? reading.hasReachedTXTEnd : isAtLastChapter,
             lastReadAt: reading.lastReadAt
         )
     }

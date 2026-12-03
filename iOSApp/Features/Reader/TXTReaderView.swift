@@ -3,6 +3,15 @@ import OSLog
 import UIKit
 import UniformTypeIdentifiers
 
+private struct TXTScrollEndFrames: PreferenceKey {
+    enum Part: Hashable { case viewport, footer, chapterEnd(Int) }
+    static let defaultValue: [Part: CGRect] = [:]
+
+    static func reduce(value: inout [Part: CGRect], nextValue: () -> [Part: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct DownloadedWebNovelTXTReader: View {
     @Environment(\.readerCloseAction) private var readerCloseAction
     @Environment(\.dismiss) private var keyboardDismiss
@@ -11,6 +20,7 @@ struct DownloadedWebNovelTXTReader: View {
     private var fontSize: Double { settings.fontSize }
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.speechHandoff) private var speechHandoff
+    @Environment(\.libraryReaderContext) private var libraryReaderContext
     let url: URL
     let title: String
     let rules: TXTChapterRuleConfiguration
@@ -30,6 +40,9 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
+    @State private var endFrames: [TXTScrollEndFrames.Part: CGRect] = [:]
+    @State private var endSwipeStartedAtBottom: Bool?
+    @GestureState private var isTrackingEndSwipe = false
     @State private var returnAnchor: String?
     @State private var preferenceID: String?
     @State private var isShowingContents = false
@@ -119,30 +132,55 @@ struct DownloadedWebNovelTXTReader: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
+                        .overlay(alignment: .bottom) {
+                            if bodyChunksChapterIndex == chapterIndex, isAtLastTXTChapter {
+                                endFrame(.chapterEnd(chapterIndex)).frame(height: 1)
+                            }
+                        }
                         .frame(maxWidth: 720, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.horizontal, 22)
                         .padding(.top, 20)
                         .padding(.bottom, 36)
                     }
+                    .background(endFrame(.viewport))
                     .onValueChange(of: chapterIndex) { _, _ in
+                        endSwipeStartedAtBottom = nil
                         withAnimation(.easeInOut(duration: 0.2)) {
                             proxy.scrollTo("txt-reader-top", anchor: .top)
                         }
                     }
-                    .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
+                    .simultaneousGesture(DragGesture(minimumDistance: 12)
+                        .updating($isTrackingEndSwipe) { _, tracking, _ in tracking = true }
+                        .onChanged { _ in
+                            if endSwipeStartedAtBottom == nil { endSwipeStartedAtBottom = canFinishScrolledTXT }
+                            speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime
+                        }
+                        .onEnded { value in
+                            let startedAtBottom = endSwipeStartedAtBottom == true
+                            endSwipeStartedAtBottom = nil
+                            guard startedAtBottom, value.translation.height < -80 else { return }
+                            finishScrolledTXT()
+                        })
+                    .onValueChange(of: isTrackingEndSwipe) { _, tracking in
+                        guard !tracking else { return }
+                        // 手势取消时也清空起点；让正常结束的 onEnded 先消费它。
+                        DispatchQueue.main.async {
+                            if !isTrackingEndSwipe { endSwipeStartedAtBottom = nil }
+                        }
+                    }
                     .pageKeyboardActions(enabled: !isShowingSearch && !isShowingContents && !isShowingSpeech
                         && !isShowingBookPreferences && !isShowingAdjustment && !isShowingKeyboardSettings,
                         readerKeyboardActions(search: { isShowingSearch = true }, contents: { isShowingContents = true },
                             settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
                         + PageKeyAction.scrollPages(onManualScroll: { speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
-                        + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in chapterIndex = max(0, chapterIndex - 1) }),
-                           .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in chapterIndex = min(chapters.count - 1, chapterIndex + 1) })]
+                        + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in goToPreviousChapter() }),
+                           .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in goToNextChapter() })]
                         + readerExtendedKeyboardActions(
                             bookmarks: { isShowingSearch = true },
                             speech: { isShowingSpeech = true },
-                            previousChapter: { chapterIndex = max(0, chapterIndex - 1) },
-                            nextChapter: { chapterIndex = min(chapters.count - 1, chapterIndex + 1) },
+                            previousChapter: { goToPreviousChapter() },
+                            nextChapter: { goToNextChapter() },
                             decreaseFontSize: { settings.adjustFontSize(by: -1) },
                             increaseFontSize: { settings.adjustFontSize(by: 1) }
                         ))
@@ -167,7 +205,9 @@ struct DownloadedWebNovelTXTReader: View {
                                 isListening: speech.isActive)
                             chapterControls(count: chapters.count)
                         }
+                        .background(endFrame(.footer))
                     }
+                    .onPreferenceChange(TXTScrollEndFrames.self) { endFrames = $0 }
                 }
             } else if let errorMessage {
                 CompatUnavailable("无法读取 TXT", systemImage: "doc.text.magnifyingglass", description: Text(errorMessage))
@@ -201,7 +241,8 @@ struct DownloadedWebNovelTXTReader: View {
                                                     parsedBook?.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
                                               let saved = settings.positions.txtPosition(hash: contentHash) ?? TXTReadingPosition(chapter: point.chapterIndex)
                                               // 滚动听书只有逻辑章号。同一章沿用 movingToChapter，避免每次续听把分页单元和偏移清掉。
-                                              let position = saved.movingToChapter(point.chapterIndex)
+                                              var position = saved.movingToChapter(point.chapterIndex)
+                                              position.tocChapterCount = chapters.count
                                               guard position != saved || settings.positions.all()["txt:\(contentHash)"] == nil else { return }
                                               settings.positions.recordTXT(hash: contentHash, position: position)
                                           }) {
@@ -238,6 +279,9 @@ struct DownloadedWebNovelTXTReader: View {
                     Label("TXT分章调整", systemImage: "text.alignleft")
                 }
                 .accessibilityLabel("TXT分章调整")
+                if let context = libraryReaderContext {
+                    LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
+                }
                 Button("书内搜索") { isShowingSearch = true }
                 if let point = readingReturnPoint {
                     Button("回到刚才阅读处") { selectedSearchHit = nil; chapterIndex = point.chapter; returnAnchor = point.anchor; readingReturnPoint = nil }
@@ -398,8 +442,10 @@ struct DownloadedWebNovelTXTReader: View {
             guard !isShowingAdjustment, let contentHash,
                   parsedBook?.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
             let saved = settings.positions.txtPosition(hash: contentHash) ?? TXTReadingPosition(chapter: newIndex)
-            guard saved.chapter != newIndex || settings.positions.all()["txt:\(contentHash)"] == nil else { return }
-            settings.positions.recordTXT(hash: contentHash, position: saved.movingToChapter(newIndex))
+            var position = saved.movingToChapter(newIndex)
+            if let chapters { position.tocChapterCount = chapters.count }
+            guard position != saved || settings.positions.all()["txt:\(contentHash)"] == nil else { return }
+            settings.positions.recordTXT(hash: contentHash, position: position)
         }
         .task(id: "\(url.path)|\(parsedBook?.rulesFingerprint ?? "")|\(chapterIndex)|\(chapters?.count ?? 0)|\(settings.projection.identity)") {
             guard let chapters, chapters.indices.contains(chapterIndex) else { return }
@@ -419,6 +465,57 @@ struct DownloadedWebNovelTXTReader: View {
         return .init(id: "txt:" + parsedBook.contentHash + "|" + parsedBook.rulesFingerprint + "|" + projection.identity) {
             try await ReadingTimeMetrics.loadTXT(parsedBook, projection: projection, paged: false)
         }
+    }
+
+    private var isAtLastTXTChapter: Bool {
+        guard let chapters, !chapters.isEmpty else { return false }
+        return chapterIndex >= chapters.count - 1
+    }
+
+    private func endFrame(_ part: TXTScrollEndFrames.Part) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(key: TXTScrollEndFrames.self, value: [part: geometry.frame(in: .global)])
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var canFinishScrolledTXT: Bool {
+        guard libraryReaderContext != nil, !isShowingAdjustment, isAtLastTXTChapter,
+              bodyChunksChapterIndex == chapterIndex else { return false }
+        return LibraryReadingCompletion.isTXTEndVisible(
+            endMarker: endFrames[.chapterEnd(chapterIndex)],
+            viewport: endFrames[.viewport],
+            footer: endFrames[.footer]
+        )
+    }
+
+    private func goToPreviousChapter() {
+        chapterIndex = max(0, chapterIndex - 1)
+    }
+
+    private func goToNextChapter(explicitlyRequested: Bool = false) {
+        guard let chapters, chapters.indices.contains(chapterIndex) else { return }
+        if isAtLastTXTChapter {
+            finishScrolledTXT(explicitlyRequested: explicitlyRequested)
+        } else {
+            chapterIndex += 1
+        }
+    }
+
+    /// 只有实际看见最后一章的正文末尾，才写入满进度并弹出完读卡。
+    private func finishScrolledTXT(explicitlyRequested: Bool = false) {
+        guard canFinishScrolledTXT, let session = libraryReaderContext?.session,
+              let contentHash, let chapters, let parsedBook,
+              parsedBook.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
+        let saved = settings.positions.txtPosition(hash: contentHash)
+        var position = (saved ?? TXTReadingPosition(chapter: chapterIndex)).movingToChapter(chapterIndex)
+        position.tocChapterCount = chapters.count
+        position.chapterProgression = 1
+        if position != saved || settings.positions.all()["txt:\(contentHash)"] == nil {
+            settings.positions.recordTXT(hash: contentHash, position: position)
+        }
+        session.reachedEnd(explicitlyRequested: explicitlyRequested)
     }
 
     private var currentChapterReadFraction: Double {
@@ -466,7 +563,7 @@ struct DownloadedWebNovelTXTReader: View {
     private func chapterControls(count: Int) -> some View {
         HStack {
             Button {
-                chapterIndex = max(0, chapterIndex - 1)
+                goToPreviousChapter()
             } label: {
                 Label("上一章", systemImage: "chevron.left")
             }
@@ -477,12 +574,13 @@ struct DownloadedWebNovelTXTReader: View {
                 .foregroundStyle(appearance.secondaryText(system: systemColorScheme))
             Spacer()
             Button {
-                chapterIndex = min(count - 1, chapterIndex + 1)
+                goToNextChapter(explicitlyRequested: true)
             } label: {
-                Label("下一章", systemImage: "chevron.right")
+                Label(isAtLastTXTChapter && libraryReaderContext != nil ? "查看完读卡" : "下一章",
+                      systemImage: "chevron.right")
                     .labelStyle(.titleAndIcon)
             }
-            .disabled(chapterIndex >= count - 1)
+            .disabled(isAtLastTXTChapter && !canFinishScrolledTXT)
         }
         .font(.system(size: 13, weight: .semibold))
         .padding(.horizontal, 20)
@@ -495,6 +593,7 @@ struct DownloadedWebNovelTXTReader: View {
 /// 按文件内容（SHA-256）保存为单元序号 + 文本偏移量。
 private struct TXTPagedReader: View {
     @EnvironmentObject private var settings: ReaderSettings
+    @Environment(\.libraryReaderContext) private var libraryReaderContext
     let url: URL
     let title: String
     let rules: TXTChapterRuleConfiguration
@@ -512,14 +611,17 @@ private struct TXTPagedReader: View {
             if let book {
                 #if NOVELIA_READIUM_ONLY
                 ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
-                                      statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt))
+                                      statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
+                                      onReachedEnd: { finishPagedTXT(book) })
                 #else
                 if usesReadium {
                     ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
-                                          statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt))
+                                          statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
+                                          onReachedEnd: { finishPagedTXT(book) })
                 } else {
                     EPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
-                                   statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt))
+                                   statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
+                                   onReachedEnd: { finishPagedTXT(book) })
                 }
                 #endif
             } else if let errorMessage {
@@ -532,6 +634,20 @@ private struct TXTPagedReader: View {
         .navigationBarTitleDisplayMode(.inline)
         .compatToolbar(.hidden, for: .tabBar)
         .task(id: url) { await load() }
+    }
+
+    private func finishPagedTXT(_ book: PagedTextBook) {
+        guard let session = libraryReaderContext?.session, !isAdjustmentActive(),
+              let parsed = book.localRecapBook, let source = book.source as? TextChapterSource,
+              settings.txtReaderIdentities[parsed.contentHash] == parsed.rulesFingerprint,
+              source.chapterCount > 0, !source.toc.isEmpty,
+              let lastChapter = source.tocEntry(containingUnit: source.chapterCount - 1) else { return }
+        let saved = settings.positions.txtPosition(hash: parsed.contentHash)
+        var position = (saved ?? TXTReadingPosition(chapter: lastChapter)).movingToChapter(lastChapter)
+        position.tocChapterCount = source.toc.count
+        position.chapterProgression = 1
+        if position != saved { settings.positions.recordTXT(hash: parsed.contentHash, position: position) }
+        session.reachedEnd()
     }
 
     private var scrollButton: some View {
@@ -557,11 +673,20 @@ private struct TXTPagedReader: View {
                 source: source, startUnit: start.unit, startOffset: start.offset,
                 onPosition: { [weak source] unit, offset in
                     guard !isAdjustmentActive(), settings.txtReaderIdentities[hash] == parsed.rulesFingerprint, let source else { return }
-                    let position = TXTReadingPosition(chapter: source.tocEntry(containingUnit: unit) ?? 0, unit: unit,
-                                                      offset: offset, unitCount: source.chapterCount)
+                    let tocCount = source.toc.isEmpty ? nil : source.toc.count
+                    let chapter = source.tocEntry(containingUnit: unit) ?? 0
+                    let saved = settings.positions.txtPosition(hash: hash)
+                    var position = TXTReadingPosition(chapter: chapter, unit: unit,
+                                                      offset: offset, unitCount: source.chapterCount,
+                                                      tocChapterCount: tocCount)
+                    // 恢复同一位置时保留已确认的进度；回翻后不把旧章末带到新位置。
+                    if let saved, saved.chapter == chapter, saved.unit == unit, saved.offset == offset,
+                       saved.tocChapterCount == tocCount {
+                        position.chapterProgression = saved.chapterProgression
+                    }
                     // 打开时会报告恢复的页面；若重新写入时间戳，下次同步时
                     // 此设备可能覆盖另一台设备较新的阅读位置。
-                    guard position != settings.positions.txtPosition(hash: hash) else { return }
+                    guard position != saved else { return }
                     settings.positions.recordTXT(hash: hash, position: position)
                 }, readiumIdentity: identity,
                 positionUpdatedAt: settings.positions.all()["txt:\(hash)"]?.updatedAt,

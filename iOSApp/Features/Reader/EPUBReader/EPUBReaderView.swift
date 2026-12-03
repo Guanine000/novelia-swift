@@ -36,6 +36,7 @@ private struct EPUBReaderViewContent: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.speechHandoff) private var speechHandoff
+    @Environment(\.libraryReaderContext) private var libraryReaderContext
     @AppStorage(SettingsKey.readerBookBackgroundFollow) private var bookBackgroundFollow = ReaderBookBackgroundFollow.default.rawValue
     @State private var isShowingTOC = false
     /// 目录中已展开的分组（条目序号）；每次打开目录时重置为只展开当前章节所在分组。
@@ -332,6 +333,9 @@ private struct EPUBReaderViewContent: View {
                     .accessibilityLabel("TXT分章调整")
                 }
                 if let accessory { accessory }
+                if let context = libraryReaderContext {
+                    LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
+                }
                 if let key = model.bookmarkKey {
                     ReaderBookmarkButton(store: settings.bookmarks, bookKey: model.currentBookmarkKey ?? key, pageRange: model.currentPageRange,
                                          chapterTitle: currentChapterTitle, snippet: { model.currentPageSnippet }, chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) })

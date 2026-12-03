@@ -30,10 +30,14 @@ extension ReadiumEPUBReaderModel {
               let locator, navigationIndex?.resourceIndex(for: locator.href) == chapterCount - 1,
               let page = chapterPageSelection().page else { return false }
         let scroll = page.scrollView
-        return !page.isLoading && !scroll.isDecelerating && scroll.bounds.width > 0
-            && scroll.contentSize.width >= scroll.bounds.width - 1
+        // 横排到最右、或滚动/竖排到最底，都视为已到该资源末尾；只看横向会在滚动模式下误判为整章已读完。
+        let atHorizontalEnd = scroll.bounds.width > 0
             && scroll.contentOffset.x.isFinite && scroll.contentSize.width.isFinite
             && scroll.contentOffset.x + scroll.bounds.width >= scroll.contentSize.width - 1
+        let atVerticalEnd = scroll.bounds.height > 0
+            && scroll.contentOffset.y.isFinite && scroll.contentSize.height.isFinite
+            && scroll.contentOffset.y + scroll.bounds.height >= scroll.contentSize.height - 1
+        return !page.isLoading && !scroll.isDecelerating && atHorizontalEnd && atVerticalEnd
     }
 
 
