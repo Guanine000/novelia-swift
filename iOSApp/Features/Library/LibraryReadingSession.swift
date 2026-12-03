@@ -13,11 +13,12 @@ final class LibraryReadingSession: ObservableObject {
         isShowingCompletionCard = true
     }
 
-    func reachedEnd() {
+    func reachedEnd(explicitlyRequested: Bool = false) {
         guard LibraryReadingCompletion.shouldPresentEndSheet(
             didPresentThisSession: didPresentEndSheet,
             isAtEnd: true,
-            isForwardTurn: true
+            isForwardTurn: !explicitlyRequested,
+            explicitlyRequested: explicitlyRequested
         ) else { return }
         didPresentEndSheet = true
         isShowingCompletionCard = true

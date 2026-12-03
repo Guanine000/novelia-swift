@@ -494,17 +494,17 @@ struct DownloadedWebNovelTXTReader: View {
         chapterIndex = max(0, chapterIndex - 1)
     }
 
-    private func goToNextChapter() {
+    private func goToNextChapter(explicitlyRequested: Bool = false) {
         guard let chapters, chapters.indices.contains(chapterIndex) else { return }
         if isAtLastTXTChapter {
-            finishScrolledTXT()
+            finishScrolledTXT(explicitlyRequested: explicitlyRequested)
         } else {
             chapterIndex += 1
         }
     }
 
     /// 只有实际看见最后一章的正文末尾，才写入满进度并弹出完读卡。
-    private func finishScrolledTXT() {
+    private func finishScrolledTXT(explicitlyRequested: Bool = false) {
         guard canFinishScrolledTXT, let session = libraryReaderContext?.session,
               let contentHash, let chapters, let parsedBook,
               parsedBook.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
@@ -515,7 +515,7 @@ struct DownloadedWebNovelTXTReader: View {
         if position != saved || settings.positions.all()["txt:\(contentHash)"] == nil {
             settings.positions.recordTXT(hash: contentHash, position: position)
         }
-        session.reachedEnd()
+        session.reachedEnd(explicitlyRequested: explicitlyRequested)
     }
 
     private var currentChapterReadFraction: Double {
@@ -574,7 +574,7 @@ struct DownloadedWebNovelTXTReader: View {
                 .foregroundStyle(appearance.secondaryText(system: systemColorScheme))
             Spacer()
             Button {
-                goToNextChapter()
+                goToNextChapter(explicitlyRequested: true)
             } label: {
                 Label(isAtLastTXTChapter && libraryReaderContext != nil ? "查看完读卡" : "下一章",
                       systemImage: "chevron.right")

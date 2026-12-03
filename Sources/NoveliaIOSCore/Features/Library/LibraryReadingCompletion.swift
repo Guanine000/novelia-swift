@@ -18,13 +18,14 @@ enum LibraryReadingCompletion {
         return chapterIndex >= chapterCount - 1
     }
 
-    /// 同一阅读会话只在「已到书末且再次向前翻」时弹出结束页，避免反复停留末页就重复打断。
+    /// 书末的显式按钮可重复打开完读卡；向前翻的提示在同一阅读会话只出现一次。
     static func shouldPresentEndSheet(
         didPresentThisSession: Bool,
         isAtEnd: Bool,
-        isForwardTurn: Bool
+        isForwardTurn: Bool,
+        explicitlyRequested: Bool = false
     ) -> Bool {
-        !didPresentThisSession && isAtEnd && isForwardTurn
+        isAtEnd && (explicitlyRequested || (!didPresentThisSession && isForwardTurn))
     }
 
     /// 章末标记必须落在实际可读区域内；底栏可能覆盖滚动视口的一部分。

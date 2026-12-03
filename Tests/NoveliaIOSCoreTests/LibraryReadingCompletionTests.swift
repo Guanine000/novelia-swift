@@ -43,6 +43,18 @@ final class LibraryReadingCompletionTests: XCTestCase {
         ))
     }
 
+    func testExplicitlyRequestedEndSheetCanReopenOnlyAtEnd() {
+        XCTAssertTrue(LibraryReadingCompletion.shouldPresentEndSheet(
+            didPresentThisSession: false, isAtEnd: true, isForwardTurn: false, explicitlyRequested: true
+        ))
+        XCTAssertTrue(LibraryReadingCompletion.shouldPresentEndSheet(
+            didPresentThisSession: true, isAtEnd: true, isForwardTurn: false, explicitlyRequested: true
+        ))
+        XCTAssertFalse(LibraryReadingCompletion.shouldPresentEndSheet(
+            didPresentThisSession: false, isAtEnd: false, isForwardTurn: false, explicitlyRequested: true
+        ))
+    }
+
     func testTXTEndMarkerMustBeInVisibleReadingArea() {
         let viewport = CGRect(x: 0, y: 100, width: 400, height: 700)
         let footer = CGRect(x: 0, y: 720, width: 400, height: 80)
