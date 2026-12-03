@@ -27,6 +27,20 @@ enum LibraryReadingCompletion {
         !didPresentThisSession && isAtEnd && isForwardTurn
     }
 
+    /// 章末标记必须落在实际可读区域内；底栏可能覆盖滚动视口的一部分。
+    static func isTXTEndVisible(endMarker: CGRect?, viewport: CGRect?, footer: CGRect?) -> Bool {
+        guard let endMarker, let viewport, let footer,
+              !endMarker.isEmpty, !viewport.isEmpty, !footer.isEmpty else { return false }
+        let visibleBottom = min(viewport.maxY, footer.minY)
+        return endMarker.minY >= viewport.minY && endMarker.maxY <= visibleBottom + 1
+    }
+
+    /// TXT 估算可以达到 98%，但只有确认过的最后一章末尾才算完读。
+    static func hasFinishedTXT(chapterIndex: Int?, chapterCount: Int?, chapterProgression: Double?) -> Bool {
+        guard let chapterCount, chapterCount > 0 else { return false }
+        return chapterIndex == chapterCount - 1 && chapterProgression == 1
+    }
+
     /// TXT 往往没有全书 `fraction`；在已记录目录章数时，用章序号与章内进度估算全书比例，供完读卡徽章使用。
     static func txtCompletionFraction(
         chapterIndex: Int?,

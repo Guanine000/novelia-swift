@@ -32,7 +32,8 @@ struct LibraryCompletionCardSheet: View {
     @State private var exportedImage: UIImage?
 
     private var isCompleted: Bool {
-        markedRead || bookStatus == .completed || (readingStatus.fraction ?? 0) >= 0.98
+        markedRead || bookStatus == .completed
+            || (book.format == .txt ? readingStatus.hasReachedTXTEnd : (readingStatus.fraction ?? 0) >= 0.98)
     }
 
     private var readingTimeSummary: String? {

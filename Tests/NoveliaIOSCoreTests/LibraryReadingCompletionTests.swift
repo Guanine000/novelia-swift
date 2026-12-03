@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import NoveliaIOSCore
 
@@ -42,28 +43,68 @@ final class LibraryReadingCompletionTests: XCTestCase {
         ))
     }
 
-    func testTXTCompletionFraction() {
+    func testTXTEndMarkerMustBeInVisibleReadingArea() {
+        let viewport = CGRect(x: 0, y: 100, width: 400, height: 700)
+        let footer = CGRect(x: 0, y: 720, width: 400, height: 80)
+        func canFinish(_ markerY: CGFloat?) -> Bool {
+            LibraryReadingCompletion.isTXTEndVisible(
+                endMarker: markerY.map { CGRect(x: 20, y: $0, width: 360, height: 1) },
+                viewport: viewport,
+                footer: footer
+            )
+        }
+        XCTAssertFalse(canFinish(nil)) // 正文尚未排版
+        XCTAssertFalse(canFinish(1_600)) // 刚打开长末章
+        XCTAssertFalse(canFinish(750)) // 正文末尾仍被底栏遮挡
+        XCTAssertFalse(canFinish(90)) // 末尾已离开视口
+        XCTAssertTrue(canFinish(719)) // 正文末尾已滚入视口
+        XCTAssertTrue(canFinish(250)) // 短末章无需滚动即可看完
+    }
+
+    func testEnteringTXTLastChapterDoesNotCompleteTheBook() {
+        // 50 章的书，刚进入末章的估算已经达到通用的 98% 阈值。
+        XCTAssertEqual(LibraryReadingCompletion.txtCompletionFraction(
+            chapterIndex: 49, chapterCount: 50, chapterProgression: nil
+        ), 0.98)
+        XCTAssertFalse(LibraryReadingCompletion.hasFinishedTXT(
+            chapterIndex: 49, chapterCount: 50, chapterProgression: nil
+        ))
+        XCTAssertFalse(LibraryReadingCompletion.hasFinishedTXT(
+            chapterIndex: 49, chapterCount: 50, chapterProgression: 0.99
+        ))
+        XCTAssertFalse(LibraryReadingCompletion.hasFinishedTXT(
+            chapterIndex: 50, chapterCount: 50, chapterProgression: 1
+        ))
+        XCTAssertFalse(LibraryReadingCompletion.hasFinishedTXT(
+            chapterIndex: 3, chapterCount: 5, chapterProgression: 1
+        ))
+        XCTAssertTrue(LibraryReadingCompletion.hasFinishedTXT(
+            chapterIndex: 49, chapterCount: 50, chapterProgression: 1
+        ))
+    }
+
+    func testTXTCompletionFraction() throws {
         XCTAssertNil(LibraryReadingCompletion.txtCompletionFraction(
             chapterIndex: 0, chapterCount: nil, chapterProgression: 1
         ))
         XCTAssertEqual(
-            LibraryReadingCompletion.txtCompletionFraction(
+            try XCTUnwrap(LibraryReadingCompletion.txtCompletionFraction(
                 chapterIndex: 0, chapterCount: 1, chapterProgression: 1
-            ),
+            )),
             1,
             accuracy: 0.0001
         )
         XCTAssertEqual(
-            LibraryReadingCompletion.txtCompletionFraction(
+            try XCTUnwrap(LibraryReadingCompletion.txtCompletionFraction(
                 chapterIndex: 4, chapterCount: 5, chapterProgression: 1
-            ),
+            )),
             1,
             accuracy: 0.0001
         )
         XCTAssertEqual(
-            LibraryReadingCompletion.txtCompletionFraction(
+            try XCTUnwrap(LibraryReadingCompletion.txtCompletionFraction(
                 chapterIndex: 4, chapterCount: 5, chapterProgression: 0
-            ),
+            )),
             0.8,
             accuracy: 0.0001
         )
