@@ -14,20 +14,27 @@ enum WebNovelEPUBUpdate {
         }.value
         try Task.checkCancellation()
         let key = WebNovelEPUBContext.key(provider: provider, novel: novel)
-        let context = local.readerSettings.webEPUBMaps.context(bookKey: key, hash: hashes.0)
-        try WebNovelEPUBMigration.migrate(context: context, paths: previous.spine.map(\.href), settings: local.readerSettings)
-        guard hashes.0 != hashes.1,
-              let source = local.readerSettings.webEPUBMaps.maps[key + ":" + hashes.0], !source.chapterIDs.isEmpty else { return }
+        let settings = local.readerSettings
+        let oldPaths = previous.spine.map(\.href), newPaths = updated.spine.map(\.href)
+        let context = settings.webEPUBMaps.context(bookKey: key, hash: hashes.0)
+        try WebNovelEPUBMigration.migrate(context: context, paths: oldPaths, settings: settings)
+        guard hashes.0 != hashes.1, !context.chapterIDs.isEmpty || settings.positions.epubPosition(hash: hashes.0) != nil else { return }
         let oldResources = try await resources(previous)
         let newResources = try await resources(updated)
+        let matches = await Task.detached(priority: .utility) {
+            WebNovelEPUBFileMatcher.matchingPaths(old: oldResources, new: newResources)
+        }.value
         try Task.checkCancellation()
-        // 解析期间其他设备可能补全/更正映射；提交前复读共用Store，不用过期快照覆盖。
-        let latestSource = local.readerSettings.webEPUBMaps.maps[source.key] ?? source
-        let targetKey = key + ":" + hashes.1
-        let target = local.readerSettings.webEPUBMaps.maps[targetKey] ?? WebNovelEPUBMap(bookKey: key, fileHash: hashes.1, bindings: [:])
-        let inherited = WebNovelEPUBFileMatcher.inherit(old: oldResources, new: newResources, source: latestSource, target: target)
-        // 按文件hash缓存有效对应；若随后取消/事务冲突，仅留下该文件的可复用映射，不替换原书或提升阅读时间。
-        if inherited != target { try local.readerSettings.webEPUBMaps.merge([inherited.key: inherited]) }
+        // 解析期间可能有新的映射或阅读位置，承接时读取共享 Store 的当前状态。
+        let sourceKey = key + ":" + hashes.0, targetKey = key + ":" + hashes.1
+        if let source = settings.webEPUBMaps.maps[sourceKey] {
+            let target = settings.webEPUBMaps.maps[targetKey] ?? WebNovelEPUBMap(bookKey: key, fileHash: hashes.1, bindings: [:])
+            let inherited = WebNovelEPUBFileMatcher.inherit(matchingPaths: matches, source: source, target: target)
+            if inherited != target { try settings.webEPUBMaps.merge([inherited.key: inherited]) }
+        }
+        // 事务取消或冲突时，目标哈希的状态只在以后打开同一份文件时才会使用。
+        WebNovelEPUBMigration.carryPosition(oldHash: hashes.0, targetHash: hashes.1, oldPaths: oldPaths,
+                                          newPaths: newPaths, matchingPaths: matches, positions: settings.positions)
     }
     private static func resources(_ container: EPUBContainer) async throws -> [WebNovelEPUBFileMatcher.Resource] {
         let indices = container.spine.indices.filter {

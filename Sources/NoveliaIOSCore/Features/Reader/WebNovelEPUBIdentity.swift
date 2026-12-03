@@ -114,6 +114,22 @@ enum WebNovelEPUBMigration {
             settings.positions.mergePosition(key: context.bookKey, position: saved, replacingEqualTimestamp: true)
         }
     }
+    /// 未绑定章节 ID 的位置也能随唯一正文对应承接，但仍只属于目标文件。
+    static func carryPosition(oldHash: String, targetHash: String, oldPaths: [String],
+                              newPaths: [String], matchingPaths: [String: String], positions: any ReadingPositionProviding) {
+        guard oldHash != targetHash,
+              var saved = positions.epubPosition(hash: oldHash),
+              let oldIndex = saved.chapterIndex, oldPaths.indices.contains(oldIndex),
+              let newPath = matchingPaths[oldPaths[oldIndex]],
+              let newIndex = newPaths.firstIndex(of: newPath),
+              newPaths.lastIndex(of: newPath) == newIndex else { return }
+        saved.chapterIndex = newIndex
+        saved.chapterProgression = saved.chapterProgression ?? 0
+        saved.fraction = (Double(newIndex) + (saved.chapterProgression ?? 0)) / Double(newPaths.count)
+        // 普通偏移可能随空白变化而失效，原生精确偏移仍由阅读器核对源文本摘要。
+        saved.chapterOffset = nil
+        positions.mergePosition(key: "epub:\(targetHash)", position: saved, replacingEqualTimestamp: false)
+    }
     static func derived(_ id: UUID, key: String) -> UUID {
         let seed = FileContentHash.sha256(Data("\(id.uuidString)|\(key)".utf8))
         return UUID(uuidString: "\(seed.prefix(8))-\(seed.dropFirst(8).prefix(4))-\(seed.dropFirst(12).prefix(4))-\(seed.dropFirst(16).prefix(4))-\(seed.dropFirst(20).prefix(12))")!
@@ -122,9 +138,9 @@ enum WebNovelEPUBMigration {
 
 extension ReaderSettings {
     func epubPosition(hash: String, context: WebNovelEPUBContext?, paths: [String]) -> SyncedReadingPosition? {
-        guard let context, var saved = positions.all()[context.bookKey], let chapter = saved.chapterID else {
-            return epubPosition(hash: hash)
-        }
+        let local = epubPosition(hash: hash)
+        guard let context, var saved = positions.all()[context.bookKey], let chapter = saved.chapterID,
+              local.map({ $0.updatedAt <= saved.updatedAt }) ?? true else { return local }
         guard let index = context.index(chapterID: chapter, paths: paths) else { return nil }
         saved.chapterIndex = index; saved.chapterOffset = nil; saved.fraction = nil
         return saved
@@ -137,8 +153,8 @@ extension ReaderSettings {
             updatedAt: Date(), chapterProgression: chapterProgression ?? 0, chapterID: chapter))
     }
     func missingWebEPUBChapter(context: WebNovelEPUBContext?, paths: [String]) -> Bool {
-        guard let context, let chapter = positions.all()[context.bookKey]?.chapterID else { return false }
-        return context.index(chapterID: chapter, paths: paths) == nil
+        guard let context, positions.all()[context.bookKey]?.chapterID != nil else { return false }
+        return epubPosition(hash: context.fileHash, context: context, paths: paths) == nil
     }
 }
 
@@ -294,7 +310,7 @@ enum WebNovelEPUBTOCMatcher {
 /// 已下载文件之间的纯本地继承。两边所有正文资源都参与唯一性检查，未确认的旧资源也不能忽略。
 /// 不覆盖目标文件的确认/删除记录，保留来源时间；不推断新增或修订正文的章节ID。
 enum WebNovelEPUBFileMatcher {
-    struct Resource {
+    struct Resource: Sendable {
         let path: String
         let signature: String?
         init(path: String, heading: String, body: String) {
@@ -305,21 +321,34 @@ enum WebNovelEPUBFileMatcher {
                 FileContentHash.sha256(Data("\(title.utf8.count):\(title)\(text)".utf8))
         }
     }
-    static func inherit(old: [Resource], new: [Resource], source: WebNovelEPUBMap, target: WebNovelEPUBMap) -> WebNovelEPUBMap {
-        guard source.bookKey == target.bookKey, source.fileHash != target.fileHash else { return target }
-        var result = target
+    /// 序号文件名可能随插章改变，仅两端唯一的有效正文签名才能建立对应。
+    static func matchingPaths(old: [Resource], new: [Resource]) -> [String: String] {
         let previous = Dictionary(grouping: old.filter { $0.signature != nil }, by: { $0.signature! })
         let updated = Dictionary(grouping: new.filter { $0.signature != nil }, by: { $0.signature! })
         let oldPaths = Dictionary(grouping: old, by: \.path), newPaths = Dictionary(grouping: new, by: \.path)
-        let ids = source.chapterIDs
-        var used = Set(target.bindings.values.map(\.chapterID))
+        var matches: [String: String] = [:]
         for (signature, entries) in updated where entries.count == 1 {
             let path = entries[0].path
-            guard newPaths[path]?.count == 1, target.bindings[path] == nil,
-                  let originals = previous[signature], originals.count == 1, oldPaths[originals[0].path]?.count == 1,
-                  let id = ids[originals[0].path], !used.contains(id), let binding = source.bindings[originals[0].path] else { continue }
-            result.bindings[path] = binding
-            used.insert(id)
+            guard newPaths[path]?.count == 1, let originals = previous[signature],
+                  originals.count == 1, oldPaths[originals[0].path]?.count == 1 else { continue }
+            matches[originals[0].path] = path
+        }
+        return matches
+    }
+
+    static func inherit(old: [Resource], new: [Resource], source: WebNovelEPUBMap, target: WebNovelEPUBMap) -> WebNovelEPUBMap {
+        inherit(matchingPaths: matchingPaths(old: old, new: new), source: source, target: target)
+    }
+
+    static func inherit(matchingPaths: [String: String], source: WebNovelEPUBMap, target: WebNovelEPUBMap) -> WebNovelEPUBMap {
+        guard source.bookKey == target.bookKey, source.fileHash != target.fileHash else { return target }
+        var result = target
+        let ids = source.chapterIDs
+        let used = Set(target.bindings.values.map(\.chapterID))
+        for (oldPath, newPath) in matchingPaths {
+            guard target.bindings[newPath] == nil, let id = ids[oldPath], !used.contains(id),
+                  let binding = source.bindings[oldPath] else { continue }
+            result.bindings[newPath] = binding
         }
         return result
     }

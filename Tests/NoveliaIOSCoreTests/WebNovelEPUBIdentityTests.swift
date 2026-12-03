@@ -43,6 +43,45 @@ final class WebNovelEPUBIdentityTests: XCTestCase {
         settings.recordEPUBPosition(hash: testHash, fraction: 0.1, spineIndex: 0, chapterOffset: 0, chapterProgression: 0, context: context([:]), paths: ["a"])
         XCTAssertEqual(settings.positions.all()[key], before)
     }
+    func testUpdateCarriesLatestUnboundPositionToMatchingChapter() throws {
+        let settings = settings(), newHash = String(repeating: "b", count: 64)
+        let oldPaths = ["episode1.xhtml", "episode2.xhtml"]
+        let newPaths = ["episode1.xhtml", "episode2.xhtml", "episode3.xhtml"]
+        let old = [
+            WebNovelEPUBFileMatcher.Resource(path: oldPaths[0], heading: "第一章", body: "第一章正文"),
+            WebNovelEPUBFileMatcher.Resource(path: oldPaths[1], heading: "第二章", body: "第二章正文")
+        ]
+        let new = [
+            WebNovelEPUBFileMatcher.Resource(path: newPaths[0], heading: "插章", body: "插入的正文"),
+            WebNovelEPUBFileMatcher.Resource(path: newPaths[1], heading: "第一章", body: "第一章正文"),
+            WebNovelEPUBFileMatcher.Resource(path: newPaths[2], heading: "第二章", body: "第二章正文")
+        ]
+        let older = Date(timeIntervalSince1970: 100)
+        let canonical = SyncedReadingPosition(chapterIndex: 0, fraction: nil, updatedAt: older,
+                                              chapterProgression: 0.1, chapterID: "first")
+        settings.positions.mergePosition(key: key, position: canonical)
+        let local = SyncedReadingPosition(chapterIndex: 1, fraction: 0.8, updatedAt: older.addingTimeInterval(1),
+                                          chapterOffset: 72, chapterProgression: 0.6)
+        settings.positions.mergePosition(key: "epub:" + testHash, position: local)
+        let matches = WebNovelEPUBFileMatcher.matchingPaths(old: old, new: new)
+        let target = context([newPaths[1]: "first"], hash: newHash)
+        WebNovelEPUBMigration.carryPosition(oldHash: testHash, targetHash: newHash, oldPaths: oldPaths,
+                                          newPaths: newPaths, matchingPaths: matches, positions: settings.positions)
+        let restored = try XCTUnwrap(settings.epubPosition(hash: newHash, context: target, paths: newPaths))
+        XCTAssertEqual(restored.chapterIndex, 2)
+        XCTAssertEqual(restored.chapterProgression, 0.6)
+        XCTAssertEqual(restored.updatedAt, local.updatedAt)
+        XCTAssertNil(restored.chapterOffset)
+        XCTAssertEqual(settings.positions.epubPosition(hash: testHash), local)
+        XCTAssertEqual(settings.positions.all()[key], canonical)
+
+        let newer = SyncedReadingPosition(chapterIndex: 0, fraction: 0.2, updatedAt: older.addingTimeInterval(2),
+                                          chapterProgression: 0.2)
+        settings.positions.mergePosition(key: "epub:" + newHash, position: newer)
+        WebNovelEPUBMigration.carryPosition(oldHash: testHash, targetHash: newHash, oldPaths: oldPaths,
+                                          newPaths: newPaths, matchingPaths: matches, positions: settings.positions)
+        XCTAssertEqual(settings.epubPosition(hash: newHash, context: target, paths: newPaths), newer)
+    }
     func testLegacyMigrationPreservesTimeAndBookmarksAndIsIdempotent() throws {
         let settings = settings(), map = context(["a": "chapter"])
         settings.positions.recordEPUB(hash: testHash, fraction: 0.6, spineIndex: 0, chapterOffset: 20, chapterProgression: 0.6)
