@@ -215,7 +215,21 @@ extension EPUBReaderModel {
         if result.next == nil, let source, location.spineIndex + 1 < source.chapterCount {
             result.next = cachedImage(location.spineIndex + 1, 0, background: background)
         }
+        // 提供前方 +2 页已预渲染位图，供仿真卷页提前在后台合成并预上传 GPU 纹理，消除连翻首帧卡顿。
         if settings.nativePageCurlEnabled {
+            let currentChapterPages = pageCount(spineIndex: location.spineIndex)
+            if location.pageIndex + 2 < currentChapterPages {
+                result.nextAhead = cachedImage(location.spineIndex, location.pageIndex + 2, background: background)
+                result.nextAheadHighlights = pageHighlights(spineIndex: location.spineIndex,
+                                                            pageIndex: location.pageIndex + 2, leafCount: 1)
+            } else if let source, location.spineIndex + 1 < source.chapterCount {
+                let offsetIntoNext = location.pageIndex + 2 - currentChapterPages
+                if offsetIntoNext >= 0, offsetIntoNext < pageCount(spineIndex: location.spineIndex + 1) {
+                    result.nextAhead = cachedImage(location.spineIndex + 1, offsetIntoNext, background: background)
+                    result.nextAheadHighlights = pageHighlights(spineIndex: location.spineIndex + 1,
+                                                                pageIndex: offsetIntoNext, leafCount: 1)
+                }
+            }
             result.currentHighlights = pageHighlights(spineIndex: location.spineIndex,
                                                      pageIndex: location.pageIndex, leafCount: usesDoublePage ? 2 : 1)
             result.previousHighlights = neighborHighlights(forward: false)

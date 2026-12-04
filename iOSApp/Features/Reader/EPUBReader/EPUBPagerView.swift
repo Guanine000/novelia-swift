@@ -34,10 +34,12 @@ struct EPUBPagerView: UIViewControllerRepresentable {
         var previous: CGImage?
         var current: CGImage?
         var next: CGImage?
+        var nextAhead: CGImage? = nil
         var size: CGSize = .zero
         var previousHighlights: [PageHighlight] = []
         var currentHighlights: [PageHighlight] = []
         var nextHighlights: [PageHighlight] = []
+        var nextAheadHighlights: [PageHighlight] = []
     }
 
     /// 返回是否可以朝该方向翻页（目标页必须已排版；动画期间返回 false）。
@@ -725,6 +727,7 @@ final class EPUBPagerContainer: UIViewController {
     private var composedCache: [ComposedSheetEntry] = []
     private var cachedSurfaceSignature: SurfaceSignature?
     private var cachedBackdrop: UIImage?
+    private var backgroundComposeTask: Task<Void, Never>?
     private var input = EPUBPagerView.PageImages(previous: nil, current: nil, next: nil)
     private var deferred: (EPUBPagerView.PageImages, Bool, Bool, UIEdgeInsets, UIColor, UIImage?)?
     private var pendingTapTurn: (forward: Bool, touchYRatio: CGFloat)?
@@ -805,6 +808,7 @@ final class EPUBPagerContainer: UIViewController {
     private func removeCurl() {
         guard let pager else { return }
         pendingTapTurn = nil
+        backgroundComposeTask?.cancel(); backgroundComposeTask = nil
         pager.cancelActiveAnimation()
         if pager.panGesture.view === view { view.removeGestureRecognizer(pager.panGesture) }
         pager.willMove(toParent: nil); pager.view.removeFromSuperview(); pager.removeFromParent()
@@ -827,6 +831,7 @@ final class EPUBPagerContainer: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         pendingTapTurn = nil
+        backgroundComposeTask?.cancel(); backgroundComposeTask = nil
         pager?.cancelActiveAnimation()
         if turning { finishTurn(completed: false, forward: true) }
     }
@@ -844,33 +849,91 @@ final class EPUBPagerContainer: UIViewController {
             scale: scale
         )
         if signature != cachedSurfaceSignature {
+            backgroundComposeTask?.cancel(); backgroundComposeTask = nil
             cachedSurfaceSignature = signature
             cachedBackdrop = nil
             composedCache = []
         }
 
-        // 复用相邻页已合成的纸面与对应的 Metal GPU 纹理：正常翻页时 3 张纸面仅需重绘新露出的 1 张。
+        let backdrop = paperBackdrop(scale: scale)
+        let pendingTargetSlot: Int? = pendingTapTurn.map { $0.forward ? 1 : -1 }
+        // 复用相邻页与 +2 预热页已合成的纸面及 GPU 纹理；正常/快速翻页时前/当前/后三页均直接命中缓存，
+        // 未命中的邻页与 +2 页交由后台线程离屏合成并在完成后推送至 Metal 预上传，不阻塞主线程起播。
         var result: [Int: UIImage] = [:]
         var nextCache: [ComposedSheetEntry] = []
-        nextCache.reserveCapacity(3)
+        var missingBackgroundSlots: [(slot: Int, image: CGImage, highlights: [EPUBPagerView.PageHighlight])] = []
+        nextCache.reserveCapacity(4)
         for (slot, image, highlights) in [(-1, input.previous, input.previousHighlights),
                                           (0, input.current, input.currentHighlights),
-                                          (1, input.next, input.nextHighlights)] {
+                                          (1, input.next, input.nextHighlights),
+                                          (2, input.nextAhead, input.nextAheadHighlights)] {
             guard let image else { continue }
             if let existing = composedCache.first(where: { CFEqual($0.source, image) && $0.highlights == highlights }) {
                 result[slot] = existing.composed
                 nextCache.append(existing)
-            } else {
-                let composed = compose(image, highlights: highlights, scale: scale)
+            } else if slot == 0 || slot == pendingTargetSlot {
+                // 当前页（或即将立刻起播的冷连点目标页）同步合成，保证零白屏与立即可翻。
+                let composed = Self.composeSheet(image, highlights: highlights, backdrop: backdrop,
+                                                 viewSize: view.bounds.size, insets: paperInsets,
+                                                 contentSize: input.size, scale: scale)
                 result[slot] = composed
                 nextCache.append(ComposedSheetEntry(source: image, highlights: highlights, composed: composed))
+            } else {
+                missingBackgroundSlots.append((slot, image, highlights))
             }
         }
         composedCache = nextCache
         pages = result
         pager.backPaperColor = paperColor
         pager.isDarkMode = traitCollection.userInterfaceStyle == .dark
-        pager.setImages(previous: result[-1], current: result[0], next: result[1])
+        pager.setImages(previous: result[-1], current: result[0], next: result[1], lookahead: result[2])
+
+        backgroundComposeTask?.cancel()
+        backgroundComposeTask = nil
+        guard !missingBackgroundSlots.isEmpty else { return }
+        let viewSize = view.bounds.size
+        let insets = paperInsets
+        let contentSize = input.size
+        // 优先合成紧邻下一页（slot 1），再合成 +2 预热页（slot 2）与上一页（slot -1）。
+        let orderedMissing = missingBackgroundSlots.sorted { lhs, rhs in
+            let rank: (Int) -> Int = { $0 == 1 ? 0 : ($0 == 2 ? 1 : 2) }
+            return rank(lhs.slot) < rank(rhs.slot)
+        }
+        backgroundComposeTask = Task.detached(priority: .userInitiated) { [weak self] in
+            for item in orderedMissing {
+                if Task.isCancelled { return }
+                let composed = EPUBPagerContainer.composeSheet(
+                    item.image, highlights: item.highlights, backdrop: backdrop,
+                    viewSize: viewSize, insets: insets, contentSize: contentSize, scale: scale
+                )
+                if Task.isCancelled { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.cachedSurfaceSignature == signature, let pager = self.pager else { return }
+                    let entry = ComposedSheetEntry(source: item.image, highlights: item.highlights, composed: composed)
+                    if !self.composedCache.contains(where: { CFEqual($0.source, item.image) && $0.highlights == item.highlights }) {
+                        self.composedCache.append(entry)
+                        if self.composedCache.count > 6 { self.composedCache.removeFirst() }
+                    }
+                    // 仅当该页仍对应当前槽位时更新页面表并触发 Metal 异步纹理预热。
+                    let slotMatches: Bool
+                    switch item.slot {
+                    case -1: slotMatches = EPUBPagerUIView.sameImage(self.input.previous, item.image)
+                    case 1: slotMatches = EPUBPagerUIView.sameImage(self.input.next, item.image)
+                    case 2: slotMatches = EPUBPagerUIView.sameImage(self.input.nextAhead, item.image)
+                    default: slotMatches = false
+                    }
+                    if slotMatches {
+                        self.pages[item.slot] = composed
+                        if !self.turning {
+                            pager.setImages(previous: self.pages[-1], current: self.pages[0],
+                                            next: self.pages[1], lookahead: self.pages[2])
+                        } else if item.slot == 2 {
+                            pager.prewarmLookahead(composed)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func paperBackdrop(scale: CGFloat) -> UIImage {
@@ -890,29 +953,36 @@ final class EPUBPagerContainer: UIViewController {
         return backdrop
     }
 
-    private func compose(_ image: CGImage, highlights: [EPUBPagerView.PageHighlight], scale: CGFloat) -> UIImage {
-        let backdrop = paperBackdrop(scale: scale)
+    private nonisolated static func composeSheet(
+        _ image: CGImage,
+        highlights: [EPUBPagerView.PageHighlight],
+        backdrop: UIImage,
+        viewSize: CGSize,
+        insets: UIEdgeInsets,
+        contentSize: CGSize,
+        scale: CGFloat
+    ) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
-        return UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+        return UIGraphicsImageRenderer(size: viewSize, format: format).image { _ in
             backdrop.draw(at: .zero)
             // 延展位图最外侧的背景像素，避免书籍彩色扉页或自定义背景在安全区出现异色带。
-            let x = paperInsets.left, y = paperInsets.top
-            let w = input.size.width, h = input.size.height
-            let right = max(0, view.bounds.width-x-w), bottom = max(0, view.bounds.height-y-h)
+            let x = insets.left, y = insets.top
+            let w = contentSize.width, h = contentSize.height
+            let right = max(0, viewSize.width - x - w), bottom = max(0, viewSize.height - y - h)
             let iw = CGFloat(image.width), ih = CGFloat(image.height)
             func edge(_ source: CGRect, _ target: CGRect) {
                 guard target.width > 0, target.height > 0, let crop = image.cropping(to: source) else { return }
                 UIImage(cgImage: crop).draw(in: target)
             }
             edge(CGRect(x: 0, y: 0, width: iw, height: 1), CGRect(x: x, y: 0, width: w, height: y))
-            edge(CGRect(x: 0, y: ih-1, width: iw, height: 1), CGRect(x: x, y: y+h, width: w, height: bottom))
+            edge(CGRect(x: 0, y: ih - 1, width: iw, height: 1), CGRect(x: x, y: y + h, width: w, height: bottom))
             edge(CGRect(x: 0, y: 0, width: 1, height: ih), CGRect(x: 0, y: y, width: x, height: h))
-            edge(CGRect(x: iw-1, y: 0, width: 1, height: ih), CGRect(x: x+w, y: y, width: right, height: h))
-            for (sx, dx, dw) in [(CGFloat(0), CGFloat(0), x), (iw-1, x+w, right)] {
+            edge(CGRect(x: iw - 1, y: 0, width: 1, height: ih), CGRect(x: x + w, y: y, width: right, height: h))
+            for (sx, dx, dw) in [(CGFloat(0), CGFloat(0), x), (iw - 1, x + w, right)] {
                 edge(CGRect(x: sx, y: 0, width: 1, height: 1), CGRect(x: dx, y: 0, width: dw, height: y))
-                edge(CGRect(x: sx, y: ih-1, width: 1, height: 1), CGRect(x: dx, y: y+h, width: dw, height: bottom))
+                edge(CGRect(x: sx, y: ih - 1, width: 1, height: 1), CGRect(x: dx, y: y + h, width: dw, height: bottom))
             }
             UIImage(cgImage: image).draw(in: CGRect(x: x, y: y, width: w, height: h))
             // 标注画在纸面快照里，仿真卷页时随页面一起卷动；静止时由 SwiftUI 覆盖层绘制。
@@ -950,11 +1020,30 @@ final class EPUBPagerContainer: UIViewController {
             // 非交互式翻页动画期间连点：保留最多 1 次后续翻页意图，并平滑加速当前收尾动画。
             if let pager, !pager.isInteractiveDragging {
                 pendingTapTurn = (forward, touchYRatio)
-                pager.accelerateAnimationIfNeeded(remainingCap: 0.09)
+                pager.accelerateAnimationIfNeeded(remainingCap: 0.11)
             }
             return
         }
-        guard let pager, pager.turn(forward: forward, touchYRatio: touchYRatio) else {
+        guard let pager else {
+            interaction.blockedTurnHandler?(forward)
+            return
+        }
+        let targetSlot = forward ? 1 : -1
+        if pages[targetSlot] == nil,
+           let rawImage = forward ? input.next : input.previous,
+           view.bounds.width > 0, view.bounds.height > 0 {
+            // 若后台合成尚未完成但用户已提前点按，原地兜底同步合成目标页，避免误判为无法翻页。
+            let highlights = forward ? input.nextHighlights : input.previousHighlights
+            let scale = view.window?.screen.scale ?? UIScreen.main.scale
+            let backdrop = paperBackdrop(scale: scale)
+            let composed = Self.composeSheet(rawImage, highlights: highlights, backdrop: backdrop,
+                                             viewSize: view.bounds.size, insets: paperInsets,
+                                             contentSize: input.size, scale: scale)
+            pages[targetSlot] = composed
+            composedCache.append(ComposedSheetEntry(source: rawImage, highlights: highlights, composed: composed))
+            pager.setImages(previous: pages[-1], current: pages[0], next: pages[1], lookahead: pages[2])
+        }
+        guard pager.turn(forward: forward, touchYRatio: touchYRatio) else {
             interaction.blockedTurnHandler?(forward)
             return
         }

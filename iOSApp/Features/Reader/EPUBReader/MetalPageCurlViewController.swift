@@ -65,6 +65,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     private var previousImage: UIImage?
     private var currentImage: UIImage?
     private var nextImage: UIImage?
+    private var lookaheadImage: UIImage?
 
     private let restingImageView = UIImageView()
     private var metalView: MTKView?
@@ -251,6 +252,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     private var isTapAnimation = false
     private var animationStartTime: CFTimeInterval = 0
     private var animationDuration: CFTimeInterval = 0.36
+    private var lastTurnFinishedTime: CFTimeInterval = 0
+    private var overlayHideTask: Task<Void, Never>?
     private var displayLink: CADisplayLink?
     private var activeFrontImage: UIImage?
     private var activeUnderImage: UIImage?
@@ -278,18 +281,36 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         cancelActiveAnimation()
     }
 
-    func setImages(previous: UIImage?, current: UIImage?, next: UIImage?) {
+    func setImages(previous: UIImage?, current: UIImage?, next: UIImage?, lookahead: UIImage? = nil) {
+        let currentChanged = current?.cgImage !== currentImage?.cgImage
         previousImage = previous
         currentImage = current
         nextImage = next
+        lookaheadImage = lookahead
         restingImageView.image = current
         restingImageView.isHidden = !showsRestingImage || isAnimating
-        // 清理已不再引用的旧纹理，保持缓存最多 3 张页图并异步预热纹理，消除首次拖动上传卡顿。
-        let images = [current, next, previous].compactMap { $0 }
+        // 若非连翻过渡期间当前页已被外部替换（如目录跳转/样式重排），立即隐藏残留的 Metal 末帧。
+        if !isAnimating, currentChanged, overlayHideTask == nil {
+            hideMetalOverlayImmediately()
+        }
+        // 清理已不再引用的旧纹理，保持缓存最多 4 张页图（含 +2 预热页）并异步预热纹理，消除快翻首帧上传卡顿。
+        let images = [current, next, previous, lookahead].compactMap { $0 }
         let liveIDs = Set(images.compactMap { $0.cgImage.map(ObjectIdentifier.init) })
         textureCache = textureCache.filter { liveIDs.contains($0.key) }
         prewarmingKeys = prewarmingKeys.intersection(liveIDs)
         prewarmTextures(for: images)
+    }
+
+    /// 单独预上传前方 +2 页纹理（供 Readium 后台预热完成时立即送入 GPU 缓存）。
+    func prewarmLookahead(_ image: UIImage?) {
+        lookaheadImage = image
+        let images = [currentImage, nextImage, previousImage, lookaheadImage].compactMap { $0 }
+        let liveIDs = Set(images.compactMap { $0.cgImage.map(ObjectIdentifier.init) })
+        textureCache = textureCache.filter { liveIDs.contains($0.key) }
+        prewarmingKeys = prewarmingKeys.intersection(liveIDs)
+        if let image {
+            prewarmTextures(for: [image])
+        }
     }
 
     private func prewarmTextures(for images: [UIImage]) {
@@ -309,7 +330,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                     guard let self else { return }
                     self.prewarmingKeys.remove(key)
                     guard let texture else { return }
-                    let currentLive = Set([self.previousImage, self.currentImage, self.nextImage]
+                    let currentLive = Set([self.previousImage, self.currentImage, self.nextImage, self.lookaheadImage]
                         .compactMap { $0?.cgImage.map(ObjectIdentifier.init) })
                     if currentLive.contains(key) {
                         self.textureCache[key] = texture
@@ -331,22 +352,44 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         tiltAngle = curlFromRight ? baseTilt * 1.12 : baseTilt * 0.92
         let endProgress: CGFloat = curlFromRight ? 1.0 : 0.0
         let endTilt: CGFloat = tiltAngle * 0.34
-        startAnimation(to: endProgress, endTilt: endTilt, duration: 0.39, isTap: true)
+        // 连续快翻时自适应缩短单页时长，让连翻节奏更轻快连贯。
+        let isRapidChain = (CACurrentMediaTime() - lastTurnFinishedTime) < 0.45
+        let duration: CFTimeInterval = isRapidChain ? 0.24 : 0.37
+        startAnimation(to: endProgress, endTilt: endTilt, duration: duration, isTap: !isRapidChain, initialVelocity: 0)
         return true
     }
 
-    /// 连续快翻时平滑加速正在收尾的非交互动画，让下一页更快衔接且不出现生硬瞬移。
-    func accelerateAnimationIfNeeded(remainingCap: CFTimeInterval = 0.09) {
+    /// 连续快翻时按当前瞬时速度平滑加速正在收尾的非交互动画，避免速度突变和生硬瞬移。
+    func accelerateAnimationIfNeeded(remainingCap: CFTimeInterval = 0.11) {
         guard !isDragging, displayLink != nil else { return }
         let now = CACurrentMediaTime()
-        let remaining = animationDuration - (now - animationStartTime)
+        let elapsed = max(now - animationStartTime, 0)
+        let remaining = animationDuration - elapsed
         guard remaining > remainingCap else { return }
+        let rawT = min(max(elapsed / max(animationDuration, 0.001), 0), 1)
+        let currentSlope: Double
+        if isTapAnimation {
+            let dSmooth = 6.0 * rawT * (1.0 - rawT)
+            let dEaseOut = 2.5 * pow(max(1.0 - rawT, 0), 1.5)
+            currentSlope = dSmooth * 0.65 + dEaseOut * 0.35
+        } else {
+            let m0 = initialAnimationSlope
+            currentSlope = 3.0 * (m0 - 2.0) * rawT * rawT + 2.0 * (3.0 - 2.0 * m0) * rawT + m0
+        }
+        let currentVelocity = Double(targetProgress - startProgress) * currentSlope / max(animationDuration, 0.001)
+        let newDuration = max(remainingCap, 0.05)
+        let newRemaining = Double(targetProgress - progress)
         startProgress = progress
         startTiltAngle = tiltAngle
         animationStartTime = now
-        animationDuration = max(remainingCap, 0.04)
+        animationDuration = newDuration
         isTapAnimation = false
-        initialAnimationSlope = 2.0
+        if abs(newRemaining) > 0.001 {
+            let matchedSlope = currentVelocity * newDuration / newRemaining
+            initialAnimationSlope = min(max(matchedSlope, 1.1), 2.8)
+        } else {
+            initialAnimationSlope = 1.8
+        }
     }
 
     func cancelActiveAnimation() {
@@ -356,7 +399,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         activeFrontImage = nil
         activeUnderImage = nil
         restingImageView.image = currentImage
-        hideMetalOverlay()
+        hideMetalOverlayImmediately()
     }
 
     // MARK: - Metal 初始化
@@ -379,8 +422,9 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         mtk.colorPixelFormat = .bgra8Unorm
         mtk.depthStencilPixelFormat = .depth32Float
         mtk.sampleCount = shared.sampleCount
-        mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        mtk.isOpaque = false
+        mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        // 底层露出页为 100% 不透明全屏矩形，设为 opaque 可走系统直接扫描合成路径，省去全屏 Alpha 混合带宽。
+        mtk.isOpaque = true
         mtk.isPaused = true
         mtk.enableSetNeedsDisplay = false
         mtk.isHidden = true
@@ -623,6 +667,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             progress = initialProgress ?? 1.0
         }
         tiltAngle = computeTilt(yRatio: touchYRatio, curlFromRight: curlFromRight)
+        overlayHideTask?.cancel()
+        overlayHideTask = nil
         onTurnWillBegin?(forward)
         metalView?.isHidden = false
         restingImageView.isHidden = !showsRestingImage
@@ -657,17 +703,17 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         targetTiltAngle = endTilt
         isTapAnimation = isTap
         animationStartTime = CACurrentMediaTime()
-        let minimumDuration: CFTimeInterval = isTap ? 0.32 : 0.14
+        let minimumDuration: CFTimeInterval = isTap ? 0.30 : 0.14
         let finalDuration = max(duration * max(abs(target - startProgress), 0.35), minimumDuration)
         animationDuration = finalDuration
         let remaining = targetProgress - startProgress
-        if !isTap, abs(remaining) > 0.001 {
+        if !isTap, abs(remaining) > 0.001, initialVelocity != 0 {
             // 三次 Hermite 缓出曲线 h(t)=(m0-2)t^3+(3-2m0)t^2+m0*t，在 m0 ∈ [0, 3] 时严格单调无过冲，
             // 同时衔接松手瞬间的指尖进度速度。
             let normalizedSlope = Double(initialVelocity) * finalDuration / Double(remaining)
             initialAnimationSlope = min(max(normalizedSlope, 0.70), 3.0)
         } else {
-            initialAnimationSlope = 2.4
+            initialAnimationSlope = isTap ? 2.4 : 2.1
         }
         startDisplayLink()
         metalView?.draw()
@@ -711,6 +757,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             let forward = activeForward
             // 从左向右回卷时，新页面是展开覆盖在上的 activeFrontImage，而非底层 activeUnderImage。
             if completed {
+                lastTurnFinishedTime = CACurrentMediaTime()
                 let landedImage = curlFromRight ? activeUnderImage : activeFrontImage
                 if let landedImage {
                     restingImageView.image = landedImage
@@ -720,12 +767,32 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             }
             activeFrontImage = nil
             activeUnderImage = nil
-            hideMetalOverlay()
+            restingImageView.isHidden = !showsRestingImage
+            // 落页后短暂保活 MTKView（此时 DisplayLink 已停、零 GPU 渲染开销），
+            // 避免连续快翻间隙反复拆装 CAMetalLayer 表面导致 1–2 帧顿挫。
+            scheduleHideMetalOverlay()
             onTurnDidFinish?(completed, forward)
         }
     }
 
-    private func hideMetalOverlay() {
+    private func scheduleHideMetalOverlay() {
+        overlayHideTask?.cancel()
+        overlayHideTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 180_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, !self.isAnimating else { return }
+            self.overlayHideTask = nil
+            self.metalView?.isHidden = true
+            self.restingImageView.isHidden = !self.showsRestingImage
+        }
+    }
+
+    private func hideMetalOverlayImmediately() {
+        overlayHideTask?.cancel()
+        overlayHideTask = nil
         metalView?.isHidden = true
         restingImageView.isHidden = !showsRestingImage
     }

@@ -694,11 +694,19 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
         let bookColor = webs.first?.superview?.backgroundColor
         let backdrop = paperBackdrop(model: model, scale: scale, bookColor: bookColor)
-        let format = UIGraphicsImageRendererFormat(); format.scale = scale; format.opaque = true
-        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
-            backdrop.draw(at: .zero)
-            for (rect, image) in captures { image.draw(in: rect) }
-        }
+        let targetSize = view.bounds.size
+        let capturedItems = captures
+        // 把全屏纸面与 WebView 截图合成移至后台线程，避免快翻预热时阻塞主线程 120Hz 卷页动画。
+        let image = await Task.detached(priority: .userInitiated) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+                backdrop.draw(at: .zero)
+                for (rect, captured) in capturedItems { captured.draw(in: rect) }
+            }
+        }.value
+        try Task.checkCancellation()
 #if DEBUG
         model.curlSnapshotCount += 1
         if source === navigator { model.curlLiveSnapshotCount += 1 }
@@ -843,6 +851,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 let image = try await self.snapshot(in: snapshotNav)
                 try Task.checkCancellation()
                 guard self.available, self.renderingConfiguration == configuration else { return nil }
+                // 预热拍完 +2 页后立即异步上传至 Metal 纹理缓存，消除连翻首帧的同步纹理上传卡顿。
+                self.pager.prewarmLookahead(image)
                 return .page(ReadiumCurlSheet(slot: forward ? 1 : -1, image: image, location: location))
             } catch { return nil }
         }
