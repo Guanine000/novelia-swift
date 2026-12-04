@@ -59,6 +59,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     private var vertexBuffer: MTLBuffer?
     private var indexBuffer: MTLBuffer?
     private var indexCount = 0
+    private var underVertexBuffer: MTLBuffer?
+    private var underIndexBuffer: MTLBuffer?
     private var textureLoader: MTKTextureLoader?
     private var textureCache: [ObjectIdentifier: MTLTexture] = [:]
     private var prewarmingKeys: Set<ObjectIdentifier> = []
@@ -69,9 +71,12 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         let commandQueue: MTLCommandQueue
         let pipelineState: MTLRenderPipelineState
         let depthState: MTLDepthStencilState
+        let sampleCount: Int
         let vertexBuffer: MTLBuffer
         let indexBuffer: MTLBuffer
         let indexCount: Int
+        let underVertexBuffer: MTLBuffer
+        let underIndexBuffer: MTLBuffer
         let textureLoader: MTKTextureLoader
 
         private static let lock = NSLock()
@@ -103,9 +108,11 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                   let fragmentFn = library.makeFunction(name: "pageCurlFragment") else {
                 return nil
             }
+            let sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = vertexFn
             descriptor.fragmentFunction = fragmentFn
+            descriptor.rasterSampleCount = sampleCount
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
             descriptor.depthAttachmentPixelFormat = .depth32Float
 
@@ -145,8 +152,18 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                     indices.append(contentsOf: [i0, i2, i1, i1, i2, i3])
                 }
             }
+            // 底层露出页为纯平面，使用 4 顶点双三角形 Quad 替代 23040 三角形细分网格以降低顶点开销。
+            let underVertices: [CurlVertex] = [
+                CurlVertex(uv: SIMD2<Float>(0, 0)),
+                CurlVertex(uv: SIMD2<Float>(1, 0)),
+                CurlVertex(uv: SIMD2<Float>(0, 1)),
+                CurlVertex(uv: SIMD2<Float>(1, 1))
+            ]
+            let underIndices: [UInt32] = [0, 2, 1, 1, 2, 3]
             guard let vBuf = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<CurlVertex>.stride, options: .storageModeShared),
-                  let iBuf = device.makeBuffer(bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared) else {
+                  let iBuf = device.makeBuffer(bytes: indices, length: indices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared),
+                  let uvBuf = device.makeBuffer(bytes: underVertices, length: underVertices.count * MemoryLayout<CurlVertex>.stride, options: .storageModeShared),
+                  let uiBuf = device.makeBuffer(bytes: underIndices, length: underIndices.count * MemoryLayout<UInt32>.stride, options: .storageModeShared) else {
                 return nil
             }
             return SharedMetalResources(
@@ -154,9 +171,12 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                 commandQueue: queue,
                 pipelineState: pipeline,
                 depthState: depth,
+                sampleCount: sampleCount,
                 vertexBuffer: vBuf,
                 indexBuffer: iBuf,
                 indexCount: indices.count,
+                underVertexBuffer: uvBuf,
+                underIndexBuffer: uiBuf,
                 textureLoader: MTKTextureLoader(device: device)
             )
         }
@@ -166,18 +186,24 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             commandQueue: MTLCommandQueue,
             pipelineState: MTLRenderPipelineState,
             depthState: MTLDepthStencilState,
+            sampleCount: Int,
             vertexBuffer: MTLBuffer,
             indexBuffer: MTLBuffer,
             indexCount: Int,
+            underVertexBuffer: MTLBuffer,
+            underIndexBuffer: MTLBuffer,
             textureLoader: MTKTextureLoader
         ) {
             self.device = device
             self.commandQueue = commandQueue
             self.pipelineState = pipelineState
             self.depthState = depthState
+            self.sampleCount = sampleCount
             self.vertexBuffer = vertexBuffer
             self.indexBuffer = indexBuffer
             self.indexCount = indexCount
+            self.underVertexBuffer = underVertexBuffer
+            self.underIndexBuffer = underIndexBuffer
             self.textureLoader = textureLoader
         }
     }
@@ -189,13 +215,20 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         }
     }
 
+    var isInteractiveDragging: Bool { isDragging }
+
     private var isDragging = false
+    private var needsDragDraw = false
     private var dragStartPoint: CGPoint = .zero
     private var activeForward = true
     private var curlFromRight = true
     private var progress: CGFloat = 0
     private var targetProgress: CGFloat = 0
     private var startProgress: CGFloat = 0
+    private var lastDragTime: CFTimeInterval = 0
+    private var lastDragProgress: CGFloat = 0
+    private var progressVelocity: CGFloat = 0
+    private var initialAnimationSlope: Double = 2.4
     private var tiltAngle: CGFloat = 0
     private var startTiltAngle: CGFloat = 0
     private var targetTiltAngle: CGFloat = 0
@@ -271,21 +304,39 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     }
 
     @discardableResult
-    func turn(forward: Bool) -> Bool {
+    func turn(forward: Bool, touchYRatio: CGFloat = 0.80) -> Bool {
         guard !isAnimating else { return false }
-        // 点按翻页模拟老版系统卷页：从下角斜角卷起并平缓扫过全页，而非生硬的 0° 垂直平推。
-        let touchYRatio: CGFloat = 0.80
-        guard prepareTransition(forward: forward, touchYRatio: touchYRatio, initialProgress: nil) else { return false }
-        tiltAngle = curlFromRight ? 0.40 : -0.32
+        // 点按翻页模拟老版系统卷页：跟随点击纵向位置从角落斜角卷起并平缓扫过全页；
+        // 点在中部附近时略偏下角，避免退化为生硬的 0° 垂直平推。
+        let clampedY = min(max(touchYRatio, 0.16), 0.84)
+        let effectiveY = abs(clampedY - 0.5) < 0.12 ? 0.76 : clampedY
+        guard prepareTransition(forward: forward, touchYRatio: effectiveY, initialProgress: nil) else { return false }
+        let baseTilt = computeTilt(yRatio: effectiveY, curlFromRight: curlFromRight)
+        tiltAngle = curlFromRight ? baseTilt * 1.12 : baseTilt * 0.92
         let endProgress: CGFloat = curlFromRight ? 1.0 : 0.0
-        let endTilt: CGFloat = curlFromRight ? 0.14 : -0.10
-        startAnimation(to: endProgress, endTilt: endTilt, duration: 0.40, isTap: true)
+        let endTilt: CGFloat = tiltAngle * 0.34
+        startAnimation(to: endProgress, endTilt: endTilt, duration: 0.39, isTap: true)
         return true
+    }
+
+    /// 连续快翻时平滑加速正在收尾的非交互动画，让下一页更快衔接且不出现生硬瞬移。
+    func accelerateAnimationIfNeeded(remainingCap: CFTimeInterval = 0.09) {
+        guard !isDragging, displayLink != nil else { return }
+        let now = CACurrentMediaTime()
+        let remaining = animationDuration - (now - animationStartTime)
+        guard remaining > remainingCap else { return }
+        startProgress = progress
+        startTiltAngle = tiltAngle
+        animationStartTime = now
+        animationDuration = max(remainingCap, 0.04)
+        isTapAnimation = false
+        initialAnimationSlope = 2.0
     }
 
     func cancelActiveAnimation() {
         stopDisplayLink()
         isDragging = false
+        needsDragDraw = false
         activeFrontImage = nil
         activeUnderImage = nil
         restingImageView.image = currentImage
@@ -303,12 +354,15 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         self.vertexBuffer = shared.vertexBuffer
         self.indexBuffer = shared.indexBuffer
         self.indexCount = shared.indexCount
+        self.underVertexBuffer = shared.underVertexBuffer
+        self.underIndexBuffer = shared.underIndexBuffer
         self.textureLoader = shared.textureLoader
 
         let mtk = MTKView(frame: view.bounds, device: shared.device)
         mtk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mtk.colorPixelFormat = .bgra8Unorm
         mtk.depthStencilPixelFormat = .depth32Float
+        mtk.sampleCount = shared.sampleCount
         mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         mtk.isOpaque = false
         mtk.isPaused = true
@@ -373,8 +427,14 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                 return
             }
             isDragging = true
+            needsDragDraw = false
+            progressVelocity = 0
+            lastDragTime = CACurrentMediaTime()
+            lastDragProgress = progress
             updateDragState(location: loc, translation: translation, width: width, height: height)
+            // 首帧立即绘制以消除起手延迟，后续拖动帧由 VSync 对齐的 CADisplayLink 驱动，避免主线程重复等待 Drawable。
             metalView?.draw()
+            startDisplayLink()
 
         case .changed:
             guard isDragging else { return }
@@ -384,11 +444,12 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
                 width: width,
                 height: height
             )
-            metalView?.draw()
+            needsDragDraw = true
 
         case .ended, .cancelled:
             guard isDragging else { return }
             isDragging = false
+            needsDragDraw = false
             let dx = gesture.translation(in: hostView).x
             let vx = gesture.velocity(in: hostView).x
             let threshold = width * 0.18
@@ -405,9 +466,15 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             let endProgress: CGFloat = curlFromRight ? (completed ? 1.0 : 0.0) : (completed ? 0.0 : 1.0)
             let endTilt: CGFloat = completed ? tiltAngle * 0.45 : 0
             let releaseDuration: CFTimeInterval = completed
-                ? max(0.24, 0.36 - min(Double(abs(vx)), 1600) / 10000)
-                : 0.26
-            startAnimation(to: endProgress, endTilt: endTilt, duration: releaseDuration, isTap: false)
+                ? max(0.22, 0.36 - min(Double(abs(vx)), 1600) / 10000)
+                : 0.25
+            startAnimation(
+                to: endProgress,
+                endTilt: endTilt,
+                duration: releaseDuration,
+                isTap: false,
+                initialVelocity: progressVelocity
+            )
 
         default:
             break
@@ -451,55 +518,76 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         let rLocal = max(radius * (1.0 + 0.36 * taper * tNorm), 0.006)
         let piR = Float.pi * rLocal
 
+        let newProgress: CGFloat
         if curlFromRight {
             let projected = -(translation.x * cos(tiltAngle) + translation.y * sin(tiltAngle))
             let effectiveDrag = translation.x <= 0 ? max(-translation.x, projected * 0.85) : 0
-            guard effectiveDrag > 0 else { progress = 0.005; return }
-            let rampDist = min(max((width - dragStartPoint.x) * 0.55, 16), width * 0.22)
-            let rampT = Float(min(effectiveDrag / rampDist, 1.0))
-            let rampFactor = 1.0 - (1.0 - rampT) * (1.0 - rampT)
-
-            let startEdge = SIMD2<Float>(aspect, finger.y)
-            let anchor = startEdge + (finger - startEdge) * rampFactor
-            let pAnchor = anchor.x * axisX + anchor.y * axisY
-            let dRight = max((aspect - anchor.x) / max(axisX, 0.25), 0)
-            let dVert: Float
-            if axisY > 0.01 {
-                dVert = max((1.0 - anchor.y) / axisY, 0)
-            } else if axisY < -0.01 {
-                dVert = max(-anchor.y / axisY, 0)
+            if effectiveDrag <= 0 {
+                newProgress = 0.002
             } else {
-                dVert = .greatestFiniteMagnitude
-            }
-            let dBoundary = min(dRight, dVert)
+                let rampDist = min(max((width - dragStartPoint.x) * 0.55, 16), width * 0.22)
+                let rampT = Float(min(effectiveDrag / rampDist, 1.0))
+                let rampFactor = 1.0 - (1.0 - rampT) * (1.0 - rampT)
 
-            let targetAxis: Float
-            if dBoundary >= piR {
-                targetAxis = pAnchor + 0.5 * (dBoundary - piR)
-            } else {
-                // 在卷曲半圆范围内用二分求解 s - r*sin(s/r) = dBoundary，保证右半侧起步也紧贴手指。
-                var lo: Float = 0
-                var hi = piR
-                for _ in 0..<8 {
-                    let mid = 0.5 * (lo + hi)
-                    if mid - rLocal * sin(mid / rLocal) < dBoundary { lo = mid } else { hi = mid }
+                let startEdge = SIMD2<Float>(aspect, finger.y)
+                let anchor = startEdge + (finger - startEdge) * rampFactor
+                let pAnchor = anchor.x * axisX + anchor.y * axisY
+                let dRight = max((aspect - anchor.x) / max(axisX, 0.25), 0)
+                let dVert: Float
+                if axisY > 0.01 {
+                    dVert = max((1.0 - anchor.y) / axisY, 0)
+                } else if axisY < -0.01 {
+                    dVert = max(-anchor.y / axisY, 0)
+                } else {
+                    dVert = .greatestFiniteMagnitude
                 }
-                let sEdge = 0.5 * (lo + hi)
-                targetAxis = pAnchor + dBoundary - sEdge
+                let dBoundary = min(dRight, dVert)
+
+                let targetAxis: Float
+                if dBoundary >= piR {
+                    targetAxis = pAnchor + 0.5 * (dBoundary - piR)
+                } else {
+                    // 在卷曲半圆范围内用二分求解 s - r*sin(s/r) = dBoundary，保证右半侧起步也紧贴手指。
+                    var lo: Float = 0
+                    var hi = piR
+                    for _ in 0..<8 {
+                        let mid = 0.5 * (lo + hi)
+                        if mid - rLocal * sin(mid / rLocal) < dBoundary { lo = mid } else { hi = mid }
+                    }
+                    let sEdge = 0.5 * (lo + hi)
+                    targetAxis = pAnchor + dBoundary - sEdge
+                }
+                let rawProgress = min(max((dStart - targetAxis) / span, 0.002), 1.0)
+                // 起手前 8pt 平滑过渡，避免手指反向退回起点附近时出现跳变。
+                let startBlend = Float(min(effectiveDrag / 8.0, 1.0))
+                newProgress = CGFloat(0.002 + (rawProgress - 0.002) * startBlend)
             }
-            progress = CGFloat(min(max((dStart - targetAxis) / span, 0.005), 1.0))
         } else {
             let projected = translation.x * cos(tiltAngle) + translation.y * sin(tiltAngle)
             let effectiveDrag = translation.x >= 0 ? max(translation.x, projected * 0.85) : 0
-            guard effectiveDrag > 0 else { progress = 0.995; return }
-            let rampDist = min(max(dragStartPoint.x * 0.55, 16), width * 0.22)
-            let rampT = Float(min(effectiveDrag / rampDist, 1.0))
-            let rampFactor = 1.0 - (1.0 - rampT) * (1.0 - rampT)
+            if effectiveDrag <= 0 {
+                newProgress = 0.998
+            } else {
+                let rampDist = min(max(dragStartPoint.x * 0.55, 16), width * 0.22)
+                let rampT = Float(min(effectiveDrag / rampDist, 1.0))
+                let rampFactor = 1.0 - (1.0 - rampT) * (1.0 - rampT)
 
-            let pFinger = finger.x * axisX + finger.y * axisY
-            let targetAxis = dEnd * (1.0 - rampFactor) + (pFinger - rLocal) * rampFactor
-            progress = CGFloat(min(max((dStart - targetAxis) / span, 0.0), 0.995))
+                let pFinger = finger.x * axisX + finger.y * axisY
+                let targetAxis = dEnd * (1.0 - rampFactor) + (pFinger - rLocal) * rampFactor
+                let rawProgress = min(max((dStart - targetAxis) / span, 0.0), 0.998)
+                let startBlend = Float(min(effectiveDrag / 8.0, 1.0))
+                newProgress = CGFloat(0.998 - (0.998 - rawProgress) * startBlend)
+            }
         }
+        let now = CACurrentMediaTime()
+        let dt = now - lastDragTime
+        if dt > 0.001, dt < 0.15 {
+            let instantVelocity = (newProgress - lastDragProgress) / CGFloat(dt)
+            progressVelocity = progressVelocity * 0.45 + instantVelocity * 0.55
+        }
+        lastDragTime = now
+        lastDragProgress = newProgress
+        progress = newProgress
     }
 
     private func prepareTransition(forward: Bool, touchYRatio: CGFloat, initialProgress: CGFloat?) -> Bool {
@@ -531,8 +619,22 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         return (curlFromRight ? curved : -curved) * 0.42
     }
 
-    private func startAnimation(to target: CGFloat, endTilt: CGFloat, duration: CFTimeInterval, isTap: Bool) {
-        stopDisplayLink()
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(stepAnimation(_:)))
+        // ProMotion 设备上显式请求 80–120Hz，避免系统默认按 60Hz 驱动卷页动画。
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func startAnimation(
+        to target: CGFloat,
+        endTilt: CGFloat,
+        duration: CFTimeInterval,
+        isTap: Bool,
+        initialVelocity: CGFloat = 0
+    ) {
         startProgress = progress
         targetProgress = target
         startTiltAngle = tiltAngle
@@ -540,12 +642,18 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         isTapAnimation = isTap
         animationStartTime = CACurrentMediaTime()
         let minimumDuration: CFTimeInterval = isTap ? 0.32 : 0.14
-        animationDuration = max(duration * max(abs(target - startProgress), 0.35), minimumDuration)
-        let link = CADisplayLink(target: self, selector: #selector(stepAnimation(_:)))
-        // ProMotion 设备上显式请求 80–120Hz，避免系统默认按 60Hz 驱动卷页动画。
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+        let finalDuration = max(duration * max(abs(target - startProgress), 0.35), minimumDuration)
+        animationDuration = finalDuration
+        let remaining = targetProgress - startProgress
+        if !isTap, abs(remaining) > 0.001 {
+            // 三次 Hermite 缓出曲线 h(t)=(m0-2)t^3+(3-2m0)t^2+m0*t，在 m0 ∈ [0, 3] 时严格单调无过冲，
+            // 同时衔接松手瞬间的指尖进度速度。
+            let normalizedSlope = Double(initialVelocity) * finalDuration / Double(remaining)
+            initialAnimationSlope = min(max(normalizedSlope, 0.70), 3.0)
+        } else {
+            initialAnimationSlope = 2.4
+        }
+        startDisplayLink()
         metalView?.draw()
     }
 
@@ -555,6 +663,13 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     }
 
     @objc private func stepAnimation(_ link: CADisplayLink) {
+        if isDragging {
+            if needsDragDraw {
+                needsDragDraw = false
+                metalView?.draw()
+            }
+            return
+        }
         let elapsed = CACurrentMediaTime() - animationStartTime
         let rawT = min(max(elapsed / animationDuration, 0), 1)
         let eased: Double
@@ -564,8 +679,11 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             let easeOut = 1.0 - pow(1.0 - rawT, 2.5)
             eased = smooth * 0.65 + easeOut * 0.35
         } else {
-            // 拖动松手衔接指尖速度，用自然减速度收拢。
-            eased = 1.0 - pow(1.0 - rawT, 2.8)
+            // 拖动松手按实际脱手速度通过单调三次 Hermite 曲线自然减速收拢。
+            let m0 = initialAnimationSlope
+            let t2 = rawT * rawT
+            let t3 = t2 * rawT
+            eased = (m0 - 2.0) * t3 + (3.0 - 2.0 * m0) * t2 + m0 * rawT
         }
         progress = startProgress + (targetProgress - startProgress) * CGFloat(eased)
         tiltAngle = startTiltAngle + (targetTiltAngle - startTiltAngle) * CGFloat(eased)
@@ -606,6 +724,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
               let commandQueue,
               let vertexBuffer,
               let indexBuffer,
+              let underVertexBuffer,
+              let underIndexBuffer,
               let frontImg = activeFrontImage,
               let underImg = activeUnderImage,
               let frontTex = texture(for: frontImg),
@@ -648,17 +768,18 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
 
         encoder.setRenderPipelineState(pipelineState)
         encoder.setDepthStencilState(depthState)
-        encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
         encoder.setFragmentTexture(frontTex, index: 0)
         encoder.setFragmentTexture(underTex, index: 1)
 
-        // 1. 先绘制底层露出页
+        // 1. 先绘制底层露出页（仅 2 个三角形 Quad，避免重复跑 96×120 网格顶点着色器）
+        encoder.setVertexBuffer(underVertexBuffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<CurlUniforms>.stride, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<CurlUniforms>.stride, index: 1)
-        encoder.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint32, indexBuffer: indexBuffer, indexBufferOffset: 0)
+        encoder.drawIndexedPrimitives(type: .triangle, indexCount: 6, indexType: .uint32, indexBuffer: underIndexBuffer, indexBufferOffset: 0)
 
         // 2. 再绘制上层卷曲纸页
         uniforms.isUnderLayer = 0.0
+        encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<CurlUniforms>.stride, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<CurlUniforms>.stride, index: 1)
         encoder.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint32, indexBuffer: indexBuffer, indexBufferOffset: 0)
@@ -808,12 +929,13 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         float penumbra = max(r * 1.15, 0.035);
 
         if (s <= 0.0) {
-            // 翻起的纸背悬停在当前页上方，在当前页平面投射柔和阴影，拉开纸页层次感。
+            // 翻起的纸背悬停在当前页上方，在当前页平面投射带距离衰减的柔和阴影，拉开纸页层次感。
             float2 pOrig = p + (piR - 2.0 * s) * n;
             float edgeDist = min(min(pOrig.x, u.aspect - pOrig.x), min(pOrig.y, 1.0 - pOrig.y));
             float flapMask = smoothstep(-penumbra, 0.015, edgeDist);
+            float flapFalloff = mix(1.0, 0.72, smoothstep(0.0, max(r * 6.0, 0.26), -s));
             float creaseAO = (1.0 - smoothstep(0.0, max(r * 2.4, 0.07), -s)) * (u.isDark > 0.5 ? 0.16 : 0.14);
-            float dropShadow = flapMask * ((u.isDark > 0.5 ? 0.09 : 0.075) + creaseAO) * activeMask;
+            float dropShadow = flapMask * ((u.isDark > 0.5 ? 0.095 : 0.080) * flapFalloff + creaseAO) * activeMask;
             return float4(frontSample.rgb * (1.0 - dropShadow), frontSample.a);
         } else if (clampedAngle < M_PI_2_F) {
             float2 pOrigCrease = p + piR * n;
@@ -833,16 +955,22 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             float sinPow = sinA * sqrt(sinA);
             float innerT = smoothstep(M_PI_2_F, M_PI_F, clampedAngle);
             float innerDip = sin(innerT * M_PI_F);
+            // 展平的悬空纸背沿远离折痕方向叠加微弱环境光梯度，并为纸张裁切边缘增加细腻轮廓线。
+            float backFlatT = smoothstep(piR, piR + max(r * 5.5, 0.24), s);
+            float uvEdge = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+            float rimMask = (1.0 - smoothstep(0.0, 0.0045, uvEdge)) * smoothstep(piR * 0.45, piR * 0.85, s) * activeMask;
 
             if (u.isDark > 0.5) {
-                // 深色模式：关闭白色镜面高光，仅保留折痕弯曲处的柔和立体轮廓
-                float3 darkContour = float3(0.026) * sinPow * activeMask;
+                // 深色模式：关闭白色镜面高光，仅保留折痕弯曲处的柔和立体轮廓与极淡纸边
+                float3 darkContour = float3(0.026) * sinPow * activeMask + float3(0.010) * backFlatT * activeMask;
+                float3 darkRim = float3(0.024) * rimMask;
                 float darkHollow = 1.0 - 0.11 * innerDip * activeMask;
-                return float4(clamp(backBase * darkHollow + darkContour, 0.0, 1.0), 1.0);
+                return float4(clamp(backBase * darkHollow + darkContour + darkRim, 0.0, 1.0), 1.0);
             } else {
-                float3 lightSheen = u.backColor.rgb * (0.055 * sinPow * activeMask);
-                float hollowShadow = 1.0 - 0.070 * innerDip * activeMask;
-                float3 lit = clamp(backBase * hollowShadow + lightSheen, 0.0, 1.0);
+                float3 lightSheen = u.backColor.rgb * ((0.055 * sinPow + 0.022 * backFlatT) * activeMask);
+                float3 paperRim = u.backColor.rgb * (0.050 * rimMask);
+                float hollowShadow = 1.0 - 0.072 * innerDip * activeMask;
+                float3 lit = clamp(backBase * hollowShadow + lightSheen + paperRim, 0.0, 1.0);
                 return float4(lit, 1.0);
             }
         }

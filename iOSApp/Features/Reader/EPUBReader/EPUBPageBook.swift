@@ -64,6 +64,7 @@ final class EPUBPageBook {
     private var chapters: [Int: EPUBChapterLayout] = [:]
     private var completedChapters = Set<Int>()
     private var renderedImages: [EPUBPageID: CGImage] = [:]
+    private var cachedBackdrop: (key: String, image: UIImage)?
     /// 每排出一页回调一次（主线程）；宿主借此刷新"下一页已就绪"的可用性。
     var onPagesChanged: (() -> Void)?
 
@@ -200,7 +201,11 @@ final class EPUBPageBook {
                 layout.linkRegions.append(LinkInteractionRegionSet.build(
                     from: list, spineIndex: spineIndex, anchors: prepared.facts.linkAnchors
                 ))
-                publish(layout)
+                // 首两页立即发布保证首屏与首翻就绪，后续按 8 页合批减少主线程 SwiftUI 重绘风暴。
+                let count = layout.pages.count
+                if count <= 2 || count % 8 == 0 {
+                    publish(layout)
+                }
             }
             layout.mainThreadLayoutSteps = await owner.mainThreadStepCount()
             return layout
@@ -465,41 +470,92 @@ final class EPUBPageBook {
         renderedImages[id] != nil
     }
 
-    /// 渲染并缓存页面位图。预览与落页取同一缓存键，天然是同一份结果。
-    func renderedImage(for id: EPUBPageID, scale: CGFloat,
-                       background: UIColor, backgroundImage: UIImage? = nil) -> CGImage? {
-        if let cached = renderedImages[id] { return cached }
+    /// 供后台线程离屏光栅化页面位图使用的不可变输入快照。
+    struct PageRenderInput: @unchecked Sendable {
+        let displayList: DisplayList
+        let canvasSize: CGSize
+        let scale: CGFloat
+        let background: UIColor
+        let backdrop: UIImage?
+        let ignoresNearWhite: Bool
+    }
+
+    private func scaledBackdrop(canvasSize: CGSize, scale: CGFloat,
+                                background: UIColor, backgroundImage: UIImage?) -> UIImage? {
+        guard let backgroundImage else { return nil }
+        let key = "\(canvasSize.width)x\(canvasSize.height)|\(scale)|\(ObjectIdentifier(backgroundImage))"
+        if let cachedBackdrop, cachedBackdrop.key == key {
+            return cachedBackdrop.image
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let rendered = UIGraphicsImageRenderer(bounds: CGRect(origin: .zero, size: canvasSize), format: format).image { context in
+            let canvasRect = CGRect(origin: .zero, size: canvasSize)
+            background.setFill()
+            context.fill(canvasRect)
+            let ratio = max(canvasRect.width / backgroundImage.size.width, canvasRect.height / backgroundImage.size.height)
+            let size = CGSize(width: backgroundImage.size.width * ratio, height: backgroundImage.size.height * ratio)
+            backgroundImage.draw(in: CGRect(x: (canvasRect.width - size.width) / 2, y: (canvasRect.height - size.height) / 2, width: size.width, height: size.height))
+        }
+        cachedBackdrop = (key, rendered)
+        return rendered
+    }
+
+    /// 采集当前页的不可变绘制输入，供调用方在后台线程执行 CoreGraphics/CoreText 光栅化。
+    func renderInput(for id: EPUBPageID, scale: CGFloat,
+                     background: UIColor, backgroundImage: UIImage? = nil) -> PageRenderInput? {
         guard let chapter = chapters[id.spineIndex],
               chapter.pages.indices.contains(id.pageIndex) else { return nil }
         let page = chapter.pages[id.pageIndex]
         let canvas = page.pageRect.rawValue
         guard canvas.width > 0, canvas.height > 0 else { return nil }
-
         let list = chapter.displayLists.indices.contains(id.pageIndex)
             ? chapter.displayLists[id.pageIndex]
             : DisplayListBuilder.build(for: page, sourceText: chapter.sourceText)
+        let backdrop = scaledBackdrop(canvasSize: canvas.size, scale: scale,
+                                      background: background, backgroundImage: backgroundImage)
+        return PageRenderInput(displayList: list, canvasSize: canvas.size, scale: scale,
+                               background: background, backdrop: backdrop, ignoresNearWhite: ignoresNearWhite)
+    }
+
+    nonisolated static func renderBitmap(_ input: PageRenderInput) -> CGImage? {
         let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
+        format.scale = input.scale
         format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: CGRect(origin: .zero, size: canvas.size), format: format)
+        let renderer = UIGraphicsImageRenderer(bounds: CGRect(origin: .zero, size: input.canvasSize), format: format)
         let image = renderer.image { context in
-            let canvasRect = CGRect(origin: .zero, size: canvas.size)
-            background.setFill()
-            context.fill(canvasRect)
-            if let backgroundImage {
-                let ratio = max(canvasRect.width / backgroundImage.size.width, canvasRect.height / backgroundImage.size.height)
-                let size = CGSize(width: backgroundImage.size.width * ratio, height: backgroundImage.size.height * ratio)
-                backgroundImage.draw(in: CGRect(x: (canvasRect.width - size.width) / 2, y: (canvasRect.height - size.height) / 2, width: size.width, height: size.height))
+            let canvasRect = CGRect(origin: .zero, size: input.canvasSize)
+            if let backdrop = input.backdrop {
+                backdrop.draw(at: .zero)
+            } else {
+                input.background.setFill()
+                context.fill(canvasRect)
             }
             // UIKit 渲染上下文已是左上原点、y 向下，DisplayList.draw 直接可用。
-            Self.removingNearWhiteFills(from: list, enabled: ignoresNearWhite).draw(in: context.cgContext)
+            Self.removingNearWhiteFills(from: input.displayList, enabled: input.ignoresNearWhite).draw(in: context.cgContext)
         }
-        renderedImages[id] = image.cgImage
         return image.cgImage
     }
 
+    func storeRenderedImage(_ image: CGImage, for id: EPUBPageID) {
+        if renderedImages[id] == nil {
+            renderedImages[id] = image
+        }
+    }
+
+    /// 渲染并缓存页面位图。预览与落页取同一缓存键，天然是同一份结果。
+    func renderedImage(for id: EPUBPageID, scale: CGFloat,
+                       background: UIColor, backgroundImage: UIImage? = nil) -> CGImage? {
+        if let cached = renderedImages[id] { return cached }
+        guard let input = renderInput(for: id, scale: scale, background: background, backgroundImage: backgroundImage),
+              let cgImage = Self.renderBitmap(input) else { return nil }
+        renderedImages[id] = cgImage
+        return cgImage
+    }
+
     /// 只替换已解析的近白填充色，保留边框、变换、文字、彩色底和图片；原显示列表不变。
-    static func removingNearWhiteFills(from list: DisplayList, enabled: Bool, threshold: CGFloat = 240.0 / 255) -> DisplayList {
+    nonisolated static func removingNearWhiteFills(from list: DisplayList, enabled: Bool, threshold: CGFloat = 240.0 / 255) -> DisplayList {
         guard enabled else { return list }
         return DisplayList(items: list.items.map { item in
             guard case .fill(let fill) = item, !fill.followsTextColor else { return item }

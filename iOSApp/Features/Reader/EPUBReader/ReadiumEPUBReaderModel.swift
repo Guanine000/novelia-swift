@@ -7,10 +7,10 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// MARK: - Readium EPUB 阅读器（实验）
+// MARK: - Readium EPUB 阅读器
 //
 // EPUB 由 Readium 解析，并在 WKWebView 中用 ReadiumCSS 分页；翻页为 Readium 自带的
-// 水平滑动。实验开关也可将 TXT 与在线章节接入同一导航器。
+// 水平滑动。开启 Readium 开关后也可将 TXT 与在线章节接入同一导航器。
 //
 // 进度：本机保存 Readium Locator（JSON）；同时记录整书比例、章节序号与章内比例
 // （chapterOffset 置空）。另一引擎或其他设备按章节 + 章内比例恢复，旧版本按整书比例。
@@ -224,15 +224,20 @@ final class ReadiumEPUBReaderModel: ObservableObject {
 #endif
         isDarkMode = settings.isDark(systemIsDark: systemIsDark)
         do {
-            // 打开前先走原生容器：空 spine 会让 Readium streamer 崩溃，
-            // 缺失／损坏章节会让导航器一直停在加载态，预检把它们变成可读错误。
+            if settings.nativePageCurlEnabled {
+                MetalPageCurlViewController.prewarmPipelineInBackground()
+            }
+            // 打开前先走原生容器预检：空 spine 会让 Readium streamer 崩溃，
+            // 缺失／损坏章节会让导航器一直停在加载态，预检把它们变成可读错误；
+            // 同时并行计算文件哈希，缩短大体积 EPUB 进书等待。
+            async let hashTask: String = Task.detached(priority: .userInitiated) {
+                try FileContentHash.cachedSHA256(url)
+            }.value
             let container = try await EPUBContainer.open(fileURL: url)
             try await container.validateForReadium()
             imageContainer = container
             imageLibrary.attach(container)
-            let hash = try await Task.detached(priority: .utility) {
-                try FileContentHash.sha256(url)
-            }.value
+            let hash = try await hashTask
             bookHash = hash
             reloadStoredStyle()
             isTOCDiagnosticsExpanded = false
@@ -241,7 +246,9 @@ final class ReadiumEPUBReaderModel: ObservableObject {
             self.publication = publication
             bookTitle = publication.metadata.title ?? url.deletingPathExtension().lastPathComponent
             speech.bookTitle = bookTitle
-            if case .success(let positions) = await publication.positions() {
+            async let positionsTask = publication.positions()
+            async let tocTask = publication.tableOfContents()
+            if case .success(let positions) = await positionsTask {
                 positionCount = positions.count
                 let index = ReadiumNavigationIndex(readingOrder: publication.readingOrder, tableOfContents: [])
                 positionsPerResource = positions.reduce(into: [:]) { counts, locator in
@@ -249,7 +256,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
                 }
             }
             var embedded: [ReadiumTOCItem] = []
-            if case .success(let links) = await publication.tableOfContents() {
+            if case .success(let links) = await tocTask {
                 embedded = Self.flatten(links)
             } else {
                 tocReadFailed = true

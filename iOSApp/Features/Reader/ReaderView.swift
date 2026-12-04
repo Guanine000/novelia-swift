@@ -967,7 +967,7 @@ enum ReaderTextChunker {
     }
 }
 
-/// 支持 YueduCoreText 和实验性 Readium 的在线章节。单元序号就是小说章节序号；
+/// 支持 YueduCoreText 和 Readium 的在线章节。单元序号就是小说章节序号；
 /// 阅读进度、服务器阅读历史和书签与滚动模式一样，仍按章节记录。
 private struct OnlinePagedReader: View {
     @EnvironmentObject private var services: AppServices

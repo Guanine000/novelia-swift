@@ -422,7 +422,7 @@ final class EPUBContainer {
         return displayProjection.applyHTML(Self.rewriteEightDigitColors(in: stripped))
     }
 
-    /// Readium 实验引擎打开前的容器预检：确认容器结构、spine 各章节都存在，
+    /// Readium 引擎打开前的容器预检：确认容器结构、spine 各章节都存在，
     /// 且解压数据与中央目录的 CRC／长度一致。只读 spine 文档，不解压图片等资源；
     /// Readium 的 streamer 对空 spine 会崩溃、对缺失或损坏的章节会一直停在加载态，
     /// 先用原生容器把这些情况变成可读的错误说明。

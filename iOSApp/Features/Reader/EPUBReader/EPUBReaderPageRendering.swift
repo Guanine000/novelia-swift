@@ -18,31 +18,51 @@ extension EPUBReaderModel {
         pageBook?.cachedRenderedImage(for: pageID(spineIndex, pageIndex))
     }
 
-    /// 空闲渲染相邻页位图，避免拖动开始/落页提交瞬间同步解码大图造成卡顿。
+    /// 后台线程预渲染相邻页及前方两页位图，避免翻页提交与拖动开始瞬间阻塞主线程。
     private func schedulePrerender(around spineIndex: Int, pageIndex: Int) {
         guard let pageBook, let container = source else { return }
         let background = pageBackground
-        var ids: [EPUBPageID] = [
-            pageID(spineIndex, pageIndex - 1),
+        let bgImage = settings.backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)
+        let scale = displayScale
+        let currentCount = pageCount(spineIndex: spineIndex)
+
+        var immediateIDs: [EPUBPageID] = [
             pageID(spineIndex, pageIndex + 1),
+            pageID(spineIndex, pageIndex - 1),
+        ]
+        var lookaheadIDs: [EPUBPageID] = [
+            pageID(spineIndex, pageIndex + 2),
         ]
         if pageIndex == 0, spineIndex > 0, pageCount(spineIndex: spineIndex - 1) > 0 {
-            ids.append(pageID(spineIndex - 1, pageCount(spineIndex: spineIndex - 1) - 1))
+            immediateIDs.append(pageID(spineIndex - 1, pageCount(spineIndex: spineIndex - 1) - 1))
         }
-        if pageIndex + 1 >= pageCount(spineIndex: spineIndex),
-           spineIndex + 1 < container.chapterCount {
-            ids.append(pageID(spineIndex + 1, 0))
+        if pageIndex + 1 >= currentCount, spineIndex + 1 < container.chapterCount {
+            immediateIDs.append(pageID(spineIndex + 1, 0))
+            lookaheadIDs.append(pageID(spineIndex + 1, 1))
+        } else if pageIndex + 2 >= currentCount, spineIndex + 1 < container.chapterCount {
+            lookaheadIDs.append(pageID(spineIndex + 1, 0))
         }
+
+        let candidates: [(EPUBPageID, Bool)] = immediateIDs.map { ($0, true) } + lookaheadIDs.map { ($0, false) }
         // 只预渲染实际存在的页：章首的“上一页”（-1）与章末的“下一页”永远渲染不出来，
         // 若照样排队，每次失败都会发布变化、触发重绘并再次排队，形成持续占满 CPU 的循环。
-        for id in ids where (0..<pageCount(spineIndex: id.spineIndex)).contains(id.pageIndex)
+        for (id, isImmediate) in candidates where (0..<pageCount(spineIndex: id.spineIndex)).contains(id.pageIndex)
             && !pageBook.isRendered(id) && !scheduledRenders.contains(id) {
+            guard let input = pageBook.renderInput(for: id, scale: scale, background: background, backgroundImage: bgImage) else { continue }
             scheduledRenders.insert(id)
-            Task { [weak self] in
-                guard let self else { return }
-                let image = self.pageBook?.renderedImage(for: id, scale: self.displayScale, background: background, backgroundImage: settings.backgrounds.image(dark: self.isDarkMode, landscape: self.viewportSize.width > self.viewportSize.height))
-                self.scheduledRenders.remove(id)
-                if image != nil { self.objectWillChange.send() }
+            let book = pageBook
+            Task.detached(priority: isImmediate ? .userInitiated : .utility) { [weak self] in
+                let image = EPUBPageBook.renderBitmap(input)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.scheduledRenders.remove(id)
+                    guard self.pageBook === book, let image else { return }
+                    book.storeRenderedImage(image, for: id)
+                    // 仅当紧邻槽位（上一页/下一页）就绪时通知视图刷新；+2 预热页静默入缓存。
+                    if isImmediate {
+                        self.objectWillChange.send()
+                    }
+                }
             }
         }
     }

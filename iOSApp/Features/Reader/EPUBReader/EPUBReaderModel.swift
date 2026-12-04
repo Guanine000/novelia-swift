@@ -510,12 +510,18 @@ final class EPUBReaderModel: ObservableObject {
         EPUBLayoutLog.logger.info("EPUB open started; kind=epub, trace=\(self.traceID, privacy: .public), source=open, mono=\(DiagnosticContext.monotonicMilliseconds(), privacy: .public)")
         defer { logOpenOutcome(stage: stage, start: start, restored: restored) }
         do {
-            let bookHash = try await Task.detached(priority: .utility) {
-                try FileContentHash.sha256(url)
+            if settings.nativePageCurlEnabled {
+                MetalPageCurlViewController.prewarmPipelineInBackground()
+            }
+            // 并行计算文件哈希与打开 EPUB 容器，避免大体积插图本进书时串行等待两次全文件/ZIP I/O。
+            async let hashTask: String = Task.detached(priority: .userInitiated) {
+                try FileContentHash.cachedSHA256(url)
             }.value
+            async let containerTask = EPUBContainer.open(fileURL: url)
+            let bookHash = try await hashTask
             try Task.checkCancellation()
             stage = "container"
-            let container = try await EPUBContainer.open(fileURL: url)
+            let container = try await containerTask
             try Task.checkCancellation()
             container.displayProjection = settings.projection
             self.source = container

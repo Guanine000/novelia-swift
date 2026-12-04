@@ -164,7 +164,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     private var selectionBounds: [CGRect] = []
     fileprivate var longPressGesture: UILongPressGestureRecognizer!
     private var panGesture: UIPanGestureRecognizer!
-    var curlTurnHandler: ((Bool) -> Void)?
+    var curlTurnHandler: ((Bool, CGFloat) -> Void)?
     var curlSelectionHandler: ((Bool) -> Void)?
     var speechTapHandler: (() -> Void)?
     var speakSelectionHandler: ((NSRange) -> Void)?
@@ -327,7 +327,11 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     func setCurlAnimating(_ active: Bool) {
         isAnimating = active
         animatingChangeHandler?(active)
-        layer.opacity = active ? 0 : 1
+        // 仅隐藏跟读高亮层而保持视图可命中，使连点快翻在收尾动画期间也能被捕获并加速衔接。
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        speechLayer.isHidden = active
+        CATransaction.commit()
     }
 
     // MARK: 手势
@@ -410,9 +414,27 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard !isAnimating, !isDragActive else { return }
+        guard !isDragActive else { return }
         let location = gesture.location(in: self)
         let width = max(bounds.width, pageSize.width)
+        let height = max(bounds.height, pageSize.height)
+        if isAnimating {
+            // 仿真卷页动画期间允许连点前后翻页热区，交由容器平滑加速当前动画并衔接下一页。
+            guard let curlTurnHandler else { return }
+            let action = ReaderTapZoneMode.current.action(
+                at: location,
+                in: CGSize(width: width, height: height),
+                isRightToLeft: isRightToLeft
+            )
+            switch action {
+            case .next, .previous:
+                let yRatio = height > 0 ? location.y / height : 0.80
+                curlTurnHandler(action == .next, yRatio)
+            case .menu:
+                break
+            }
+            return
+        }
 
         if selectionInitialRange != nil {
             clearSelection()
@@ -442,7 +464,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
         // 2) 按用户选择的点击翻页热区决定工具栏显隐或前后翻页。
         let action = ReaderTapZoneMode.current.action(
             at: location,
-            in: CGSize(width: width, height: max(bounds.height, pageSize.height)),
+            in: CGSize(width: width, height: height),
             isRightToLeft: isRightToLeft
         )
         switch action {
@@ -453,7 +475,8 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
             let forward = (action == .next)
             guard (canTurnProvider?(forward) ?? false),
                   (forward ? images.next : images.previous) != nil else { blockedTurnHandler?(forward); return }
-            completeTurn(forward: forward)
+            let yRatio = height > 0 ? location.y / height : 0.80
+            completeTurn(forward: forward, touchYRatio: yRatio)
         }
     }
 
@@ -549,8 +572,8 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
 
     /// 吸附到目标页：动画只移动 strip，结束后回调宿主提交新页（宿主用同一 PageID 的
     /// 缓存位图刷新，strip 归零后视觉不变）。
-    private func completeTurn(forward: Bool) {
-        if let curlTurnHandler { curlTurnHandler(forward); return }
+    private func completeTurn(forward: Bool, touchYRatio: CGFloat = 0.80) {
+        if let curlTurnHandler { curlTurnHandler(forward, touchYRatio); return }
         let width = max(bounds.width, pageSize.width)
         isAnimating = true
         animatingChangeHandler?(true)
@@ -681,11 +704,30 @@ extension EPUBPagerUIView: UIEditMenuInteractionDelegate {
 /// SwiftUI 拥有的原生分页宿主。纸面使用全屏坐标，交互视图保留原正文坐标；
 /// 只缓存前/当前/后三张纸，不改变模型的分页结果和进度所有权。
 final class EPUBPagerContainer: UIViewController {
+    private struct ComposedSheetEntry {
+        let source: CGImage
+        let highlights: [EPUBPagerView.PageHighlight]
+        let composed: UIImage
+    }
+
+    private struct SurfaceSignature: Equatable {
+        let size: CGSize
+        let insets: UIEdgeInsets
+        let contentSize: CGSize
+        let color: UIColor
+        let backgroundID: ObjectIdentifier?
+        let scale: CGFloat
+    }
+
     let interaction = EPUBPagerUIView()
     private var pager: MetalPageCurlViewController?
     private var pages: [Int: UIImage] = [:]
+    private var composedCache: [ComposedSheetEntry] = []
+    private var cachedSurfaceSignature: SurfaceSignature?
+    private var cachedBackdrop: UIImage?
     private var input = EPUBPagerView.PageImages(previous: nil, current: nil, next: nil)
     private var deferred: (EPUBPagerView.PageImages, Bool, Bool, UIEdgeInsets, UIColor, UIImage?)?
+    private var pendingTapTurn: (forward: Bool, touchYRatio: CGFloat)?
     private var paperInsets = UIEdgeInsets.zero
     private var paperColor = UIColor.systemBackground
     private var paperBackground: UIImage?
@@ -719,9 +761,14 @@ final class EPUBPagerContainer: UIViewController {
         interaction.configureCurl(curl)
         layoutSurfaces()
         if curl, changed { rebuildSheets() }
+        if curl, let pending = pendingTapTurn {
+            pendingTapTurn = nil
+            turn(forward: pending.forward, touchYRatio: pending.touchYRatio)
+        }
     }
 
     private func installCurl() {
+        MetalPageCurlViewController.prewarmPipelineInBackground()
         let controller = MetalPageCurlViewController()
         controller.showsRestingImage = true
         controller.isRightToLeft = isRightToLeft
@@ -741,7 +788,9 @@ final class EPUBPagerContainer: UIViewController {
         // 迁移 pan 到共同祖先，让正文交互层与纸面共享拖动；等待长按失败避免长按起手微颤被抢断为卷页，已进入选字时由 curlSelectionHandler 禁用。
         view.addGestureRecognizer(controller.panGesture)
         controller.panGesture.require(toFail: interaction.longPressGesture)
-        interaction.curlTurnHandler = { [weak self] in self?.turn(forward: $0) }
+        interaction.curlTurnHandler = { [weak self] forward, touchYRatio in
+            self?.turn(forward: forward, touchYRatio: touchYRatio)
+        }
         interaction.curlSelectionHandler = { [weak controller] selecting in
             controller?.panGesture.isEnabled = !selecting
         }
@@ -749,10 +798,11 @@ final class EPUBPagerContainer: UIViewController {
 
     private func removeCurl() {
         guard let pager else { return }
+        pendingTapTurn = nil
         pager.cancelActiveAnimation()
         if pager.panGesture.view === view { view.removeGestureRecognizer(pager.panGesture) }
         pager.willMove(toParent: nil); pager.view.removeFromSuperview(); pager.removeFromParent()
-        self.pager = nil; pages = [:]; paperSize = .zero
+        self.pager = nil; pages = [:]; composedCache = []; cachedSurfaceSignature = nil; cachedBackdrop = nil; paperSize = .zero
         interaction.curlTurnHandler = nil; interaction.curlSelectionHandler = nil
     }
 
@@ -770,6 +820,7 @@ final class EPUBPagerContainer: UIViewController {
     }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        pendingTapTurn = nil
         pager?.cancelActiveAnimation()
         if turning { finishTurn(completed: false, forward: true) }
     }
@@ -777,29 +828,69 @@ final class EPUBPagerContainer: UIViewController {
     private func rebuildSheets() {
         guard let pager, !turning, view.bounds.width > 0, view.bounds.height > 0 else { return }
         paperSize = view.bounds.size
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let signature = SurfaceSignature(
+            size: view.bounds.size,
+            insets: paperInsets,
+            contentSize: input.size,
+            color: paperColor,
+            backgroundID: paperBackground.map(ObjectIdentifier.init),
+            scale: scale
+        )
+        if signature != cachedSurfaceSignature {
+            cachedSurfaceSignature = signature
+            cachedBackdrop = nil
+            composedCache = []
+        }
+
+        // 复用相邻页已合成的纸面与对应的 Metal GPU 纹理：正常翻页时 3 张纸面仅需重绘新露出的 1 张。
         var result: [Int: UIImage] = [:]
+        var nextCache: [ComposedSheetEntry] = []
+        nextCache.reserveCapacity(3)
         for (slot, image, highlights) in [(-1, input.previous, input.previousHighlights),
                                           (0, input.current, input.currentHighlights),
                                           (1, input.next, input.nextHighlights)] {
             guard let image else { continue }
-            result[slot] = compose(image, highlights: highlights)
+            if let existing = composedCache.first(where: { CFEqual($0.source, image) && $0.highlights == highlights }) {
+                result[slot] = existing.composed
+                nextCache.append(existing)
+            } else {
+                let composed = compose(image, highlights: highlights, scale: scale)
+                result[slot] = composed
+                nextCache.append(ComposedSheetEntry(source: image, highlights: highlights, composed: composed))
+            }
         }
+        composedCache = nextCache
         pages = result
         pager.backPaperColor = paperColor
         pager.isDarkMode = traitCollection.userInterfaceStyle == .dark
         pager.setImages(previous: result[-1], current: result[0], next: result[1])
     }
-    private func compose(_ image: CGImage, highlights: [EPUBPagerView.PageHighlight]) -> UIImage {
+
+    private func paperBackdrop(scale: CGFloat) -> UIImage {
+        if let cachedBackdrop { return cachedBackdrop }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = view.window?.screen.scale ?? UIScreen.main.scale
+        format.scale = scale
         format.opaque = true
-        return UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { context in
+        let backdrop = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { context in
             paperColor.setFill(); context.fill(view.bounds)
             if let background = paperBackground {
-                let scale = max(view.bounds.width / background.size.width, view.bounds.height / background.size.height)
-                let size = CGSize(width: background.size.width * scale, height: background.size.height * scale)
-                background.draw(in: CGRect(x: (view.bounds.width-size.width)/2, y: (view.bounds.height-size.height)/2, width: size.width, height: size.height))
+                let bgScale = max(view.bounds.width / background.size.width, view.bounds.height / background.size.height)
+                let size = CGSize(width: background.size.width * bgScale, height: background.size.height * bgScale)
+                background.draw(in: CGRect(x: (view.bounds.width - size.width) / 2, y: (view.bounds.height - size.height) / 2, width: size.width, height: size.height))
             }
+        }
+        cachedBackdrop = backdrop
+        return backdrop
+    }
+
+    private func compose(_ image: CGImage, highlights: [EPUBPagerView.PageHighlight], scale: CGFloat) -> UIImage {
+        let backdrop = paperBackdrop(scale: scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            backdrop.draw(at: .zero)
             // 延展位图最外侧的背景像素，避免书籍彩色扉页或自定义背景在安全区出现异色带。
             let x = paperInsets.left, y = paperInsets.top
             let w = input.size.width, h = input.size.height
@@ -839,15 +930,25 @@ final class EPUBPagerContainer: UIViewController {
         if completed {
             staleCurrent = input.current; awaitingCommit = true
             interaction.commitHandler?(forward)
-        } else { rebuildSheets() }
+        } else {
+            // 取消拖动时三页内容并未改变，pager 已恢复 restingImage，无需重绘或重传纹理。
+            pendingTapTurn = nil
+        }
         if let deferred {
             self.deferred = nil
             update(images: deferred.0, curl: deferred.1, isRightToLeft: deferred.2, insets: deferred.3, color: deferred.4, background: deferred.5)
         }
     }
-    private func turn(forward: Bool) {
-        guard !turning, !awaitingCommit else { return }
-        guard let pager, pager.turn(forward: forward) else {
+    private func turn(forward: Bool, touchYRatio: CGFloat = 0.80) {
+        if turning || awaitingCommit {
+            // 非交互式翻页动画期间连点：保留最多 1 次后续翻页意图，并平滑加速当前收尾动画。
+            if let pager, !pager.isInteractiveDragging {
+                pendingTapTurn = (forward, touchYRatio)
+                pager.accelerateAnimationIfNeeded(remainingCap: 0.09)
+            }
+            return
+        }
+        guard let pager, pager.turn(forward: forward, touchYRatio: touchYRatio) else {
             interaction.blockedTurnHandler?(forward)
             return
         }

@@ -673,7 +673,11 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         guard available, navigator?.currentSelection == nil else { return false }
         // 回放排队方向不算新的用户输入，否则停手后的队列会被自己续命。
         if !isReplay { lastInputAt = CACurrentMediaTime() }
-        guard !turning else { enqueueTurn(forward); return true }
+        guard !turning else {
+            enqueueTurn(forward)
+            pager.accelerateAnimationIfNeeded(remainingCap: 0.09)
+            return true
+        }
         // 首个真实 Locator 尚未到达时两个键都为 nil，不代表已经准备好，必须保留首次操作。
         guard let key, preparedKey == key, work == nil else {
             enqueueTurn(forward); failedKey = nil; refresh(); return true

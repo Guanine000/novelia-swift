@@ -84,7 +84,9 @@ struct DownloadedWebNovelTXTReader: View {
             TXTChapterAdjustmentView(url: url, rules: rules) { adjustmentRevision += 1 }
         }
         .task(id: url) {
-            let hash = try? await Task.detached { try FileContentHash.sha256(url) }.value
+            let hash = try? await Task.detached(priority: .userInitiated) {
+                try FileContentHash.cachedSHA256(url)
+            }.value
             guard !Task.isCancelled else { return }
             let id = "txt:" + (hash ?? url.lastPathComponent)
             settings.activateBook(id); preferenceID = id
@@ -589,7 +591,7 @@ struct DownloadedWebNovelTXTReader: View {
     }
 }
 
-/// 支持 YueduCoreText 和实验性 Readium 排版的 TXT。长章节拆分为单元；阅读位置
+/// 支持 YueduCoreText 和 Readium 排版的 TXT。长章节拆分为单元；阅读位置
 /// 按文件内容（SHA-256）保存为单元序号 + 文本偏移量。
 private struct TXTPagedReader: View {
     @EnvironmentObject private var settings: ReaderSettings

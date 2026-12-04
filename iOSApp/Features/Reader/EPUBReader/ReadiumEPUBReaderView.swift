@@ -2,7 +2,7 @@ import ReadiumNavigator
 import SwiftUI
 import UIKit
 
-// MARK: - Readium EPUB 阅读界面（实验）
+// MARK: - Readium EPUB 阅读界面
 //
 // 外观与 EPUBReaderView 一致：全屏正文、覆盖式顶栏与底栏、点击中部显隐工具栏、
 // 左右边缘点击或横向滑动翻页，可选 Readium 自带平移或系统仿真卷页。
@@ -348,7 +348,7 @@ private struct ReadiumEPUBReaderViewContent: View {
             bookTitle: model.bookTitle.isEmpty ? "阅读器" : model.bookTitle,
             chapterTitle: model.currentChapterTitle,
             titleTrailer: {
-                // 在线分页仍需区分实验引擎，标识随章节名一起放进顶栏。
+                // 在线分页仍需区分引擎，标识随章节名一起放进顶栏。
                 if textBook != nil { engineBadge }
             },
             menu: {
@@ -435,7 +435,7 @@ private struct ReadiumEPUBReaderViewContent: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(NoveliaStyle.brandGreen.opacity(0.18), in: Capsule())
-            .accessibilityLabel("Readium 实验引擎")
+            .accessibilityLabel("Readium 引擎")
     }
 
     // MARK: 底栏

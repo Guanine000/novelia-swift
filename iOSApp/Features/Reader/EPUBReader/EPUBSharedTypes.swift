@@ -44,7 +44,7 @@ enum EPUBWritingDirectionOption: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// 分页阅读器的排版样式；同时由默认引擎（YueduCoreText）与实验性 Readium 消费。
+/// 分页阅读器的排版样式；同时由默认引擎（YueduCoreText）与 Readium 消费。
 /// 字段按旧存储键兼容持久化，新增字段一律使用可缺省值。
 struct EPUBReaderStyle: Codable, Equatable {
     var doublePage: Bool? = false
@@ -622,7 +622,7 @@ struct EPUBReaderHost: View {
     var onReachedEnd: (() -> Void)? = nil
     var accessory: AnyView? = nil
     @State private var resolvedURL: URL?
-    /// 实验：EPUB 改由 Readium（WKWebView）排版。iOS 15 目标没有原生分页，固定走 Readium。
+    /// EPUB 改由 Readium（WKWebView）排版。iOS 15 目标没有原生分页，固定走 Readium。
     #if !NOVELIA_READIUM_ONLY
     @AppStorage(SettingsKey.readerEPUBReadium) private var usesReadium = false
     #endif
@@ -666,8 +666,15 @@ struct EPUBReaderHost: View {
                 if let debugBookURL {
                     resolvedURL = debugBookURL
                 } else if let initialURL {
-                    let hash = try? await Task.detached { try FileContentHash.sha256(initialURL) }.value
-                    let id = webContext?.bookKey ?? hash.map { "epub:\($0)" } ?? "file:\(initialURL.lastPathComponent)"
+                    let id: String
+                    if let webKey = webContext?.bookKey {
+                        id = webKey
+                    } else {
+                        let hash = try? await Task.detached(priority: .userInitiated) {
+                            try FileContentHash.cachedSHA256(initialURL)
+                        }.value
+                        id = hash.map { "epub:\($0)" } ?? "file:\(initialURL.lastPathComponent)"
+                    }
                     settings.activateBook(id); preferenceID = id
                     resolvedURL = initialURL
                 } else {
