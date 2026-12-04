@@ -94,6 +94,13 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private enum AheadResult { case page(ReadiumCurlSheet), boundary }
     /// 三张基础纸面之外，沿阅读方向预热一张；独立任务不锁住正文或发布进度。
     private var ahead: (key: String, forward: Bool, configuration: String, task: Task<AheadResult?, Never>)?
+    private var isLookaheadRunning = false
+    /// 影子导航器空闲回收定时器：当前页、邻页与预热页均已静态截图完成后，若长时间无翻页则释放隐藏的第二个 WKWebView，
+    /// 保留已有静态纸面，下次翻页时再后台按需重建，避免常驻额外 WebContent 进程内存。
+    private static let snapshotIdleTimeoutNanoseconds: UInt64 = 45_000_000_000
+    private var snapshotIdleReclaimTask: Task<Void, Never>?
+    private var memoryWarningObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
     private var preferredForward = true
     private var renderingConfiguration: String? {
         guard let model, let navigator else { return nil }
@@ -192,7 +199,25 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         speechObservation = model?.speech.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refresh() }
         }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reclaimSnapshotNavigator(cancelRunningLookahead: true, clearBackdrop: true)
+            }
+        }
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reclaimSnapshotNavigator(cancelRunningLookahead: true, clearBackdrop: false)
+            }
+        }
         setPansReady(false)
+    }
+    deinit {
+        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -230,6 +255,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isDisappeared = true
+        cancelSnapshotIdleReclaim()
         clearQueuedTurns()
         firstPagePresentation?.cancel(); firstPagePresentation = nil; firstPresentedKey = nil
         ahead?.task.cancel()
@@ -250,6 +276,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     }
 
     func detach() {
+        cancelSnapshotIdleReclaim()
+        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver); self.memoryWarningObserver = nil }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver); self.backgroundObserver = nil }
         clearQueuedTurns()
         firstPagePresentation?.cancel(); firstPagePresentation = nil; firstPresentedKey = nil
         enabled = false
@@ -358,6 +387,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     }
 
     private func prepare(key: String) async {
+        cancelSnapshotIdleReclaim()
         guard let model, let host, let real = navigator else { work = nil; return }
         // 显示可能领先于真实导航器；准备会截取真实当前页，必须先收敛到屏幕上的页。
         guard await drainCurlCommits() else {
@@ -718,6 +748,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             return
         }
         transaction = token; turning = true
+        cancelSnapshotIdleReclaim()
         turnBeganAt = CACurrentMediaTime()
         preferredForward = forward
 #if DEBUG
@@ -737,14 +768,22 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     }
     private func startLookahead(forward: Bool) {
         guard available, let originKey = preparedKey, originKey == key,
-              let configuration = renderingConfiguration, let snapshotNav = snapshotNavigator,
+              let configuration = renderingConfiguration,
               let origin = sheets[0], let model else { return }
         let target = sheets[forward ? 1 : -1]
         if let ahead, ahead.key == originKey, ahead.forward == forward, ahead.configuration == configuration, !ahead.task.isCancelled { return }
+        cancelSnapshotIdleReclaim()
         let previous = ahead?.task
         previous?.cancel()
+        isLookaheadRunning = true
         let task = Task { @MainActor [weak self] () -> AheadResult? in
             guard let self else { return nil }
+            defer {
+                self.isLookaheadRunning = false
+                if !Task.isCancelled {
+                    self.scheduleSnapshotIdleReclaim()
+                }
+            }
             // 上一轮预热正常结束时，影子导航器已停在本次目标页；由 prefetch 的位置比对决定
             // 是否回位即可。只有上一轮被取消/失败导致落点不明时才强制回位，避免每页多一次
             // go + 稳定采样。
@@ -753,6 +792,12 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             do {
                 try Task.checkCancellation()
                 guard self.available, self.renderingConfiguration == configuration, originKey == self.key else { return nil }
+                // 若影子导航器此前已因空闲/后台/内存警告回收，此处在后台按需重建，不阻塞本次已就绪的纸面翻页。
+                let needsWarmup = self.snapshotNavigator == nil || self.snapshotConfiguration != configuration
+                guard let snapshotNav = try self.attachSnapshotNavigator(configuration: configuration) else { return nil }
+                if needsWarmup {
+                    try await self.waitForPage(in: snapshotNav, maximumAttempts: 1000)
+                }
                 var filledSide = false
                 for side in [!forward, forward] where !self.resolvedDirections.contains(side) {
                     if self.turning { break }
@@ -769,7 +814,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                         try await Task.sleep(nanoseconds: 2_000_000)
                         movedSnapshot = false
                     } else {
-                        let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: origin.location, forward: side, resetOrigin: filledSide || !previousLanded)
+                        let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: origin.location, forward: side, resetOrigin: filledSide || !previousLanded || needsWarmup)
                         if let location {
                             try await self.waitForPage(in: snapshotNav)
                             page = ReadiumCurlSheet(slot: side ? 1 : -1, image: try await self.snapshot(in: snapshotNav), location: location)
@@ -790,7 +835,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     if movedSnapshot { filledSide = true }
                 }
                 guard let target else { return .boundary }
-                guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: target.location, forward: forward, resetOrigin: filledSide || !previousLanded) else {
+                guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: target.location, forward: forward, resetOrigin: filledSide || !previousLanded || needsWarmup) else {
                     try Task.checkCancellation()
                     return .boundary
                 }
@@ -910,6 +955,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         model?.endCurlPreview(session)
         transaction = nil
         updatePaperVisibility()
+        if !isLookaheadRunning {
+            scheduleSnapshotIdleReclaim()
+        }
     }
     /// 提交失败：停掉流水线，回到最后一个已提交页并重新准备，不让阅读器进入 failed。
     /// 连续失败说明卷页与真实导航器的位置已经对不上，继续重试只会反复吞掉翻页意图，
@@ -974,14 +1022,77 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private static func samePage(_ lhs: Locator, _ rhs: Locator) -> Bool {
         lhs.href == rhs.href && abs((lhs.locations.progression ?? 0) - (rhs.locations.progression ?? 0)) < 0.0000001
     }
-    private func discardSnapshot() {
-        ahead?.task.cancel(); ahead = nil
+    private func attachSnapshotNavigator(configuration: String) throws -> EPUBNavigatorViewController? {
+        guard let model, let host, let real = navigator else { return nil }
+        if let existing = snapshotNavigator, snapshotConfiguration == configuration {
+            return existing
+        }
+        detachSnapshotNavigatorOnly()
+        guard let created = try model.makeCurlSnapshotNavigator() else { return nil }
+        snapshotNavigator = created
+        snapshotConfiguration = configuration
+        host.addChild(created)
+        host.view.insertSubview(created.view, belowSubview: real.view)
+        created.view.frame = real.view.frame
+        // 真实正文有透明区域，预取层不能从后面露出；遮罩不影响 WebKit 的内容快照。
+        created.view.layer.mask = CALayer()
+        created.view.isUserInteractionEnabled = false
+        created.didMove(toParent: host)
+        return created
+    }
+
+    private func detachSnapshotNavigatorOnly() {
         if let snapshotNavigator {
             snapshotNavigator.willMove(toParent: nil)
             snapshotNavigator.view.removeFromSuperview()
             snapshotNavigator.removeFromParent()
         }
-        snapshotNavigator = nil; snapshotConfiguration = nil
+        snapshotNavigator = nil
+        snapshotConfiguration = nil
+    }
+
+    private func cancelSnapshotIdleReclaim() {
+        snapshotIdleReclaimTask?.cancel()
+        snapshotIdleReclaimTask = nil
+    }
+
+    private func scheduleSnapshotIdleReclaim() {
+        cancelSnapshotIdleReclaim()
+        guard snapshotNavigator != nil, !turning, work == nil, commitTask == nil,
+              pendingCommits.isEmpty, queuedDirections.isEmpty, !isLookaheadRunning else { return }
+        snapshotIdleReclaimTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: Self.snapshotIdleTimeoutNanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.reclaimSnapshotNavigator(cancelRunningLookahead: false, clearBackdrop: false)
+        }
+    }
+
+    /// 仅回收隐藏的影子导航器以释放 WebKit 内存，保留已截取的 `sheets` 与已完成的 `ahead` 快照；
+    /// 下次翻页时前两页仍可瞬时卷起，同时由 `startLookahead` 在后台按需重建影子导航器。
+    private func reclaimSnapshotNavigator(cancelRunningLookahead: Bool, clearBackdrop: Bool) {
+        cancelSnapshotIdleReclaim()
+        guard snapshotNavigator != nil || clearBackdrop else { return }
+        guard !turning, work == nil, commitTask == nil, pendingCommits.isEmpty, queuedDirections.isEmpty else { return }
+        if isLookaheadRunning {
+            guard cancelRunningLookahead else { return }
+            ahead?.task.cancel()
+            ahead = nil
+            isLookaheadRunning = false
+        }
+        detachSnapshotNavigatorOnly()
+        if clearBackdrop {
+            cachedPaperBackdrop = nil
+        }
+    }
+
+    private func discardSnapshot() {
+        cancelSnapshotIdleReclaim()
+        ahead?.task.cancel(); ahead = nil; isLookaheadRunning = false
+        detachSnapshotNavigatorOnly()
         readyWebURLs.removeAllObjects()
         cachedPaperBackdrop = nil
     }
