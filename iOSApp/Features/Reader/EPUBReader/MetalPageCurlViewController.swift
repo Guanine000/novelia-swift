@@ -37,6 +37,22 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     var onTurnWillBegin: ((Bool) -> Void)?
     var onTurnDidFinish: ((Bool, Bool) -> Void)?
 
+    /// Metal 管线在本进程是否可用。`SharedMetalResources.build()` 在设备不支持、着色器编译
+    /// 或管线构建失败时返回 nil，此时 `setupMetal()` 静默返回、`metalView` 为 nil：
+    /// 动画照常推进、回调照常触发，但屏幕上不会绘制任何像素。
+    /// 宿主必须用它决定是否启用卷页，否则会出现「位置已提交而画面未翻动」的静默吞页。
+    ///
+    /// 必须是静态判断而不是读实例的 `metalView`：`metalView` 要到 `viewDidLoad` 才赋值，
+    /// 而宿主（如 `EPUBPagerContainer.installCurl`）在刚 init 完就可能需要决定是否安装，
+    /// 此时读实例值恒为 nil，会让卷页在所有设备上都装不上。
+    ///
+    /// 注意不要用它拒绝单次 `turn`：原生引擎把 `turn` 返回 false 当作「到末尾」处理，
+    /// 拒绝会让翻页彻底失效；正确做法是宿主整体停用卷页并改用自己的翻页实现。
+    static var isMetalAvailable: Bool { SharedMetalResources.shared() != nil }
+
+    /// 本实例是否已完成 Metal 初始化（`viewDidLoad` 之后才可靠）。
+    var isRenderingAvailable: Bool { metalView != nil }
+
     private(set) lazy var panGesture: UIPanGestureRecognizer = {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1

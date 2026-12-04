@@ -390,6 +390,14 @@ final class ReadiumGestureProbe: NSObject, UIGestureRecognizerDelegate {
 extension ReadiumEPUBReaderModel {
     var curlRightToLeft: Bool { navigator?.settings.readingProgression == .rtl }
     func curlForward(atRightEdge right: Bool) -> Bool { right != curlRightToLeft }
+
+    /// 仿真翻页当前书是否可用。竖排书被 Readium 强制为滚动（CSS 多栏不支持竖排分页），
+    /// `ReadiumPageCurlController.available` 恒为 false；开关若仍可点，用户只会看到「开了没反应」。
+    /// 导航器尚未建立时按可用处理，避免开书瞬间设置项闪烁成不可用。
+    var supportsPageCurl: Bool {
+        guard let navigator else { return true }
+        return navigator.settings.verticalText == false && navigator.settings.scroll == false
+    }
     var curlPaperColor: UIColor {
         UIColor(settings.backgrounds.color(dark: isDarkMode,
             fallback: settings.appearance.background(system: isDarkMode ? .dark : .light)))
@@ -601,6 +609,7 @@ extension ReadiumEPUBReaderModel {
 
     /// 取消预取或手势只释放事务；真实导航器始终保留原页。只有明确落页才导航并发布一次位置。
     /// 成功时返回落页后稳定的 Locator，取消或失败返回 nil。
+    /// 注意：现有调用方全部传 `target: nil`（只释放事务、不落页），真实落页走 `commitCurlPreview`。
     @discardableResult
     func finishCurlPreview(_ transaction: UUID, target: Locator?, forward: Bool = true) async -> Locator? {
         guard let preview = curlPreview, preview.id == transaction else { return nil }
@@ -617,7 +626,10 @@ extension ReadiumEPUBReaderModel {
         curlPreview = nil; curlBusy = false
         guard self.navigator === navigator else { return nil }
         guard restored else {
-            status = .failed("仿真翻页无法恢复阅读位置，请重新打开阅读器。")
+            // 位置恢复失败时正文与进度都还在，只是卷页不可信：停用卷页并告知用户，
+            // 不把整个 model 置为 failed（那会要求用户重开阅读器，丢掉当前会话）。
+            curlSuspended = true
+            curlError = "仿真翻页无法恢复阅读位置，已停用并改用跟手平移；当前阅读进度不受影响，重新打开阅读器后可再次尝试。"
             return nil
         }
         if target != nil {

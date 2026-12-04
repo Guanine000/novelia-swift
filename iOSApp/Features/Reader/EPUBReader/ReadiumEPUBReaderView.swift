@@ -221,7 +221,8 @@ private struct ReadiumEPUBReaderViewContent: View {
             if phase != .active { model.speech.flushResumePoint() }
             if phase != .background { model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
         }
-        .alert("无法准备仿真翻页", isPresented: Binding(get: { model.curlError != nil }, set: { if !$0 { model.curlError = nil } })) {
+        .alert(model.curlSuspended ? "已停用仿真翻页" : "无法准备仿真翻页",
+               isPresented: Binding(get: { model.curlError != nil }, set: { if !$0 { model.curlError = nil } })) {
             Button("好") { model.curlError = nil }
         } message: { Text(model.curlError ?? "") }
         .onValueChange(of: settings.fontSize) { _, _ in model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
@@ -610,7 +611,7 @@ private struct ReadiumEPUBReaderViewContent: View {
                                  model.applyStyle(fallback)
                              }
                          },
-                         onMarkIssue: { model.markIssue() }, supportsReadiumPageTurn: true)
+                         onMarkIssue: { model.markIssue() }, supportsReadiumPageTurn: model.supportsPageCurl)
     }
 }
 

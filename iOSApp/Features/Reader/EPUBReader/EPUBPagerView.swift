@@ -758,7 +758,9 @@ final class EPUBPagerContainer: UIViewController {
         if !curl { removeCurl() }
         pager?.isRightToLeft = isRightToLeft
         interaction.apply(images: images)
-        interaction.configureCurl(curl)
+        // 以 pager 是否真正装上为准：Metal 不可用时 installCurl 会放弃安装，
+        // 此时必须让交互层继续用普通 strip 翻页，否则位图被隐藏而纸面无人绘制。
+        interaction.configureCurl(curl && pager != nil)
         layoutSurfaces()
         if curl, changed { rebuildSheets() }
         if curl, let pending = pendingTapTurn {
@@ -768,6 +770,10 @@ final class EPUBPagerContainer: UIViewController {
     }
 
     private func installCurl() {
+        // 用静态判断：此时控制器尚未加载视图，读实例的 metalView 恒为 nil。
+        // 管线不可用时放弃安装，让 interaction 继续用普通 strip 翻页；
+        // 否则动画空转但回调照常触发，会把页码提交出去而屏幕不翻动。
+        guard MetalPageCurlViewController.isMetalAvailable else { return }
         MetalPageCurlViewController.prewarmPipelineInBackground()
         let controller = MetalPageCurlViewController()
         controller.showsRestingImage = true

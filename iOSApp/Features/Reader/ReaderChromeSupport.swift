@@ -564,6 +564,12 @@ struct ReaderStyleSheet: View {
                         .accessibilityIdentifier("reader-readium-page-turn")
                         Text("即时生效。朗读会话期间保持实时滑动，停止朗读后恢复仿真翻页。")
                             .font(.caption).foregroundStyle(.secondary)
+                    } else if !supportsNativePageTurn {
+                        // 仅 Readium 引擎且当前书不可用时提示（竖排书被 Readium 强制滚动，
+                        // 仿真翻页无法准备）。原生引擎本就不提供这个 Picker，不能显示这行说明。
+                        Text("本书为竖排排版，仿真翻页不可用，始终使用跟手平移。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("reader-readium-page-turn-unavailable")
                     }
                     Toggle("双页模式", isOn: Binding(get: { draftStyle.doublePage == true }, set: { draftStyle.doublePage = $0 }))
                     Text("每次显示两页；横屏或 iPad 上阅读更舒适。章节末尾不足两页时保留空白页。")

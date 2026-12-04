@@ -110,6 +110,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private var pendingCommits: [(target: Locator, forward: Bool)] = []
     private var commitTask: Task<Void, Never>?
     private var lastCommitted: Locator?
+    /// 连续提交失败次数；成功提交一次即清零。达到阈值说明卷页与真实位置已对不上。
+    private var commitFailures = 0
     private var cancelling = false
     /// 最近一次用户翻页输入与当前动画开始时刻。只有动画期间仍有新输入才继续消费队列，
     /// 用户停手后不再把之前存下的方向逐页播完。
@@ -262,8 +264,13 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
 
     func configure(enabled: Bool) { self.enabled = enabled; refresh() }
 
+    /// Metal 管线不可用时卷页必须整体停用：此时 `pager` 的动画与回调仍会推进，
+    /// 若继续放行，位置会被提交而屏幕不翻动（静默吞页）。停用后横向滑动自然回到宿主跟手平移。
+    /// 用静态判断而非实例的 `metalView`：后者要到 `viewDidLoad` 才赋值。
+    private var renderingAvailable: Bool { MetalPageCurlViewController.isMetalAvailable }
+
     private var available: Bool {
-        enabled && !isDisappeared && !isRotating && cancellationDepth == 0 && model?.status == .ready && model?.speech.isActive == false && navigator?.settings.scroll == false
+        enabled && renderingAvailable && model?.curlSuspended == false && !isDisappeared && !isRotating && cancellationDepth == 0 && model?.status == .ready && model?.speech.isActive == false && navigator?.settings.scroll == false
     }
     private var key: String? {
         guard let model, let location = displayLocation ?? model.locator, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
@@ -360,7 +367,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             displayLocation = model.locator
             preparedKey = nil; failedKey = nil; carried = nil; resolvedDirections = []
             model.curlReady = false
-            refresh()
+            // 与 failCommit 同样计数：这条准备路径的提交失败此前不会停用卷页，会无限重试。
+            failCommit()
             return
         }
 #if DEBUG
@@ -879,6 +887,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 }
                 self.pendingCommits.removeFirst()
                 self.lastCommitted = actual
+                self.commitFailures = 0
                 self.updatePaperVisibility()
                 self.performQueuedTurn()
             }
@@ -903,7 +912,10 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         updatePaperVisibility()
     }
     /// 提交失败：停掉流水线，回到最后一个已提交页并重新准备，不让阅读器进入 failed。
+    /// 连续失败说明卷页与真实导航器的位置已经对不上，继续重试只会反复吞掉翻页意图，
+    /// 因此第二次失败即在本会话停用卷页、交回跟手平移（不改写用户偏好，重开后重新尝试）。
     private func failCommit() {
+        commitFailures += 1
         pendingCommits.removeAll()
         clearQueuedTurns()
         if let session = transaction { model?.endCurlPreview(session) }
@@ -911,7 +923,12 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         displayLocation = model?.locator
         preparedKey = nil; carried = nil; resolvedDirections = []
         discardSnapshot()
-        model?.curlError = "暂时无法提交翻页位置，请稍后重试。"
+        if commitFailures >= 2 {
+            model?.curlSuspended = true
+            model?.curlError = "仿真翻页连续无法提交位置，已停用并改用跟手平移；当前阅读进度不受影响，重新打开阅读器后可再次尝试。"
+        } else {
+            model?.curlError = "暂时无法提交翻页位置，请稍后重试。"
+        }
         refresh()
     }
     /// 准备或取消前把显示页提交到真实导航器；提交失败时返回 false，由调用方回退。
