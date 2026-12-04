@@ -103,6 +103,7 @@ enum NovelFileTransferProgress: Equatable, Sendable {
 /// 观察者只属于本次整本请求。服务替身和普通 URLSession 可以没有逐字节事件。
 enum NovelFileTransferObservation {
     @TaskLocal static var observer: (@Sendable (NovelFileTransferProgress) -> Void)?
+    @TaskLocal static var diagnosticTrace: String?
 
     @MainActor
     static func observe(

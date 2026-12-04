@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// 收敛关于信息、更新开关、开源许可与诊断日志，采用统一纸面卡片风格。
 struct AboutAndDiagnosticsView: View {
     @AppStorage(NoveliaUpdateStore.enabledKey) private var checksUpdates = true
+    @AppStorage(SettingsKey.networkECHEnabled) private var echEnabled = false
     @AppStorage(ReaderDebugOptions.showsTOCDiagnosticsKey) private var showsTOCDiagnostics = false
     #if !NOVELIA_READIUM_ONLY
     @AppStorage(SettingsKey.readerEPUBReadium) private var epubUsesReadium = false
@@ -156,6 +157,7 @@ struct AboutAndDiagnosticsView: View {
         let summary = ApplicationLogExporter.EnvironmentSummary(
             readerEngine: readerEngine,
             webDAVEnabled: services.local.sync.isEnabled,
+            echEnabled: echEnabled,
             aiEnabled: aiConfig.isEnabled,
             aiFormat: aiConfig.requestFormat.rawValue
         )
@@ -178,6 +180,7 @@ private enum ApplicationLogExporter {
     struct EnvironmentSummary: Sendable {
         let readerEngine: String
         let webDAVEnabled: Bool
+        let echEnabled: Bool
         let aiEnabled: Bool
         let aiFormat: String
     }
@@ -186,25 +189,27 @@ private enum ApplicationLogExporter {
         let startDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? .distantPast
         let now = Date()
         let journal = DiagnosticJournal.shared
-        journal.flush()
+        let persistedEntries = journal.entries(since: startDate)
         let logEntries: [OSLogEntryLog]
-        let persistedEntries: [DiagnosticJournalEntry]
         do {
             let store = try OSLogStore(scope: .currentProcessIdentifier)
             let entries = try store.getEntries(at: store.position(date: startDate))
             logEntries = entries.compactMap { $0 as? OSLogEntryLog }.filter { $0.subsystem == ShareableLogPolicy.subsystem }
-            // OSLogStore 成功时，当前启动从系统日志读取，持久化文件只补充以前启动，避免重复。
-            // 但空结果通常表示当前进程日志不可见；此时改用 journal，避免导出空日志。
-            persistedEntries = logEntries.isEmpty
-                ? journal.entries(since: startDate)
-                : journal.entries(since: startDate, excludingLaunch: journal.launch)
         } catch {
-            // 系统日志权限、容器状态或 OSLogStore 初始化失败时，持久化文件仍是完整的分享来源。
             logEntries = []
-            persistedEntries = journal.entries(since: startDate)
         }
+        let systemEvents = logEntries.compactMap { entry -> DiagnosticJournalEntry? in
+            guard let message = ShareableLogPolicy.message(
+                subsystem: entry.subsystem, category: entry.category, text: entry.composedMessage
+            ) else { return nil }
+            return DiagnosticJournalEntry(date: entry.date, launch: journal.launch, level: levelName(entry.level),
+                                          category: entry.category, message: message)
+        }
+        let mergedEntries = DiagnosticJournal.supplement(
+            persisted: persistedEntries, currentSystemEvents: systemEvents, launch: journal.launch
+        )
         var launchSections: [(label: String, lines: [ShareableLogLine])] = []
-        for entry in persistedEntries {
+        for entry in mergedEntries {
             let line = ShareableLogLine(secondsAgo: max(0, Int(now.timeIntervalSince(entry.date))),
                                         level: entry.level, category: entry.category, message: entry.message)
             let label = "Launch \(entry.launch) (\(entry.launch == journal.launch ? "current" : "previous"))"
@@ -214,34 +219,26 @@ private enum ApplicationLogExporter {
                 launchSections.append((label: label, lines: [line]))
             }
         }
-        let current = logEntries.compactMap { entry -> ShareableLogLine? in
-            guard let message = ShareableLogPolicy.message(
-                subsystem: entry.subsystem, category: entry.category, text: entry.composedMessage
-            ) else { return nil }
-            return ShareableLogLine(secondsAgo: max(0, Int(now.timeIntervalSince(entry.date))),
-                                    level: levelName(entry.level), category: entry.category, message: message)
-        }
-        if !current.isEmpty {
-            launchSections.append((label: "Launch \(journal.launch) (current)", lines: current))
-        }
         // 按分类分配有界预算后，再按启动批次分段并合并连续重复记录。
         let bounded = boundedSections(launchSections, maxLines: 10_000, reservedPerCategory: 100)
         let messages = ShareableLogAggregator.collapseByLaunch(bounded)
-        let txtDiagnosticCount = logEntries.filter { $0.category == "txt" }.count
-            + persistedEntries.filter { $0.category == "txt" }.count
+        let txtDiagnosticCount = mergedEntries.filter { $0.category == "txt" }.count
+        let downloadEvents = mergedEntries.filter { $0.category == "novel-download" }
+        let downloadErrors = downloadEvents.filter { $0.level == "error" || $0.level == "fault" }.count
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
         var lines = [
             "Novelia iOS 应用诊断日志（隐私过滤版）",
             "版本：\(version) (\(build))",
             "系统：\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)（\(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")）",
-            "配置摘要：阅读引擎=\(summary.readerEngine)，WebDAV=\(summary.webDAVEnabled ? "开启" : "关闭")，AI=\(summary.aiEnabled ? "开启(\(summary.aiFormat))" : "关闭")",
-            "范围：最近 7 天；优先读取本次启动的系统日志并以 App 诊断文件补充以前启动；若系统日志不可读则全部从 App 诊断文件读取；按启动批次分段，连续重复事件合并为一行并标注 (×次数)",
+            "配置摘要：阅读引擎=\(summary.readerEngine)，ECH=\(summary.echEnabled ? "开启" : "关闭")，WebDAV=\(summary.webDAVEnabled ? "开启" : "关闭")，AI=\(summary.aiEnabled ? "开启(\(summary.aiFormat))" : "关闭")",
+            "范围：最近 7 天；保留本次与以前启动的 App 诊断文件，并补充本次启动的系统日志；按启动批次分段，连续重复事件合并为一行并标注 (×次数)",
             "持久化诊断记录：\(persistedEntries.count)",
-            "本次启动读取的应用事件：\(logEntries.count)；通过隐私过滤：\(current.count)；有界折叠后行数：\(messages.count)",
-            "省略未经审查的应用事件：\(logEntries.count - current.count)",
+            "本次启动读取的应用事件：\(logEntries.count)；通过隐私过滤：\(systemEvents.count)；有界折叠后行数：\(messages.count)",
+            "省略未经审查的应用事件：\(logEntries.count - systemEvents.count)",
             "不包含系统／框架日志；仅导出已审查的诊断格式，时间为距导出时的秒数。",
             "已读取的 TXT 导入 / 解码 / 分章事件数：\(txtDiagnosticCount)",
+            "整本下载诊断事件：\(downloadEvents.count)，错误：\(downloadErrors)",
             ""
         ]
         lines.append(contentsOf: messages.isEmpty ? ["没有符合隐私过滤规则的应用诊断事件。"] : messages)

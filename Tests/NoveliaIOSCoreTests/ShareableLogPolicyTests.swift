@@ -244,6 +244,20 @@ final class ReaderDiagnosticMessageTests: XCTestCase {
         passes("novel-download", A.novelDownloadCompleted(bytes: 4096, elapsedMs: 210))
         passes("novel-download", A.novelDownloadRejected(status: 502, elapsedMs: 90))
         passes("novel-download", A.novelDownloadRejected(status: 0, elapsedMs: 15))
+        passes("novel-download", A.novelGeneratedFileFailed(
+            trace: "deadbeef", format: "epub", stage: .validation, status: 503, domain: "internal error", code: 1, elapsedMs: 45
+        ))
+        passes("novel-download", A.novelGeneratedFileReceived(trace: "deadbeef", format: "txt", bytes: 42, elapsedMs: 45))
+        passes("novel-download", A.goDownloadFailed(trace: "deadbeef", ech: true, reason: .encoding))
+        XCTAssertNil(ShareableLogPolicy.message(
+            subsystem: "cc.novelia.ios.port", category: "novel-download",
+            text: "Go download failed; trace=deadbeef, ech=true, reason=encoding, url=https://example.org/private"
+        ))
+        for stage in ["queued", "waiting", "response_302", "redirect_cross_302", "response_200", "retrying"] {
+            let message = try? XCTUnwrap(A.goDownloadPhase(trace: "deadbeef", ech: true, stage: stage, attempt: 1))
+            if let message { passes("novel-download", message) }
+        }
+        XCTAssertNil(A.goDownloadPhase(trace: "deadbeef", ech: true, stage: "response_302_https://example.org", attempt: 1))
         for trigger in ShareableLogPolicy.syncTriggers {
             passes("webdav", A.webdavSyncStarted(trigger: trigger, content: true, statistics: false))
             passes("webdav", A.webdavSyncCompleted(trigger: trigger, content: true, statistics: true, imported: 2, removed: 1, repaired: 0, elapsedMs: 512))
@@ -359,6 +373,66 @@ final class DiagnosticJournalTests: XCTestCase {
         XCTAssertEqual(earlier.map(\.launch), ["aaaaaaaa", "aaaaaaaa"])
         XCTAssertEqual(earlier.first?.message, "Application launched, version 1.0.0 (93)")
         XCTAssertEqual(second.entries(since: .distantPast).count, 3)
+    }
+
+    func testDownloadPhaseAndFailurePersistWithoutExplicitFlush() throws {
+        let first = DiagnosticJournal(directory: directory, launch: "aaaaaaaa")
+        let log = ShareableLogger(category: "novel-download", journal: first)
+        let trace = "deadbeef"
+        log.notice(AppDiagnosticMessage.novelGeneratedFileStarted(trace: trace, format: "epub"))
+        let redirect = try XCTUnwrap(AppDiagnosticMessage.goDownloadPhase(
+            trace: trace, ech: true, stage: "response_302", attempt: 1
+        ))
+        log.notice(redirect)
+        let failure = AppDiagnosticMessage.goDownloadFailed(trace: trace, ech: true, reason: .redirect)
+        log.error(failure)
+
+        let reopened = DiagnosticJournal(directory: directory, launch: "bbbbbbbb")
+        let entries = reopened.entries(since: .distantPast)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertTrue(entries.allSatisfy { $0.launch == "aaaaaaaa" })
+        XCTAssertTrue(entries.contains { $0.message == redirect })
+        XCTAssertTrue(entries.contains { $0.level == "error" && $0.message == failure })
+    }
+
+    func testSupplementRetainsDiskEventsMissingFromCurrentSystemLogs() {
+        let time = Date(timeIntervalSince1970: 100)
+        let entry: (Double, String, String) -> DiagnosticJournalEntry = { delta, launch, message in
+            DiagnosticJournalEntry(date: time.addingTimeInterval(delta), launch: launch,
+                                   level: "notice", category: "novel-download", message: message)
+        }
+        let previous = entry(-5, "aaaaaaaa", "earlier launch")
+        let matched = entry(0, "bbbbbbbb", "request started")
+        let diskOnly = entry(1, "bbbbbbbb", "response 302")
+        let duplicate = entry(0.1, "bbbbbbbb", "request started")
+        let systemOnly = entry(2, "bbbbbbbb", "file accepted")
+        let nextOccurrence = entry(4, "bbbbbbbb", "request started")
+
+        XCTAssertEqual(
+            DiagnosticJournal.supplement(
+                persisted: [previous, matched, diskOnly],
+                currentSystemEvents: [duplicate, systemOnly, nextOccurrence], launch: "bbbbbbbb"
+            ),
+            [previous, matched, diskOnly, systemOnly, nextOccurrence]
+        )
+    }
+
+    func testInvalidUTF8TailDoesNotHidePreviousOrNewLaunchRecords() throws {
+        let first = DiagnosticJournal(directory: directory, launch: "aaaaaaaa")
+        first.append(level: "error", category: "novel-download", message: AppDiagnosticMessage.goDownloadFailed(
+            trace: "deadbeef", ech: true, reason: .redirect
+        ))
+        let url = directory.appendingPathComponent("journal.novel-download.log")
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([0xf0, 0x9f]))
+        try handle.close()
+
+        let reopened = DiagnosticJournal(directory: directory, launch: "bbbbbbbb")
+        reopened.append(level: "notice", category: "novel-download", message: AppDiagnosticMessage.novelGeneratedFileStarted(
+            trace: "abcd1234", format: "txt"
+        ))
+        XCTAssertEqual(reopened.entries(since: .distantPast).map(\.launch), ["aaaaaaaa", "bbbbbbbb"])
     }
 
     func testOldEntriesAreFilteredByDate() {

@@ -23,7 +23,7 @@ enum SettingsKey {
     static let readerFooterShowsBattery = "reader.footer.battery.v1"
     static let readerFooterShowsTime = "reader.footer.time.v1"
     static let readerFooterShowsProgress = "reader.footer.progress.v1"
-    /// EPUB 使用实验性的 Readium（WKWebView）阅读器代替 YueduCoreText。
+    /// EPUB 使用 Readium（WKWebView）阅读器代替 YueduCoreText。
     static let readerEPUBReadium = "readerEPUBReadium"
     /// Readium 打开 EPUB 时去掉书内脚本（默认关闭，照常执行）；YueduCoreText 始终不执行书内脚本。
     static let readerEPUBDisablesScripts = "readerEPUBDisablesScripts"

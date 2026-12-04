@@ -39,6 +39,12 @@ public enum ShareableLogPolicy {
             #"Novel EPUB request failed before receiving an HTTP response; domain=\#(domainPattern), code=-?[0-9]{1,8}, elapsedMs=[0-9]{1,12}"#,
             #"Novel EPUB request returned HTTP [0-9]{3}; elapsedMs=[0-9]{1,12}"#,
             #"Novel EPUB download rejected; status=[0-9]{1,3}, elapsedMs=[0-9]{1,12}"#,
+            #"Novel generated file started; trace=[0-9a-f]{8}, format=(?:epub|txt|other)"#,
+            #"Novel generated file stopped; trace=[0-9a-f]{8}, reason=cancelled"#,
+            #"Novel generated file failed; trace=[0-9a-f]{8}, format=(?:epub|txt|other), stage=(?:transport|validation), status=[0-9]{1,3}, domain=\#(domainPattern), code=-?[0-9]{1,8}, elapsedMs=[0-9]{1,12}"#,
+            #"Novel generated file received; trace=[0-9a-f]{8}, format=(?:epub|txt|other), bytes=[0-9]{1,12}, elapsedMs=[0-9]{1,12}"#,
+            #"Go download phase; trace=[0-9a-f]{8}, ech=(?:true|false), phase=(?:queued|waiting|retrying|response|redirect_same|redirect_cross), attempt=[0-9]{1,3}, status=[0-9]{1,3}"#,
+            #"Go download failed; trace=[0-9a-f]{8}, ech=(?:true|false), reason=(?:redirect|encoding|range|proxy|connection|storage|other)"#,
             "Novel file response was empty",
             #"Novel EPUB download completed; bytes=[0-9]{1,12}, elapsedMs=[0-9]{1,12}"#,
         ],
@@ -304,7 +310,7 @@ public struct DiagnosticJournalEntry: Equatable {
 ///
 /// 只保存允许清单内的格式，写入与读取都再经过审查，因此文件中不会出现书名、正文、路径或账号。
 /// 每个分类的文件超过 `maxBytes` 时独立轮换为一个旧文件；导出时只取最近 7 天。
-/// 所有文件操作在私有串行队列上执行，调用方不阻塞主线程。
+/// 文件操作在私有串行队列执行。失败和下载诊断在落盘后返回，其余事件异步追加。
 public final class DiagnosticJournal: @unchecked Sendable {
     /// App 使用的实例，位于 Application Support/Diagnostics，不随 iCloud 备份。
     public static let shared: DiagnosticJournal = {
@@ -313,11 +319,12 @@ public final class DiagnosticJournal: @unchecked Sendable {
         return DiagnosticJournal(directory: base.appendingPathComponent("Diagnostics", isDirectory: true))
     }()
 
-    /// 本次启动的标识，用于导出时区分「以前的启动」与当前进程（当前进程的记录改从系统日志读取）。
+    /// 本次启动的标识，用于导出时区分「以前的启动」与当前进程。
     public let launch: String
     private let directory: URL
     private let maxBytes: Int
     private let queue = DispatchQueue(label: "cc.novelia.ios.port.diagnostic-journal")
+    private var writtenCategories: Set<String> = []
     /// 旧版的 lifecycle 文件名保持不变，便于已有安装继续读取；新分类各自轮换，避免高频 Readium 事件挤掉其他分类。
     private func currentURL(for category: String) -> URL {
         let safeCategory = category.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" }.map(String.init).joined()
@@ -337,11 +344,17 @@ public final class DiagnosticJournal: @unchecked Sendable {
 
     /// 追加一条记录；未通过审查的消息直接丢弃。
     public func append(level: String, category: String, message: String, date: Date = Date()) {
-        queue.async { [self] in
+        let record: @Sendable () -> Void = { [self] in
             guard ShareableLogPolicy.message(subsystem: ShareableLogPolicy.subsystem, category: category, text: message) != nil,
                   ["debug", "info", "notice", "error", "fault"].contains(level) else { return }
             let line = "\(Int((date.timeIntervalSince1970 * 1_000).rounded()))\t\(launch)\t\(level)\t\(category)\t\(message)\n"
             write(Data(line.utf8), category: category)
+        }
+        // 下载可能在用户看到提示后立即被关闭，关键事件不能仍在等待入队写盘。
+        if level == "error" || level == "fault" || category == "novel-download" {
+            queue.sync(execute: record)
+        } else {
+            queue.async(execute: record)
         }
     }
 
@@ -349,12 +362,51 @@ public final class DiagnosticJournal: @unchecked Sendable {
     public func entries(since: Date, excludingLaunch: String? = nil) -> [DiagnosticJournalEntry] {
         queue.sync {
             journalURLs().flatMap { url -> [DiagnosticJournalEntry] in
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-                return text.split(separator: "\n").compactMap { Self.parse($0) }
+                guard let data = try? Data(contentsOf: url) else { return [] }
+                return data.split(separator: 0x0a).compactMap { row in
+                    String(bytes: row, encoding: .utf8).flatMap { Self.parse($0[...]) }
+                }
             }
             .filter { $0.date >= since && $0.launch != excludingLaunch }
             .sorted { $0.date < $1.date }
         }
+    }
+
+    /// 保留日志文件中的所有会话，只从当前进程系统日志补充未写入文件的事件。
+    /// 系统日志可能只读回一部分记录，按相同消息、级别及相近时间逐条配对。
+    public static func supplement(
+        persisted: [DiagnosticJournalEntry], currentSystemEvents: [DiagnosticJournalEntry], launch: String
+    ) -> [DiagnosticJournalEntry] {
+        struct Key: Hashable {
+            let category: String
+            let level: String
+            let message: String
+
+            init(_ event: DiagnosticJournalEntry) {
+                category = event.category
+                level = event.level
+                message = event.message
+            }
+        }
+        let current = persisted.filter { $0.launch == launch }.sorted { $0.date < $1.date }
+        let recorded = Dictionary(grouping: current, by: Key.init)
+        var nextIndex: [Key: Int] = [:]
+        var result = persisted
+        for event in currentSystemEvents.sorted(by: { $0.date < $1.date }) {
+            let key = Key(event)
+            let candidates = recorded[key] ?? []
+            var index = nextIndex[key, default: 0]
+            while index < candidates.count, event.date.timeIntervalSince(candidates[index].date) > 1 {
+                index += 1
+            }
+            if index < candidates.count, abs(event.date.timeIntervalSince(candidates[index].date)) <= 1 {
+                index += 1
+            } else {
+                result.append(event)
+            }
+            nextIndex[key] = index
+        }
+        return result.sorted { $0.date < $1.date }
     }
 
     /// 等待已排队的写入完成（测试与导出前使用）。
@@ -389,10 +441,24 @@ public final class DiagnosticJournal: @unchecked Sendable {
         if !manager.fileExists(atPath: currentURL.path) {
             manager.createFile(atPath: currentURL.path, contents: nil)
         }
-        guard let handle = try? FileHandle(forWritingTo: currentURL) else { return }
+        guard let handle = try? FileHandle(forUpdating: currentURL) else { return }
         defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
+        do {
+            let end = try handle.seekToEnd()
+            if end > 0, !writtenCategories.contains(category) {
+                // 上次进程若在一行写到一半时退出，隔开残行，避免吞掉新启动的首条记录。
+                try handle.seek(toOffset: end - 1)
+                if try handle.read(upToCount: 1)?.first != 0x0a {
+                    try handle.seek(toOffset: end)
+                    try handle.write(contentsOf: Data([0x0a]))
+                }
+            }
+            try handle.write(contentsOf: data)
+            writtenCategories.insert(category)
+        } catch {
+            writtenCategories.remove(category)
+            // 诊断文件不可写时仍保留系统日志，避免日志故障中断使用。
+        }
     }
 
     private static func parse(_ line: Substring) -> DiagnosticJournalEntry? {
@@ -566,6 +632,62 @@ public enum AppDiagnosticMessage {
                                           mono: Int = DiagnosticContext.monotonicMilliseconds()) -> String {
         let safeReason = ShareableLogPolicy.kindleFailureReasons.contains(reason) ? reason : "other"
         return "Kindle import failed; stage=\(stage), format=\(ShareableLogPolicy.kindleFormatLabel(format)), reason=\(safeReason), domain=\(ShareableLogPolicy.domainLabel(domain)), code=\(code), elapsedMs=\(max(0, elapsedMs)), mono=\(mono)"
+    }
+
+    enum NovelDownloadFailureStage: String {
+        case transport, validation
+    }
+
+    private static func novelFileFormat(_ format: String) -> String {
+        ["epub", "txt"].contains(format) ? format : "other"
+    }
+
+    static func novelGeneratedFileStarted(trace: String, format: String) -> String {
+        "Novel generated file started; trace=\(trace), format=\(novelFileFormat(format))"
+    }
+
+    static func novelGeneratedFileStopped(trace: String) -> String {
+        "Novel generated file stopped; trace=\(trace), reason=cancelled"
+    }
+
+    static func novelGeneratedFileFailed(
+        trace: String, format: String, stage: NovelDownloadFailureStage, status: Int, domain: String, code: Int, elapsedMs: Int
+    ) -> String {
+        "Novel generated file failed; trace=\(trace), format=\(novelFileFormat(format)), stage=\(stage.rawValue), status=\(status), domain=\(ShareableLogPolicy.domainLabel(domain)), code=\(code), elapsedMs=\(max(0, elapsedMs))"
+    }
+
+    static func novelGeneratedFileReceived(trace: String, format: String, bytes: Int, elapsedMs: Int) -> String {
+        "Novel generated file received; trace=\(trace), format=\(novelFileFormat(format)), bytes=\(max(0, bytes)), elapsedMs=\(max(0, elapsedMs))"
+    }
+
+    enum GoDownloadFailureReason: String {
+        case redirect, encoding, range, proxy, connection, storage, other
+    }
+
+    static func goDownloadFailed(trace: String, ech: Bool, reason: GoDownloadFailureReason) -> String {
+        "Go download failed; trace=\(trace), ech=\(ech), reason=\(reason.rawValue)"
+    }
+
+    static func goDownloadPhase(trace: String, ech: Bool, stage: String, attempt: Int) -> String? {
+        let fields = stage.split(separator: "_")
+        let phase: String
+        let status: Int
+        switch fields.count {
+        case 1 where ["queued", "waiting", "retrying"].contains(stage):
+            phase = stage
+            status = 0
+        case 2 where fields[0] == "response":
+            guard let code = Int(fields[1]), (100...599).contains(code) else { return nil }
+            phase = "response"
+            status = code
+        case 3 where fields[0] == "redirect" && ["same", "cross"].contains(fields[1]):
+            guard let code = Int(fields[2]), [301, 302, 303, 307, 308].contains(code) else { return nil }
+            phase = "redirect_\(fields[1])"
+            status = code
+        default:
+            return nil
+        }
+        return "Go download phase; trace=\(trace), ech=\(ech), phase=\(phase), attempt=\(attempt), status=\(status)"
     }
 
     public static func novelDownloadRequestFailed(domain: String, code: Int, elapsedMs: Int) -> String {

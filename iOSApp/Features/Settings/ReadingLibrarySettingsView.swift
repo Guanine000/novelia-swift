@@ -141,8 +141,8 @@ struct MoreReadingSettingsView: View {
                     readiumExperienceControls
                     #else
                     MeToggleRow(
-                        title: "分页使用 Readium 引擎（实验）",
-                        subtitle: "适用于 EPUB、TXT 和在线小说的分页阅读；关闭后使用原生分页引擎。下次打开阅读器时生效。",
+                        title: "分页使用 Readium 引擎",
+                        subtitle: "基于 WebKit，适合复杂排版或表格 EPUB（不支持竖排分页）；适用于 EPUB、TXT 和在线小说分页，下次打开阅读器时生效。",
                         systemImage: "book.pages",
                         iconTint: Color.indigo,
                         isOn: $epubUsesReadium

@@ -1,10 +1,8 @@
 import Foundation
-import OSLog
 
 public struct NoveliaAPIClient: Sendable {
     public static let defaultBaseURL = APIConfiguration.production.novelAPI
     public static let forumBaseURL = APIConfiguration.production.bookCommentsOrigin
-    private static let downloadLogger = Logger(subsystem: "cc.novelia.ios.port", category: "novel-download")
 
     private let bookCommentsBaseURL: URL
     private let baseURL: URL
@@ -144,34 +142,7 @@ public struct NoveliaAPIClient: Sendable {
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("application/epub+zip, application/octet-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = NoveliaRequestTimeout.generatedNovelFile
-        let downloadStartedAt = ProcessInfo.processInfo.systemUptime
-        Self.downloadLogger.info("Starting novel EPUB download; mode=\(apiMode, privacy: .public), translationsMode=\(translationsMode, privacy: .public)")
-        let temporaryURL: URL
-        let response: URLResponse
-        do {
-            (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-                session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
-        } catch {
-            let nsError = error as NSError
-            let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - downloadStartedAt) * 1_000)
-            ShareableLogger(category: "novel-download").error(
-                AppDiagnosticMessage.novelDownloadRequestFailed(domain: nsError.domain, code: nsError.code, elapsedMs: elapsedMS)
-            )
-            throw error
-        }
-        let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - downloadStartedAt) * 1_000)
-        do {
-            let size = try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
-            ShareableLogger(category: "novel-download").notice(
-                AppDiagnosticMessage.novelDownloadCompleted(bytes: size, elapsedMs: elapsedMS)
-            )
-        } catch {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            ShareableLogger(category: "novel-download").error(
-                AppDiagnosticMessage.novelDownloadRejected(status: status, elapsedMs: elapsedMS)
-            )
-            throw error
-        }
+        try await fetchGeneratedNovelFile(request, kind: .epub, to: destinationURL)
     }
 
     /// 检查下载响应并把文件移到目标位置，返回字节数。非 2xx、空文件或不是 ZIP（EPUB）时删除临时文件并抛错，
@@ -260,9 +231,7 @@ public struct NoveliaAPIClient: Sendable {
         var request = URLRequest(url: url)
         request.setValue("application/epub+zip, application/octet-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = NoveliaRequestTimeout.wenkuVolume
-        let (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-            session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
-        try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
+        try await fetchGeneratedNovelFile(request, kind: .epub, to: destinationURL)
     }
 
     /// 官网同一文件接口，支持 TXT、多译源、中日顺序和中文／日文文件名。
@@ -291,12 +260,48 @@ public struct NoveliaAPIClient: Sendable {
         request.setValue(file.fileType == .txt ? "text/plain, application/octet-stream" : "application/epub+zip, application/octet-stream",
                          forHTTPHeaderField: "Accept")
         request.timeoutInterval = NoveliaRequestTimeout.generatedNovelFile
-        let (temporaryURL, response) = try await NoveliaSessionRenewal.download(
-            session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
-        if file.fileType == .txt {
-            try acceptTextDownload(at: temporaryURL, response: response, to: destinationURL)
-        } else {
-            try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
+        try await fetchGeneratedNovelFile(request, kind: file.fileType, to: destinationURL)
+    }
+
+    /// 网文和文库下载共用诊断，只记录固定阶段和错误码，不记录作品或请求信息。
+    private func fetchGeneratedNovelFile(
+        _ request: URLRequest, kind: WebNovelGeneratedFileKind, to destinationURL: URL
+    ) async throws {
+        let log = ShareableLogger(category: "novel-download")
+        let trace = DiagnosticContext.newTraceID()
+        log.notice(AppDiagnosticMessage.novelGeneratedFileStarted(trace: trace, format: kind.rawValue))
+        var stage: AppDiagnosticMessage.NovelDownloadFailureStage = .transport
+        var status = 0
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            let (temporaryURL, response) = try await NovelFileTransferObservation.$diagnosticTrace.withValue(trace) {
+                try await NoveliaSessionRenewal.download(
+                    session: session, request: request, app: "n", tokenProvider: tokenProvider, fileDownloader: fileDownloader)
+            }
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            stage = .validation
+            let bytes: Int
+            if kind == .txt {
+                try acceptTextDownload(at: temporaryURL, response: response, to: destinationURL)
+                bytes = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            } else {
+                bytes = try acceptEPUBDownload(at: temporaryURL, response: response, to: destinationURL)
+            }
+            log.notice(AppDiagnosticMessage.novelGeneratedFileReceived(
+                trace: trace, format: kind.rawValue, bytes: bytes,
+                elapsedMs: Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+            ))
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                log.notice(AppDiagnosticMessage.novelGeneratedFileStopped(trace: trace))
+            } else {
+                let diagnostic = error as NSError
+                log.error(AppDiagnosticMessage.novelGeneratedFileFailed(
+                    trace: trace, format: kind.rawValue, stage: stage, status: status, domain: diagnostic.domain,
+                    code: diagnostic.code, elapsedMs: Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+                ))
+            }
+            throw error
         }
     }
 
