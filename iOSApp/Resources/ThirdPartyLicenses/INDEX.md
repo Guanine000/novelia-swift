@@ -17,7 +17,7 @@
 
 Zip 内嵌 MiniZip（zlib）与 Info-ZIP 衍生加密代码，独立版权与完整许可见 [Zip-MiniZip-NOTICE.txt](Zip-MiniZip-NOTICE.txt)；Zip 根目录 MIT 不替代这些子组件的许可。
 
-YueduCoreText 另附 [NOTICE](YueduCoreText-NOTICE.txt)。swift-toolkit（Readium）及其后六项为实验性 Readium EPUB 阅读器引入的依赖，均未修改上游源码。
+YueduCoreText 另附 [NOTICE](YueduCoreText-NOTICE.txt)。swift-toolkit（Readium）及其后六项为 Readium EPUB 阅读器引入的依赖，均未修改上游源码。
 
 This product includes software developed by the "Marcin Krzyzanowski" (http://krzyzanowskim.com/).（CryptoSwift 许可要求的致谢）
 

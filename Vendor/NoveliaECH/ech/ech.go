@@ -151,7 +151,7 @@ func protectedURL(raw string) bool {
 	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
 		return false
 	}
-	switch u.Hostname() {
+	switch strings.ToLower(u.Hostname()) {
 	case "n.novelia.cc", "auth.novelia.cc", "forum.novelia.cc":
 		return true
 	}

@@ -2,9 +2,12 @@ package ech
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,228 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDownloadEngineDecodesGzipAndFallsBackFromCompressedRange(t *testing.T) {
+	payload := bytes.Repeat([]byte("decoded-epub-content-"), 4000)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Range", "bytes 10-20/30")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("compressed-range"))
+			return
+		}
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write(payload)
+		_ = zw.Close()
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		w.Header().Set("Content-Range", "bytes 0-1/2")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	engine := NewDownloadEngine(nil, nil, 1, 0)
+	engine.retryBaseDelay = time.Millisecond
+	task, err := engine.NewTask(server.URL+"/book", "{}", filepath.Join(dir, "book"), filepath.Join(dir, "book.part"), false, 5000, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// seed a resumable fragment so the first 206 exercises the safe full-request fallback
+	if err := os.WriteFile(task.partPath, []byte("prefix"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := partMetadata{Request: task.resumeIdentity(), Response: fingerprint(task.rawURL), ETag: `"v1"`, Total: int64(len(payload))}
+	if err := task.saveMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+	res, err := task.Execute(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK || res.Resumed || calls.Load() != 2 {
+		t.Fatalf("result=%+v calls=%d", res, calls.Load())
+	}
+	got, err := os.ReadFile(task.destinationPath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("decoded file mismatch: err=%v bytes=%d", err, len(got))
+	}
+	var headers http.Header
+	if err := json.Unmarshal([]byte(res.HeadersJSON), &headers); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Content-Encoding", "Content-Length", "Content-Range"} {
+		if headers.Get(name) != "" {
+			t.Errorf("returned headers retain %s", name)
+		}
+	}
+}
+
+func TestDownloadEngineDoesNotPublishInvalidGzip(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "book")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not gzip"))
+	}))
+	defer server.Close()
+	task, err := NewDownloadEngine(nil, nil, 1, 0).NewTask(server.URL, "{}", dest, dest+".part", false, 5000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Execute(nil); err == nil {
+		t.Fatal("expected gzip decode error")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("invalid gzip was published: stat err=%v", err)
+	}
+}
+
+func TestDownloadEngineManuallyFollowsRedirectsAndScopesCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		start, location, target string
+		wantECH                 []bool
+		wantAuth                string
+		wantCookie              string
+	}{
+		{name: "relative same origin", start: "https://n.novelia.cc/start", location: "/final", target: "https://n.novelia.cc/final", wantECH: []bool{true, true}, wantAuth: "Bearer secret", wantCookie: "sid=secret"},
+		{name: "novelia to CDN", start: "https://n.novelia.cc/start", location: "https://cdn.example/final", target: "https://cdn.example/final", wantECH: []bool{true, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := NewDownloadEngine(nil, nil, 1, 0)
+			var requests []*http.Request
+			var echFlags []bool
+			listener := &recordingProgress{}
+			engine.doOverride = func(useECH bool, req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.Clone(req.Context()))
+				echFlags = append(echFlags, useECH)
+				if len(requests) == 1 {
+					return redirectResponse(req, http.StatusFound, tc.location), nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("epub")), ContentLength: 4, Request: req}, nil
+			}
+			dir := t.TempDir()
+			task, err := engine.NewTask(tc.start, `{"Authorization":["Bearer secret"],"Cookie":["sid=secret"]}`, filepath.Join(dir, "book.epub"), filepath.Join(dir, "book.part"), true, 5000, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := task.Execute(listener); err != nil {
+				t.Fatal(err)
+			}
+			wantStages := []string{"queued", "waiting", "response_302", "redirect_same_302", "response_200"}
+			if tc.name == "novelia to CDN" {
+				wantStages[3] = "redirect_cross_302"
+			}
+			if !slices.Equal(listener.stages, wantStages) {
+				t.Errorf("stages=%v want %v", listener.stages, wantStages)
+			}
+			if len(requests) != 2 || requests[1].URL.String() != tc.target {
+				t.Fatalf("requests=%v", requests)
+			}
+			if !slices.Equal(echFlags, tc.wantECH) {
+				t.Errorf("ECH flags=%v want %v", echFlags, tc.wantECH)
+			}
+			if got := requests[1].Header.Get("Authorization"); got != tc.wantAuth {
+				t.Errorf("Authorization=%q want %q", got, tc.wantAuth)
+			}
+			if got := requests[1].Header.Get("Cookie"); got != tc.wantCookie {
+				t.Errorf("Cookie=%q want %q", got, tc.wantCookie)
+			}
+		})
+	}
+}
+
+func TestDownloadEngineRedirectRejectsDowngradeMissingLocationAndLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name, location string
+		status         int
+		want           string
+	}{
+		{name: "https downgrade", status: http.StatusFound, location: "http://book.example/final", want: "https"},
+		{name: "missing location", status: http.StatusFound, want: "location"},
+		{name: "loop", status: http.StatusFound, location: "/start", want: "loop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := NewDownloadEngine(nil, nil, 1, 0)
+			engine.doOverride = func(_ bool, req *http.Request) (*http.Response, error) {
+				return redirectResponse(req, tc.status, tc.location), nil
+			}
+			dir := t.TempDir()
+			task, err := engine.NewTask("https://book.example/start", "{}", filepath.Join(dir, "book"), filepath.Join(dir, "book.part"), true, 5000, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := &recordingProgress{}
+			if _, err := task.Execute(listener); err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.want) {
+				t.Fatalf("error=%v want substring %q", err, tc.want)
+			}
+			if want := []string{"queued", "waiting", "response_302"}; !slices.Equal(listener.stages, want) {
+				t.Errorf("stages=%v want %v", listener.stages, want)
+			}
+		})
+	}
+}
+
+func TestDownloadEngineFollowsAllSupportedRedirectStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			engine := NewDownloadEngine(nil, nil, 1, 0)
+			calls := 0
+			engine.doOverride = func(_ bool, req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return redirectResponse(req, status, "/final"), nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), ContentLength: 2, Request: req}, nil
+			}
+			dir := t.TempDir()
+			task, err := engine.NewTask("https://book.example/start", "{}", filepath.Join(dir, "book"), filepath.Join(dir, "book.part"), false, 5000, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := task.Execute(nil); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 {
+				t.Fatalf("calls=%d want 2", calls)
+			}
+		})
+	}
+}
+
+func TestDownloadEngineRedirectLimitIsTenHops(t *testing.T) {
+	engine := NewDownloadEngine(nil, nil, 1, 0)
+	calls := 0
+	engine.doOverride = func(_ bool, req *http.Request) (*http.Response, error) {
+		calls++
+		return redirectResponse(req, http.StatusFound, fmt.Sprintf("/hop-%d", calls)), nil
+	}
+	dir := t.TempDir()
+	task, err := engine.NewTask("https://book.example/start", "{}", filepath.Join(dir, "book"), filepath.Join(dir, "book.part"), false, 5000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Execute(nil); err == nil {
+		t.Fatal("expected redirect hop limit error")
+	}
+	if calls != 11 {
+		t.Fatalf("calls=%d want initial request plus ten redirects", calls)
+	}
+}
+
+func redirectResponse(req *http.Request, status int, location string) *http.Response {
+	h := make(http.Header)
+	if location != "" {
+		h.Set("Location", location)
+	}
+	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader("")), Request: req}
+}
 
 type recordingProgress struct {
 	mu     sync.Mutex
@@ -222,7 +447,7 @@ func TestDownloadEngineRetries429And503ButNot401(t *testing.T) {
 	if elapsed := time.Since(started); elapsed < 900*time.Millisecond {
 		t.Fatalf("Retry-After was ignored: %v", elapsed)
 	}
-	if want := []string{"queued", "waiting", "retrying", "waiting", "retrying", "waiting"}; !slices.Equal(progress.stages, want) {
+	if want := []string{"queued", "waiting", "response_429", "retrying", "waiting", "response_503", "retrying", "waiting", "response_200"}; !slices.Equal(progress.stages, want) {
 		t.Fatalf("stages = %v, want %v", progress.stages, want)
 	}
 

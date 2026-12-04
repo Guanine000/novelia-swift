@@ -1,6 +1,7 @@
 package ech
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -137,8 +138,8 @@ func (l *byteRateLimiter) wait(ctx context.Context, n int) error {
 			l.mu.Unlock()
 			return nil
 		}
+		// 等待过程仍保留已累积的额度；提前扣光会让小块读写的余量重复丢失。
 		deficit := need - l.tokens
-		l.tokens = 0
 		waitDuration := time.Duration((deficit / l.bytesPerSec) * float64(time.Second))
 		if waitDuration < time.Millisecond {
 			waitDuration = time.Millisecond
@@ -276,17 +277,99 @@ func (e *DownloadEngine) wakeWaitersLocked() {
 	}
 }
 
-func (e *DownloadEngine) doRequest(useECH bool, req *http.Request) (*http.Response, error) {
-	if e.doOverride != nil {
-		return e.doOverride(useECH, req)
+var errDownloadRedirect = errors.New("download redirect")
+
+func (e *DownloadEngine) doRequest(useECH bool, req *http.Request, listener DownloadProgressListener, attempt int) (*http.Response, error) {
+	// 两个传输都只发一跳，以便逐跳选择 ECH，并在跨源前裁掉凭据。
+	standardClient := &http.Client{
+		Transport:     e.standardTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	if useECH && e.echClient != nil && req.URL != nil && protectedURL(req.URL.String()) {
-		return e.echClient.doCurrent(req)
+	seen := make(map[string]struct{}, 4)
+	for redirects := 0; ; redirects++ {
+		seen[req.URL.String()] = struct{}{}
+		echForHop := useECH && protectedURL(req.URL.String())
+		var resp *http.Response
+		var err error
+		switch {
+		case e.doOverride != nil:
+			resp, err = e.doOverride(echForHop, req)
+		case echForHop && e.echClient != nil:
+			resp, err = e.echClient.doCurrent(req)
+		case echForHop:
+			return nil, errors.New("ECH download client unavailable")
+		default:
+			resp, err = standardClient.Do(req)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if listener != nil {
+			listener.OnStage(fmt.Sprintf("response_%d", resp.StatusCode), attempt)
+		}
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+			http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			_ = resp.Body.Close()
+		default:
+			return resp, nil
+		}
+		if redirects >= 10 {
+			return nil, fmt.Errorf("%w: too many hops", errDownloadRedirect)
+		}
+		location := resp.Header.Get("Location")
+		if location == "" {
+			return nil, fmt.Errorf("%w: missing Location (HTTP %d)", errDownloadRedirect, resp.StatusCode)
+		}
+		next, err := req.URL.Parse(location)
+		if err != nil || next.User != nil || next.Hostname() == "" {
+			return nil, fmt.Errorf("%w: invalid Location", errDownloadRedirect)
+		}
+		sameOrigin := sameDownloadOrigin(req.URL, next)
+		// 允许 HTTP 本地书源的同源跳转；HTTPS 请求绝不降级。
+		if next.Scheme != "https" && !(next.Scheme == "http" && sameOrigin) {
+			return nil, fmt.Errorf("%w: HTTPS required for cross-origin target", errDownloadRedirect)
+		}
+
+		if _, visited := seen[next.String()]; visited {
+			return nil, fmt.Errorf("%w: loop", errDownloadRedirect)
+		}
+
+		hop := req.Clone(req.Context())
+		hop.URL = next
+		hop.Host = next.Host
+		if !sameOrigin {
+			// CDN 使用 Location 本身授权；只传输协商和 Range 所需的请求头。
+			hop.Header = make(http.Header)
+			for _, name := range []string{"Accept", "Accept-Encoding", "Cache-Control", "User-Agent", "Range", "If-Range"} {
+				for _, value := range req.Header.Values(name) {
+					hop.Header.Add(name, value)
+				}
+			}
+		}
+		req = hop
+		if listener != nil {
+			classification := "redirect_same"
+			if !sameOrigin {
+				classification = "redirect_cross"
+			}
+			listener.OnStage(fmt.Sprintf("%s_%d", classification, resp.StatusCode), attempt)
+		}
 	}
-	client := &http.Client{
-		Transport: e.standardTransport,
+}
+
+func sameDownloadOrigin(first, second *url.URL) bool {
+	port := func(u *url.URL) string {
+		if value := u.Port(); value != "" {
+			return value
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
 	}
-	return client.Do(req)
+	return first.Scheme == second.Scheme && strings.EqualFold(first.Hostname(), second.Hostname()) &&
+		port(first) == port(second)
 }
 
 // DownloadTask 表示单次可取消、可断点续传的文件下载任务。
@@ -588,13 +671,16 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			listener.OnStage("waiting", attempt)
 		}
 
-		resp, err := t.engine.doRequest(t.useECH, req)
+		resp, err := t.engine.doRequest(t.useECH, req, listener, attempt)
 		if err != nil {
 			if reqCancel != nil {
 				reqCancel()
 			}
 			if t.ctx.Err() != nil {
 				return nil, t.ctx.Err()
+			}
+			if errors.Is(err, errDownloadRedirect) {
+				return nil, err
 			}
 			lastErr = err
 			if attempt < maxAttempts {
@@ -672,7 +758,8 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			responseIdentity = fingerprint(resp.Request.URL.String())
 		}
 		encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
-		if encoding != "" && !strings.EqualFold(encoding, "identity") {
+		compressed := strings.EqualFold(encoding, "gzip")
+		if encoding != "" && !strings.EqualFold(encoding, "identity") && !compressed {
 			_ = resp.Body.Close()
 			if reqCancel != nil {
 				reqCancel()
@@ -685,9 +772,9 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 		if resp.StatusCode == http.StatusPartialContent {
 			start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
 			validLength := resp.ContentLength < 0 || resp.ContentLength == total-start
-			if !ok || offset == 0 || start != offset || total != meta.Total || end != total-1 ||
+			if compressed || !ok || offset == 0 || start != offset || total != meta.Total || end != total-1 ||
 				!validLength || etag != meta.ETag || responseIdentity != meta.Response {
-				// 版本、重定向目标或范围不符时，丢弃旧残片并允许一次完整请求。
+				// 压缩表示、版本、最终地址或范围不符时，丢弃旧残片并允许一次完整请求。
 				_ = resp.Body.Close()
 				if reqCancel != nil {
 					reqCancel()
@@ -716,6 +803,11 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 				return nil, fmt.Errorf("reset partial download metadata: %w", err)
 			}
 			meta = partMetadata{Request: t.resumeIdentity(), Response: responseIdentity, ETag: etag, Total: totalBytes}
+			if compressed {
+				// 解压后的字节数与 HTTP Content-Length/Range 无关，gzip 响应不可续传。
+				totalBytes = -1
+				meta = partMetadata{}
+			}
 		}
 		file, err := os.OpenFile(t.partPath, flags, 0o600)
 		if err != nil {
@@ -732,7 +824,29 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 			}
 		}
 
-		written, streamErr := t.streamBody(reqCtx, file, resp.Body, offset, totalBytes, attempt, listener)
+		var body io.Reader = resp.Body
+		var gz *gzip.Reader
+		if compressed {
+			var gzipErr error
+			gz, gzipErr = gzip.NewReader(resp.Body)
+			if gzipErr != nil {
+				_ = file.Close()
+				_ = resp.Body.Close()
+				if reqCancel != nil {
+					reqCancel()
+				}
+				t.clearPartFiles()
+				return nil, fmt.Errorf("decode gzip download: %w", gzipErr)
+			}
+			body = gz
+		}
+		written, streamErr := t.streamBody(reqCtx, file, body, offset, totalBytes, attempt, listener)
+		if gz != nil {
+			_ = gz.Close()
+			if streamErr != nil {
+				streamErr = fmt.Errorf("decode gzip download: %w", streamErr)
+			}
+		}
 		closeErr := file.Close()
 		_ = resp.Body.Close()
 		if reqCancel != nil {
@@ -744,7 +858,7 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 		}
 		if streamErr != nil || closeErr != nil || t.ctx.Err() != nil {
 			offset = written
-			if closeErr != nil || errors.Is(streamErr, errExcessDownloadBody) || !meta.canResume(offset) {
+			if compressed || closeErr != nil || errors.Is(streamErr, errExcessDownloadBody) || !meta.canResume(offset) {
 				t.clearPartFiles()
 				offset, meta = 0, partMetadata{}
 			}
@@ -759,6 +873,12 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 				continue
 			}
 			return nil, lastErr
+		}
+		resultHeaders := resp.Header.Clone()
+		if compressed {
+			resultHeaders.Del("Content-Encoding")
+			resultHeaders.Del("Content-Length")
+			resultHeaders.Del("Content-Range")
 		}
 
 		// 原子交付文件后再删残片元数据，交付失败时保留原目标。
@@ -775,7 +895,7 @@ func (t *DownloadTask) Execute(listener DownloadProgressListener) (*DownloadResu
 		}
 		return &DownloadResult{
 			StatusCode:   http.StatusOK,
-			HeadersJSON:  encodeHeadersJSON(resp.Header),
+			HeadersJSON:  encodeHeadersJSON(resultHeaders),
 			BytesWritten: written,
 			Resumed:      resumedAny,
 			Attempts:     attempt,

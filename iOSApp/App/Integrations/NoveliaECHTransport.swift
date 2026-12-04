@@ -725,23 +725,32 @@ final class NoveliaECHURLProtocol: URLProtocol {
 
 #if canImport(NoveliaECH)
 private final class GoDownloadProgressBridge: NSObject, EchDownloadProgressListenerProtocol, @unchecked Sendable {
-    private let emit: @Sendable (NovelFileTransferProgress) -> Void
+    private let emit: (@Sendable (NovelFileTransferProgress) -> Void)?
+    let trace: String
+    private let ech: Bool
+    private let log = ShareableLogger(category: "novel-download")
 
-    init(emit: @escaping @Sendable (NovelFileTransferProgress) -> Void) {
+    init(emit: (@Sendable (NovelFileTransferProgress) -> Void)?, trace: String, ech: Bool) {
         self.emit = emit
+        self.trace = trace
+        self.ech = ech
     }
 
     func onStage(_ stage: String?, attempt: Int) {
+        guard let stage else { return }
+        if let event = AppDiagnosticMessage.goDownloadPhase(trace: trace, ech: ech, stage: stage, attempt: attempt) {
+            log.notice(event)
+        }
         switch stage {
-        case "queued": emit(.queued)
-        case "waiting": emit(.waiting)
-        case "retrying": emit(.retrying)
+        case "queued": emit?(.queued)
+        case "waiting": emit?(.waiting)
+        case "retrying": emit?(.retrying)
         default: break
         }
     }
 
     func onProgress(_ receivedBytes: Int64, totalBytes: Int64, attempt: Int) {
-        emit(.receiving(bytes: receivedBytes, total: totalBytes > 0 ? totalBytes : nil))
+        emit?(.receiving(bytes: receivedBytes, total: totalBytes > 0 ? totalBytes : nil))
     }
 }
 
@@ -785,7 +794,7 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
         let partURL = partsDirectory.appendingPathComponent("\(digest).part")
         let destinationURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("novelia-go-dl-\(UUID().uuidString)")
-        let useECH = NoveliaECHController.shared.shouldIntercept(request)
+        let useECH = NoveliaECHController.shared.isEnabled
         let timeoutMillis = Int64(max(30, request.timeoutInterval > 0 ? request.timeoutInterval : 300) * 1_000)
 
         let task = try engine.newTask(
@@ -809,7 +818,11 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
             }
         }
 
-        let listener = NovelFileTransferObservation.observer.map { GoDownloadProgressBridge(emit: $0) }
+        let listener = GoDownloadProgressBridge(
+            emit: NovelFileTransferObservation.observer,
+            trace: NovelFileTransferObservation.diagnosticTrace ?? DiagnosticContext.newTraceID(),
+            ech: useECH
+        )
         let downloaded: (URL, URLResponse) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 workerQueue.async {
@@ -832,6 +845,9 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
                         if Task.isCancelled || error.localizedDescription.lowercased().contains("context canceled") {
                             continuation.resume(throwing: CancellationError())
                         } else {
+                            ShareableLogger(category: "novel-download").error(
+                                AppDiagnosticMessage.goDownloadFailed(trace: listener.trace, ech: useECH, reason: Self.failureReason(error))
+                            )
                             continuation.resume(throwing: error)
                         }
                     }
@@ -845,6 +861,21 @@ final class NoveliaGoDownloadTransport: NoveliaSessionRenewal.FileDownloading, @
             throw CancellationError()
         }
         return downloaded
+    }
+
+    private static func failureReason(_ error: Error) -> AppDiagnosticMessage.GoDownloadFailureReason {
+        // Go 错误可包含文件路径或 URL，只将已知错误映射为固定分类。
+        let message = error.localizedDescription.lowercased()
+        if message.contains("download redirect") { return .redirect }
+        if message.contains("content encoding") || message.contains("gzip") { return .encoding }
+        if message.contains("partial download response") || message.contains("content-range") { return .range }
+        if message.contains("proxy") { return .proxy }
+        if message.contains("timeout") || message.contains("deadline") || message.contains("tls") ||
+            message.contains("connection") || message.contains("unexpected eof") { return .connection }
+        if message.contains("file") || message.contains("directory") || message.contains("no space") {
+            return .storage
+        }
+        return .other
     }
 
     private static func encodeHeaders(_ fields: [String: String]?) throws -> String {
