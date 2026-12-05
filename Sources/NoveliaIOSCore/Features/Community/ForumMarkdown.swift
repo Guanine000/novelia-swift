@@ -751,3 +751,26 @@ private func forumSVGViewBoxSize(in tag: String) -> CGSize? {
     guard parts.count == 4, parts[2].isFinite, parts[3].isFinite, parts[2] > 0, parts[3] > 0 else { return nil }
     return CGSize(width: CGFloat(parts[2]), height: CGFloat(parts[3]))
 }
+
+/// 生成离屏 `WKWebView` 栅格化 SVG 所需的受限 HTML。
+/// 必须显式指定 `viewport` 与精确像素尺寸，避免 iOS WebKit 默认按 980px 视口缩放导致小尺寸徽章被裁切。
+func forumSVGRasterizerHTML(svgData: Data, size: CGSize) -> String {
+    let width = max(1, Int(ceil(size.width)))
+    let height = max(1, Int(ceil(size.height)))
+    return """
+    <!doctype html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=\(width), initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
+    <style>
+    * { -webkit-text-size-adjust: none; }
+    html, body { margin: 0; padding: 0; width: \(width)px; height: \(height)px; background: transparent; overflow: hidden; }
+    img { display: block; width: \(width)px; height: \(height)px; object-fit: contain; }
+    </style>
+    </head>
+    <body><img src="data:image/svg+xml;base64,\(svgData.base64EncodedString())"></body>
+    </html>
+    """
+}

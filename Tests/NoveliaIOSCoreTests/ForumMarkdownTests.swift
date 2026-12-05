@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import XCTest
+import WebKit
 @testable import NoveliaIOSCore
 
 /// 论坛 Markdown 块、行内属性和剧透（原 scripts/test_forum_markdown.py）。
@@ -290,5 +291,65 @@ final class ForumMarkdownTests: XCTestCase {
 
         let htmlError = Data("<html><body>404 Not Found</body></html>".utf8)
         XCTAssertFalse(forumIsSVGImageData(htmlError, mimeType: "image/svg+xml", url: URL(string: "https://example.com/a.svg")))
+    }
+
+    @MainActor
+    func testSVGRasterizerHTMLRendersFullBadgeWithoutViewportClipping() async throws {
+        // 模拟 shields.io 90x20 无 viewBox 徽章：左半红色、右半蓝色，验证右侧和底部不被 980px 默认视口裁切。
+        let svg = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="90" height="20">
+          <rect x="0" y="0" width="45" height="20" fill="#ff0000"/>
+          <rect x="45" y="0" width="45" height="20" fill="#0000ff"/>
+        </svg>
+        """.utf8)
+        let size = try XCTUnwrap(forumSVGIntrinsicSize(svg))
+        XCTAssertEqual(size, CGSize(width: 90, height: 20))
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let webView = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.layoutIfNeeded()
+
+        final class Delegate: NSObject, WKNavigationDelegate {
+            var finish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                finish?()
+                finish = nil
+            }
+        }
+        let delegate = Delegate()
+        webView.navigationDelegate = delegate
+        await withCheckedContinuation { continuation in
+            delegate.finish = { continuation.resume() }
+            webView.loadHTMLString(forumSVGRasterizerHTML(svgData: svg, size: size), baseURL: nil)
+        }
+
+        let snapshotConfig = WKSnapshotConfiguration()
+        snapshotConfig.rect = CGRect(origin: .zero, size: size)
+        snapshotConfig.snapshotWidth = NSNumber(value: Double(size.width))
+        snapshotConfig.afterScreenUpdates = true
+        let image = try await webView.takeSnapshot(configuration: snapshotConfig)
+        let cgImage = try XCTUnwrap(image.cgImage)
+
+        func rgba(x: Int, y: Int) -> (UInt8, UInt8, UInt8, UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.draw(cgImage, in: CGRect(x: -x, y: -(cgImage.height - 1 - y), width: cgImage.width, height: cgImage.height))
+            return (pixel[0], pixel[1], pixel[2], pixel[3])
+        }
+
+        let left = rgba(x: cgImage.width / 4, y: cgImage.height / 2)
+        let right = rgba(x: cgImage.width * 3 / 4, y: cgImage.height - 2)
+        XCTAssertGreaterThan(left.0, 200, "左半应为红色，实际 \(left)")
+        XCTAssertLessThan(left.2, 50, "左半不应偏蓝，实际 \(left)")
+        XCTAssertGreaterThan(right.2, 200, "右下应完整渲染为蓝色而非被裁切，实际 \(right)")
+        XCTAssertLessThan(right.0, 50, "右下不应偏红，实际 \(right)")
     }
 }

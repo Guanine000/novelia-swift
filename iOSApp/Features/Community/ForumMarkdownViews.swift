@@ -519,21 +519,10 @@ private final class ForumSVGRasterizer {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.layoutIfNeeded()
 
-        let html = """
-        <!doctype html>
-        <html>
-        <head>
-        <meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
-        <style>
-        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-        img { display: block; width: 100%; height: 100%; object-fit: contain; }
-        </style>
-        </head>
-        <body><img src="data:image/svg+xml;base64,\(svgData.base64EncodedString())"></body>
-        </html>
-        """
+        let html = forumSVGRasterizerHTML(svgData: svgData, size: size)
 
         let loaded = await loadHTML(html, in: webView)
         defer {
