@@ -10,8 +10,9 @@ struct NovelCommentsView: View {
     @State private var commentPage: NoveliaCommentPage?
     @State private var page = 1
     @State private var draft = ""
-    @State private var replyRoot: NoveliaComment?
+    @State private var replyTarget: CommentReplyTarget<Int>?
     @State private var editing: NoveliaComment?
+    @FocusState private var isComposerFocused: Bool
     @State private var pendingDelete: NoveliaComment?
     @State private var pendingBlock: NoveliaComment?
     @State private var hiddenAuthors: Set<Int> = []
@@ -24,8 +25,10 @@ struct NovelCommentsView: View {
     @State private var sendError: String?
 
     private let pageSize = 10
+    private let composerScrollID = "novel-comment-composer"
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -39,6 +42,7 @@ struct NovelCommentsView: View {
 
                 if auth.username != nil {
                     composer
+                        .id(composerScrollID)
                 } else {
                     Button {
                         auth.isLoginPresented = true
@@ -81,7 +85,7 @@ struct NovelCommentsView: View {
                     CompatUnavailable("还没有评论", systemImage: "text.bubble", description: Text("来发表第一条评论吧。"))
                 } else if let commentPage {
                     ForEach(commentPage.items.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }) { comment in
-                        commentThread(comment)
+                        commentThread(comment, scrollProxy: proxy)
                     }
 
                     if commentPage.total > pageSize {
@@ -103,6 +107,7 @@ struct NovelCommentsView: View {
                 }
             }
             .padding(20)
+        }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("评论区")
@@ -140,24 +145,28 @@ struct NovelCommentsView: View {
                     Button("取消编辑") { self.editing = nil; draft = "" }
                         .font(.system(size: 12, weight: .medium))
                 }
-            } else if let replyRoot {
+            } else if let replyTarget {
                 HStack {
-                    Text("回复 @\(replyRoot.authorUsername)")
+                    Text("回复 @\(replyTarget.authorUsername)")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(NoveliaStyle.brandGreen)
                     Spacer()
-                    Button("取消回复") { self.replyRoot = nil }
+                    Button("取消回复") {
+                        draft = replyTarget.removingAutoPrefix(from: draft)
+                        self.replyTarget = nil
+                    }
                         .font(.system(size: 12, weight: .medium))
                 }
             }
             TextEditor(text: $draft)
+                .focused($isComposerFocused)
                 .frame(minHeight: 86)
                 .padding(7)
                 .compatScrollContentBackgroundHidden()
                 .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
-                        Text(replyRoot == nil ? "写下你的评论…" : "写下你的回复…")
+                        Text(replyTarget == nil ? "写下你的评论…" : "写下你的回复…")
                             .font(.system(size: 14))
                             .foregroundStyle(NoveliaStyle.muted.opacity(0.7))
                             .padding(.horizontal, 13)
@@ -191,7 +200,7 @@ struct NovelCommentsView: View {
         .background(.white.opacity(0.72), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge))
     }
 
-    private func commentThread(_ comment: NoveliaComment) -> some View {
+    private func commentThread(_ comment: NoveliaComment, scrollProxy: ScrollViewProxy) -> some View {
         let initialReplies = comment.replies?.items ?? []
         let appendedReplies = extraReplies[comment.id]?.items ?? []
         let visibleReplies = initialReplies + appendedReplies
@@ -212,7 +221,7 @@ struct NovelCommentsView: View {
                 .textSelection(.enabled)
 
             if auth.username != nil, comment.status == 0 {
-                commentActions(comment, replyTarget: comment)
+                commentActions(comment, rootComment: comment, scrollProxy: scrollProxy)
             }
 
             let filteredReplies = visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }
@@ -236,7 +245,7 @@ struct NovelCommentsView: View {
                                     .font(NoveliaStyle.fontFootnote)
                                     .lineSpacing(3)
                                 if auth.username != nil, reply.status == 0 {
-                                    commentActions(reply, replyTarget: comment)
+                                    commentActions(reply, rootComment: comment, scrollProxy: scrollProxy)
                                 }
                             }
                         }
@@ -296,18 +305,20 @@ struct NovelCommentsView: View {
         do {
             let api = services.api.bookComments
             let wasEditing = editing != nil
+            let wasReplying = replyTarget != nil
             if let editing {
                 guard canModify(editing) else { throw NoveliaAPIError.invalidInput("评论修改时限已过。") }
                 _ = try await api.updateNovelComment(id: editing.id, content: content)
             } else {
-                try await api.postNovelComment(subjectKey: subjectKey, content: content, rootID: replyRoot?.id)
+                try await api.postNovelComment(subjectKey: subjectKey, content: content, rootID: replyTarget?.rootID)
             }
             draft = ""
-            replyRoot = nil
+            replyTarget = nil
             editing = nil
+            isComposerFocused = false
             extraReplies.removeAll()
             replyPaging.removeAll()
-            await loadComments(page: wasEditing ? page : 1)
+            await loadComments(page: (wasEditing || wasReplying) ? page : 1)
         } catch {
             sendError = error.localizedDescription
         }
@@ -350,16 +361,37 @@ struct NovelCommentsView: View {
             viewerUserID: userID, viewerRole: viewer?.role)
     }
 
-    private func commentActions(_ comment: NoveliaComment, replyTarget: NoveliaComment) -> some View {
+    private func commentActions(_ comment: NoveliaComment, rootComment: NoveliaComment, scrollProxy: ScrollViewProxy) -> some View {
         HStack(spacing: 14) {
-            Button { replyRoot = replyTarget; editing = nil } label: {
+            Button {
+                let isSelfReply = (viewer?.userID != nil && viewer?.userID == comment.authorId)
+                    || viewer?.username == comment.authorUsername
+                    || auth.username == comment.authorUsername
+                let target = CommentReplyTarget(
+                    rootID: comment.rootId ?? rootComment.id,
+                    targetID: comment.id,
+                    authorUsername: comment.authorUsername,
+                    isSelfReply: isSelfReply
+                )
+                if editing != nil {
+                    editing = nil
+                    draft = target.initialDraft
+                } else {
+                    draft = target.applying(to: draft, previous: replyTarget)
+                }
+                replyTarget = target
+                withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
+                isComposerFocused = true
+            } label: {
                 Label("回复", systemImage: "arrowshape.turn.up.left")
             }
             if canModify(comment) {
                 Button {
                     editing = comment
-                    replyRoot = nil
+                    replyTarget = nil
                     draft = comment.content
+                    withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
+                    isComposerFocused = true
                 } label: { Label("编辑", systemImage: "pencil") }
                 Button { pendingDelete = comment } label: { Label("删除", systemImage: "trash") }
             }

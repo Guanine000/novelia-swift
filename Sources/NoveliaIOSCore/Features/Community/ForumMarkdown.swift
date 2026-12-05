@@ -679,3 +679,75 @@ private func forumCaptures(_ line: String, _ expression: NSRegularExpression) ->
         return String(line[range])
     }
 }
+
+/// 判断下载到的远程图片字节是否为 SVG（如 shields.io 徽章）。
+/// 无论 MIME 或扩展名如何，均核对前段实际包含 `<svg` 标签，避免误把 HTML 错误页交给 SVG 渲染。
+func forumIsSVGImageData(_ data: Data, mimeType: String? = nil, url: URL? = nil, maxBytes: Int = 2 * 1024 * 1024) -> Bool {
+    guard !data.isEmpty, data.count <= maxBytes else { return false }
+    let head = String(decoding: data.prefix(4096), as: UTF8.self)
+    guard head.range(of: #"<svg(?=\s|/?>)"#, options: [.regularExpression, .caseInsensitive]) != nil else {
+        return false
+    }
+    if let mime = mimeType?.lowercased(), mime.contains("image/svg+xml") { return true }
+    if url?.pathExtension.lowercased() == "svg" { return true }
+    let trimmed = head.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+    let lower = trimmed.lowercased()
+    return lower.hasPrefix("<svg")
+        || lower.hasPrefix("<?xml")
+        || lower.hasPrefix("<!doctype svg")
+        || lower.hasPrefix("<!--")
+}
+
+/// 从 SVG 根标签解析逻辑尺寸（点），按 `width`/`height` 与 `viewBox` 回退计算并限制最大边长。
+func forumSVGIntrinsicSize(_ data: Data, maxPixel: CGFloat = 1600) -> CGSize? {
+    let head = String(decoding: data.prefix(8192), as: UTF8.self)
+    guard let tagRange = head.range(of: #"<svg\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) else {
+        return nil
+    }
+    let tag = String(head[tagRange])
+    let width = forumSVGDimensionAttribute("width", in: tag)
+    let height = forumSVGDimensionAttribute("height", in: tag)
+    let viewBox = forumSVGViewBoxSize(in: tag)
+
+    let raw: CGSize
+    if let width, let height {
+        raw = CGSize(width: width, height: height)
+    } else if let width, let viewBox {
+        raw = CGSize(width: width, height: width * viewBox.height / viewBox.width)
+    } else if let height, let viewBox {
+        raw = CGSize(width: height * viewBox.width / viewBox.height, height: height)
+    } else if let viewBox {
+        raw = viewBox
+    } else {
+        raw = CGSize(width: 300, height: 150)
+    }
+
+    let longest = max(raw.width, raw.height)
+    guard longest > 0 else { return nil }
+    let scale = longest > maxPixel ? maxPixel / longest : 1
+    return CGSize(width: max(1, ceil(raw.width * scale)), height: max(1, ceil(raw.height * scale)))
+}
+
+private func forumSVGDimensionAttribute(_ name: String, in tag: String) -> CGFloat? {
+    let pattern = #"\b\#(name)\s*=\s*(?:"([^"]+)"|'([^']+)') "#.trimmingCharacters(in: .whitespaces)
+    guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+          let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
+    let valueRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+    guard let range = Range(valueRange, in: tag) else { return nil }
+    var raw = tag[range].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if raw.hasSuffix("px") { raw = String(raw.dropLast(2)).trimmingCharacters(in: .whitespaces) }
+    guard !raw.isEmpty, let value = Double(raw), value.isFinite, value > 0 else { return nil }
+    return CGFloat(value)
+}
+
+private func forumSVGViewBoxSize(in tag: String) -> CGSize? {
+    let pattern = #"\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)') "#.trimmingCharacters(in: .whitespaces)
+    guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+          let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
+    let valueRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+    guard let range = Range(valueRange, in: tag) else { return nil }
+    let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+    let parts = tag[range].components(separatedBy: separators).filter { !$0.isEmpty }.compactMap(Double.init)
+    guard parts.count == 4, parts[2].isFinite, parts[3].isFinite, parts[2] > 0, parts[3] > 0 else { return nil }
+    return CGSize(width: CGFloat(parts[2]), height: CGFloat(parts[3]))
+}

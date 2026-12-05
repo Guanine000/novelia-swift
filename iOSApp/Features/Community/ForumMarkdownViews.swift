@@ -436,8 +436,17 @@ private final class ForumMarkdownImageLoader: @unchecked Sendable {
             request.timeoutInterval = 30
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  !data.isEmpty, data.count <= maxBytes,
-                  let image = forumDisplayImage(data, maxPixel: maxPixel) else { return nil }
+                  !data.isEmpty, data.count <= maxBytes else { return nil }
+            let image: UIImage?
+            if let bitmap = forumDisplayImage(data, maxPixel: maxPixel) {
+                image = bitmap
+            } else if forumIsSVGImageData(data, mimeType: http.mimeType, url: http.url ?? url),
+                      let svgSize = forumSVGIntrinsicSize(data, maxPixel: maxPixel) {
+                image = await ForumSVGRasterizer.shared.rasterize(svgData: data, size: svgSize)
+            } else {
+                image = nil
+            }
+            guard let image else { return nil }
             let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
             memory.setObject(image, forKey: url as NSURL, cost: cost)
             return image
@@ -460,6 +469,145 @@ private func forumDisplayImage(_ data: Data, maxPixel: CGFloat) -> UIImage? {
     format.opaque = false
     return UIGraphicsImageRenderer(size: size, format: format).image { _ in
         image.draw(in: CGRect(origin: .zero, size: size))
+    }
+}
+
+/// 通过隔离的离屏 `WKWebView` 将远程 SVG（如 GitHub / shields.io 徽章）栅格化为位图。
+/// 禁用 JS，以 `data:image/svg+xml;base64` 嵌入 `<img>` 并加严格 CSP，禁止外部子资源加载，
+/// 同时串行排队渲染，避免含多枚徽章的帖子同时拉起多个 WebContent 进程。
+@MainActor
+private final class ForumSVGRasterizer {
+    static let shared = ForumSVGRasterizer()
+
+    private var isBusy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func rasterize(svgData: Data, size: CGSize) async -> UIImage? {
+        guard size.width >= 1, size.height >= 1 else { return nil }
+        await acquireTurn()
+        defer { releaseTurn() }
+        guard !Task.isCancelled else { return nil }
+        return await renderOnce(svgData: svgData, size: size)
+    }
+
+    private func acquireTurn() async {
+        if !isBusy {
+            isBusy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func releaseTurn() {
+        if let next = waiters.first {
+            waiters.removeFirst()
+            next.resume()
+        } else {
+            isBusy = false
+        }
+    }
+
+    private func renderOnce(svgData: Data, size: CGSize) async -> UIImage? {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+
+        let webView = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
+        <style>
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+        img { display: block; width: 100%; height: 100%; object-fit: contain; }
+        </style>
+        </head>
+        <body><img src="data:image/svg+xml;base64,\(svgData.base64EncodedString())"></body>
+        </html>
+        """
+
+        let loaded = await loadHTML(html, in: webView)
+        defer {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+        }
+        guard loaded, !Task.isCancelled else { return nil }
+
+        let snapshotConfig = WKSnapshotConfiguration()
+        snapshotConfig.rect = CGRect(origin: .zero, size: size)
+        snapshotConfig.snapshotWidth = NSNumber(value: Double(size.width))
+        snapshotConfig.afterScreenUpdates = true
+
+        return await withCheckedContinuation { continuation in
+            webView.takeSnapshot(with: snapshotConfig) { image, _ in
+                continuation.resume(returning: image)
+            }
+        }
+    }
+
+    private func loadHTML(_ html: String, in webView: WKWebView) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let delegate = NavigationDelegate { success in
+                continuation.resume(returning: success)
+            }
+            webView.navigationDelegate = delegate
+            objc_setAssociatedObject(webView, &NavigationDelegate.associationKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            webView.loadHTMLString(html, baseURL: nil)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                delegate.finish(false)
+            }
+        }
+    }
+
+    private final class NavigationDelegate: NSObject, WKNavigationDelegate {
+        nonisolated(unsafe) static var associationKey: UInt8 = 0
+        private var completion: ((Bool) -> Void)?
+
+        init(completion: @escaping (Bool) -> Void) {
+            self.completion = completion
+        }
+
+        func finish(_ success: Bool) {
+            guard let completion else { return }
+            self.completion = nil
+            completion(success)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let urlString = navigationAction.request.url?.absoluteString
+            if navigationAction.navigationType == .other, urlString == nil || urlString == "about:blank" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finish(true)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            finish(false)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            finish(false)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            finish(false)
+        }
     }
 }
 
@@ -601,18 +749,24 @@ private struct ForumFittedRemoteImage: View {
     var maxHeight: CGFloat
     @State private var width: CGFloat = 0
 
+    private var effectiveWidth: CGFloat {
+        let naturalWidth = max(image.size.width, 1)
+        guard width > 1 else { return naturalWidth }
+        return min(width, naturalWidth)
+    }
+
     private var displayHeight: CGFloat {
         let aspect = max(image.size.width, 1) / max(image.size.height, 1)
-        guard width > 1 else { return min(120, maxHeight) }
-        return min(maxHeight, max(1, width / aspect))
+        guard width > 1 else { return min(max(1, image.size.height), maxHeight) }
+        return min(maxHeight, max(1, effectiveWidth / aspect))
     }
 
     var body: some View {
         Image(uiImage: image)
             .resizable()
             .scaledToFit()
-            .frame(maxWidth: .infinity)
-            .frame(height: displayHeight)
+            .frame(width: width > 1 ? effectiveWidth : nil, height: displayHeight)
+            .frame(maxWidth: .infinity, alignment: width > 1 && image.size.width < width ? .leading : .center)
             .background(
                 GeometryReader { proxy in
                     Color.clear.preference(key: ForumImageWidthPreference.self, value: proxy.size.width)

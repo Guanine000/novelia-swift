@@ -268,6 +268,14 @@ private struct ForumMarkdownEditor: View {
     @State private var linkURL = "https://"
     @FocusState private var isEditorFocused: Bool
 
+    init(draft: Binding<String>, mode: ForumMarkdownMode = .comment, minimumHeight: CGFloat = 190, autoFocus: Bool = false) {
+        _draft = draft
+        self.mode = mode
+        self.minimumHeight = minimumHeight
+        self.autoFocus = autoFocus
+        _selection = State(initialValue: NSRange(location: (draft.wrappedValue as NSString).length, length: 0))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
                 Picker("编辑模式", selection: $isPreviewing) {
@@ -499,7 +507,11 @@ private struct ForumMarkdownTextEditor: UIViewRepresentable {
         context.coordinator.text = $text
         context.coordinator.selection = $selection
         if view.text != text { view.text = text }
-        if view.selectedRange != selection { view.selectedRange = selection }
+        let length = (view.text as NSString).length
+        let clampedLocation = min(max(0, selection.location), length)
+        let clampedLength = min(max(0, selection.length), length - clampedLocation)
+        let clamped = NSRange(location: clampedLocation, length: clampedLength)
+        if view.selectedRange != clamped { view.selectedRange = clamped }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

@@ -16,9 +16,10 @@ struct ForumPostDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var draft = ""
-    @State private var replyRoot: ForumComment?
+    @State private var replyTarget: CommentReplyTarget<Int64>?
     @State private var editingComment: ForumComment?
     @State private var editedCommentContents: [Int64: String] = [:]
+    @State private var replyRefreshGeneration = 0
     @State private var isComposerPresented = false
     @State private var isSending = false
     @State private var favoriteInProgress = false
@@ -119,13 +120,15 @@ struct ForumPostDetailView: View {
                             postID: postID,
                             comment: comment,
                             username: auth.username,
+                            canReply: post?.commentsLocked != true,
+                            replyRefreshGeneration: replyRefreshGeneration,
                             editedContents: editedCommentContents,
                             content: editedCommentContents[comment.id] ?? comment.content,
-                            onReply: {
+                            onReply: { target in
                                 guard auth.username != nil else { auth.isLoginPresented = true; return }
                                 editingComment = nil
-                                replyRoot = comment
-                                draft = ""
+                                replyTarget = target
+                                draft = target.initialDraft
                                 isComposerPresented = true
                             },
                             onEdit: { beginCommentEdit($0) },
@@ -205,7 +208,7 @@ struct ForumPostDetailView: View {
         .sheet(isPresented: $isComposerPresented) {
             ForumCommentEditorSheet(
                 draft: $draft,
-                replyTo: replyRoot?.authorUsername,
+                replyTo: replyTarget?.authorUsername,
                 isEditing: editingComment != nil,
                 username: auth.username ?? "",
                 onCancel: { cancelCommentEditor() },
@@ -310,7 +313,7 @@ struct ForumPostDetailView: View {
 
     private func beginComment() {
         guard auth.username != nil else { auth.isLoginPresented = true; return }
-        replyRoot = nil
+        replyTarget = nil
         editingComment = nil
         draft = ""
         isComposerPresented = true
@@ -318,7 +321,7 @@ struct ForumPostDetailView: View {
 
     private func beginCommentEdit(_ comment: ForumComment) {
         guard auth.username == comment.authorUsername else { return }
-        replyRoot = nil
+        replyTarget = nil
         editingComment = comment
         draft = editedCommentContents[comment.id] ?? comment.content
         isComposerPresented = true
@@ -327,7 +330,7 @@ struct ForumPostDetailView: View {
     private func cancelCommentEditor() {
         isComposerPresented = false
         editingComment = nil
-        replyRoot = nil
+        replyTarget = nil
         draft = ""
     }
 
@@ -365,13 +368,15 @@ struct ForumPostDetailView: View {
         guard !content.isEmpty else { return "请先输入评论内容。" }
         isSending = true
         defer { isSending = false }
+        let targetRootID = replyTarget?.rootID
         do {
-            _ = try await api.createComment(postID: postID, content: content, rootID: replyRoot?.replyRootID)
+            _ = try await api.createComment(postID: postID, content: content, rootID: targetRootID)
         } catch { return error.localizedDescription }
         // 评论已发出：之后的刷新失败不算发送失败，否则用户可能重新发送而产生重复评论。
         draft = ""
-        replyRoot = nil
-        await loadComments(page: 0)
+        replyTarget = nil
+        replyRefreshGeneration += 1
+        await loadComments(page: targetRootID == nil ? 0 : commentPage)
         if let refreshed = try? await api.post(id: postID) { post = refreshed }
         return nil
     }
@@ -409,9 +414,11 @@ private struct ForumCommentCard: View {
     let postID: Int64
     let comment: ForumComment
     let username: String?
+    let canReply: Bool
+    let replyRefreshGeneration: Int
     let editedContents: [Int64: String]
     let content: String
-    let onReply: () -> Void
+    let onReply: (CommentReplyTarget<Int64>) -> Void
     let onEdit: (ForumComment) -> Void
     let onError: (String) -> Void
     @State private var extraReplies: [ForumComment] = []
@@ -440,13 +447,24 @@ private struct ForumCommentCard: View {
                     .foregroundStyle(NoveliaStyle.muted)
             }
             ForumMarkdownBody(markdown: content, mode: .comment)
-            HStack(spacing: 8) {
-                commentAction("回复") { onReply() }
-                if username == comment.authorUsername {
-                    commentAction("编辑") { onEdit(comment) }
+            if canReply || username == comment.authorUsername {
+                HStack(spacing: 8) {
+                    if canReply {
+                        commentAction("回复") {
+                            onReply(CommentReplyTarget(
+                                rootID: comment.replyRootID,
+                                targetID: comment.id,
+                                authorUsername: comment.authorUsername,
+                                isSelfReply: username == comment.authorUsername
+                            ))
+                        }
+                    }
+                    if username == comment.authorUsername {
+                        commentAction("编辑") { onEdit(comment) }
+                    }
                 }
+                .tint(NoveliaStyle.brandGreen)
             }
-            .tint(NoveliaStyle.brandGreen)
             ForEach(allReplies) { reply in
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(NoveliaStyle.brandGreen.opacity(0.4)).frame(width: 3)
@@ -457,9 +475,24 @@ private struct ForumCommentCard: View {
                             Text(reply.createdAt.forumDisplayDate).font(.caption2).foregroundStyle(NoveliaStyle.muted)
                         }
                         ForumMarkdownBody(markdown: editedContents[reply.id] ?? reply.content, mode: .comment)
-                        if username == reply.authorUsername {
-                            Button("编辑") { onEdit(reply) }
-                                .font(.caption.weight(.semibold)).tint(NoveliaStyle.brandGreen)
+                        if (canReply && reply.status == 0) || username == reply.authorUsername {
+                            HStack(spacing: 12) {
+                                if canReply, reply.status == 0 {
+                                    Button("回复") {
+                                        onReply(CommentReplyTarget(
+                                            rootID: reply.rootId ?? comment.replyRootID,
+                                            targetID: reply.id,
+                                            authorUsername: reply.authorUsername,
+                                            isSelfReply: username == reply.authorUsername
+                                        ))
+                                    }
+                                }
+                                if username == reply.authorUsername {
+                                    Button("编辑") { onEdit(reply) }
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .tint(NoveliaStyle.brandGreen)
                         }
                     }
                 }
@@ -481,6 +514,10 @@ private struct ForumCommentCard: View {
             RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous)
                 .stroke(NoveliaStyle.muted.opacity(0.10), lineWidth: 1)
         )
+        .onValueChange(of: replyRefreshGeneration) { _, _ in
+            extraReplies = []
+            replyPaging = ReplyPaging()
+        }
     }
 
     private func commentAction(_ title: String, action: @escaping () -> Void) -> some View {

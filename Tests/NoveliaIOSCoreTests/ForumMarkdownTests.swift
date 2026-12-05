@@ -245,4 +245,50 @@ final class ForumMarkdownTests: XCTestCase {
         XCTAssertEqual(last, [Reply(id: 4)], "duplicates inside a page are dropped")
         XCTAssertTrue(paging.isExhausted, "a short page ends paging")
     }
+
+    func testCommentReplyTargetTracksRootAndNestedMentionPrefix() {
+        let topLevel = CommentReplyTarget(rootID: Int64(10), targetID: Int64(10), authorUsername: "Alice")
+        XCTAssertFalse(topLevel.isNestedReply)
+        XCTAssertEqual(topLevel.initialDraft, "")
+
+        let nested = CommentReplyTarget(rootID: Int64(10), targetID: Int64(15), authorUsername: "Bob")
+        XCTAssertTrue(nested.isNestedReply)
+        XCTAssertEqual(nested.rootID, 10)
+        XCTAssertEqual(nested.initialDraft, "@Bob ")
+        XCTAssertEqual(nested.applying(to: "", previous: nil), "@Bob ")
+
+        let anotherNested = CommentReplyTarget(rootID: Int64(10), targetID: Int64(16), authorUsername: "Carol")
+        XCTAssertEqual(anotherNested.applying(to: "@Bob ", previous: nested), "@Carol ")
+        XCTAssertEqual(anotherNested.applying(to: "@Bob 同意", previous: nested), "@Carol 同意")
+        XCTAssertEqual(topLevel.applying(to: "@Carol 同意", previous: anotherNested), "同意")
+        XCTAssertEqual(topLevel.applying(to: "@Carol ", previous: anotherNested), "")
+        XCTAssertEqual(anotherNested.removingAutoPrefix(from: "@Carol 同意"), "同意")
+        XCTAssertEqual(anotherNested.removingAutoPrefix(from: "@Carol "), "")
+
+        let selfNested = CommentReplyTarget(rootID: Int64(10), targetID: Int64(18), authorUsername: "Me", isSelfReply: true)
+        XCTAssertTrue(selfNested.isNestedReply)
+        XCTAssertEqual(selfNested.initialDraft, "")
+        XCTAssertEqual(selfNested.applying(to: "@Carol 同意", previous: anotherNested), "同意")
+        XCTAssertEqual(selfNested.applying(to: "@Carol ", previous: anotherNested), "")
+
+        let emptyAuthor = CommentReplyTarget(rootID: Int64(10), targetID: Int64(17), authorUsername: "")
+        XCTAssertEqual(emptyAuthor.initialDraft, "")
+    }
+
+    func testSVGImageDetectionAndIntrinsicSizing() {
+        let badge = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="204" height="20"><rect width="204" height="20"/></svg>"#.utf8)
+        XCTAssertTrue(forumIsSVGImageData(badge, mimeType: "image/svg+xml;charset=utf-8", url: URL(string: "https://img.shields.io/github/v/release/example/repo")))
+        XCTAssertTrue(forumIsSVGImageData(badge, mimeType: nil, url: nil))
+        XCTAssertEqual(forumSVGIntrinsicSize(badge), CGSize(width: 204, height: 20))
+
+        let viewBoxOnly = Data(#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 20"></svg>"#.utf8)
+        XCTAssertTrue(forumIsSVGImageData(viewBoxOnly))
+        XCTAssertEqual(forumSVGIntrinsicSize(viewBoxOnly), CGSize(width: 90, height: 20))
+
+        let scaled = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="3200px" height="800px"></svg>"#.utf8)
+        XCTAssertEqual(forumSVGIntrinsicSize(scaled, maxPixel: 1600), CGSize(width: 1600, height: 400))
+
+        let htmlError = Data("<html><body>404 Not Found</body></html>".utf8)
+        XCTAssertFalse(forumIsSVGImageData(htmlError, mimeType: "image/svg+xml", url: URL(string: "https://example.com/a.svg")))
+    }
 }
