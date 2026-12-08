@@ -205,20 +205,20 @@ struct NovelCommentsView: View {
         let appendedReplies = extraReplies[comment.id]?.items ?? []
         let visibleReplies = initialReplies + appendedReplies
         return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(comment.authorUsername)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Spacer()
+                Text(comment.createdAt.forumDisplayDate)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(NoveliaStyle.muted)
+            }
             if comment.isDeleted {
                 Text("该评论已删除")
                     .font(.system(size: 13))
                     .foregroundStyle(NoveliaStyle.muted)
             } else {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(comment.authorUsername)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(NoveliaStyle.ink)
-                    Spacer()
-                    Text(comment.createdAt.forumDisplayDate)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(NoveliaStyle.muted)
-                }
                 ForumMarkdownBody(markdown: comment.content, mode: .comment)
                     .font(.system(size: 14))
                     .foregroundStyle(NoveliaStyle.ink)
@@ -239,19 +239,19 @@ struct NovelCommentsView: View {
                                 .fill(NoveliaStyle.brandGreen.opacity(0.35))
                                 .frame(width: 3)
                             VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(reply.authorUsername)
+                                        .font(.system(size: 11, weight: .bold))
+                                    Spacer()
+                                    Text(reply.createdAt.forumDisplayDate)
+                                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(NoveliaStyle.muted)
+                                }
                                 if reply.isDeleted {
                                     Text("该评论已删除")
                                         .font(NoveliaStyle.fontFootnote)
                                         .foregroundStyle(NoveliaStyle.muted)
                                 } else {
-                                    HStack {
-                                        Text(reply.authorUsername)
-                                            .font(.system(size: 11, weight: .bold))
-                                        Spacer()
-                                        Text(reply.createdAt.forumDisplayDate)
-                                            .font(.system(size: 9, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(NoveliaStyle.muted)
-                                    }
                                     ForumMarkdownBody(markdown: reply.content, mode: .comment)
                                         .font(NoveliaStyle.fontFootnote)
                                         .lineSpacing(3)

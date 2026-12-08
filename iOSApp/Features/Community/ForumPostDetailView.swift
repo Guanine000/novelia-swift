@@ -433,25 +433,25 @@ private struct ForumCommentCard: View {
     var body: some View {
         let isCommentDeleted = comment.status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(String(comment.authorUsername.prefix(1)).uppercased())
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .frame(width: 22, height: 22)
+                    .background(NoveliaStyle.brandGreen.opacity(0.14), in: Circle())
+                Text(comment.authorUsername)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Spacer()
+                Text(comment.createdAt.forumDisplayDate)
+                    .font(NoveliaStyle.fontCaption.monospacedDigit())
+                    .foregroundStyle(NoveliaStyle.muted)
+            }
             if isCommentDeleted {
                 Text("该评论已删除")
                     .font(.system(size: 13))
                     .foregroundStyle(NoveliaStyle.muted)
             } else {
-                HStack(spacing: 8) {
-                    Text(String(comment.authorUsername.prefix(1)).uppercased())
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(NoveliaStyle.brandGreen)
-                        .frame(width: 22, height: 22)
-                        .background(NoveliaStyle.brandGreen.opacity(0.14), in: Circle())
-                    Text(comment.authorUsername)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(NoveliaStyle.ink)
-                    Spacer()
-                    Text(comment.createdAt.forumDisplayDate)
-                        .font(NoveliaStyle.fontCaption.monospacedDigit())
-                        .foregroundStyle(NoveliaStyle.muted)
-                }
                 ForumMarkdownBody(markdown: content, mode: .comment)
                 if canReply || username == comment.authorUsername {
                     HStack(spacing: 8) {
@@ -478,18 +478,18 @@ private struct ForumCommentCard: View {
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(NoveliaStyle.brandGreen.opacity(0.4)).frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(reply.authorUsername).font(.caption2.weight(.bold))
+                            Spacer()
+                            Text(reply.createdAt.forumDisplayDate)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
                         if isReplyDeleted {
                             Text("该评论已删除")
                                 .font(NoveliaStyle.fontFootnote)
                                 .foregroundStyle(NoveliaStyle.muted)
                         } else {
-                            HStack {
-                                Text(reply.authorUsername).font(.caption2.weight(.bold))
-                                Spacer()
-                                Text(reply.createdAt.forumDisplayDate)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(NoveliaStyle.muted)
-                            }
                             ForumMarkdownBody(markdown: replyContent, mode: .comment)
                             if canReply || username == reply.authorUsername {
                                 HStack(spacing: 12) {
