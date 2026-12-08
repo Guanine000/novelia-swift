@@ -205,23 +205,29 @@ struct NovelCommentsView: View {
         let appendedReplies = extraReplies[comment.id]?.items ?? []
         let visibleReplies = initialReplies + appendedReplies
         return VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(comment.authorUsername)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(NoveliaStyle.ink)
-                Spacer()
-                Text(formattedDate(comment.createdAt))
-                    .font(.system(size: 10, weight: .medium))
+            if comment.isDeleted {
+                Text("该评论已删除")
+                    .font(.system(size: 13))
                     .foregroundStyle(NoveliaStyle.muted)
-            }
-            ForumMarkdownBody(markdown: comment.content, mode: .comment)
-                .font(.system(size: 14))
-                .foregroundStyle(NoveliaStyle.ink)
-                .lineSpacing(4)
-                .textSelection(.enabled)
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(comment.authorUsername)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    Spacer()
+                    Text(comment.createdAt.forumDisplayDate)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(NoveliaStyle.muted)
+                }
+                ForumMarkdownBody(markdown: comment.content, mode: .comment)
+                    .font(.system(size: 14))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
 
-            if auth.username != nil, comment.status == 0 {
-                commentActions(comment, rootComment: comment, scrollProxy: scrollProxy)
+                if auth.username != nil {
+                    commentActions(comment, rootComment: comment, scrollProxy: scrollProxy)
+                }
             }
 
             let filteredReplies = visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }
@@ -233,19 +239,25 @@ struct NovelCommentsView: View {
                                 .fill(NoveliaStyle.brandGreen.opacity(0.35))
                                 .frame(width: 3)
                             VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(reply.authorUsername)
-                                        .font(.system(size: 11, weight: .bold))
-                                    Spacer()
-                                    Text(formattedDate(reply.createdAt))
-                                        .font(.system(size: 9, weight: .medium))
+                                if reply.isDeleted {
+                                    Text("该评论已删除")
+                                        .font(NoveliaStyle.fontFootnote)
                                         .foregroundStyle(NoveliaStyle.muted)
-                                }
-                                ForumMarkdownBody(markdown: reply.content, mode: .comment)
-                                    .font(NoveliaStyle.fontFootnote)
-                                    .lineSpacing(3)
-                                if auth.username != nil, reply.status == 0 {
-                                    commentActions(reply, rootComment: comment, scrollProxy: scrollProxy)
+                                } else {
+                                    HStack {
+                                        Text(reply.authorUsername)
+                                            .font(.system(size: 11, weight: .bold))
+                                        Spacer()
+                                        Text(reply.createdAt.forumDisplayDate)
+                                            .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(NoveliaStyle.muted)
+                                    }
+                                    ForumMarkdownBody(markdown: reply.content, mode: .comment)
+                                        .font(NoveliaStyle.fontFootnote)
+                                        .lineSpacing(3)
+                                    if auth.username != nil {
+                                        commentActions(reply, rootComment: comment, scrollProxy: scrollProxy)
+                                    }
                                 }
                             }
                         }
@@ -424,11 +436,6 @@ struct NovelCommentsView: View {
             hiddenAuthors.insert(comment.authorId)
             await loadComments(page: page)
         } catch { sendError = error.localizedDescription }
-    }
-
-    private func formattedDate(_ value: String) -> String {
-        guard let date = ISO8601DateFormatter().date(from: value) else { return value }
-        return date.formatted(date: .numeric, time: .shortened)
     }
 }
 

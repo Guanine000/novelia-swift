@@ -390,12 +390,68 @@ public enum NovelCommentModeration {
     }
 
     public static func createdDate(from text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = normalizeISO8601(trimmed)
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: text) { return date }
+        if let date = fractional.date(from: normalized) { return date }
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: text)
+        return plain.date(from: normalized)
+    }
+
+    /// 将服务端时间戳格式化为 `yyyy-MM-dd HH:mm:ss`；解析失败时原样返回。
+    public static func displayTimestamp(from text: String, timeZone: TimeZone = .current) -> String {
+        guard let date = createdDate(from: text) else { return text }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
+    /// 兼容空格分隔、微秒/纳秒小数、短时区偏移（`+00`/`+0800`）与缺省时区（按 UTC 处理）。
+    private static func normalizeISO8601(_ raw: String) -> String {
+        let chars = Array(raw)
+        guard chars.count >= 19,
+              chars[4] == "-", chars[7] == "-",
+              chars[10] == "T" || chars[10] == "t" || chars[10] == " ",
+              chars[13] == ":", chars[16] == ":" else {
+            return raw
+        }
+        let datePart = String(chars[0..<10])
+        let timePart = String(chars[11..<19])
+        var index = 19
+        var fracPart = ""
+        if index < chars.count, chars[index] == "." {
+            index += 1
+            let start = index
+            while index < chars.count, chars[index].isASCII, chars[index].isNumber {
+                index += 1
+            }
+            if index > start {
+                // 截断至毫秒，避免旧版 iOS 的 ISO8601DateFormatter 拒收微秒/纳秒位数。
+                fracPart = "." + String(chars[start..<min(index, start + 3)])
+            }
+        }
+        let tz = String(chars[index...])
+        let tzPart: String
+        if tz.isEmpty || tz == "Z" || tz == "z" {
+            tzPart = "Z"
+        } else if tz.first == "+" || tz.first == "-" {
+            if tz.count == 3 {
+                tzPart = tz + ":00"
+            } else if tz.count == 5, !tz.contains(":") {
+                tzPart = String(tz.prefix(3)) + ":" + String(tz.suffix(2))
+            } else {
+                tzPart = tz
+            }
+        } else {
+            return raw
+        }
+        return "\(datePart)T\(timePart)\(fracPart)\(tzPart)"
     }
 }
 

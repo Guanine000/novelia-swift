@@ -366,6 +366,8 @@ public struct ForumComment: Codable, Identifiable, Hashable, Sendable {
     public let replies: ForumPage<ForumComment>?
 
     public var replyRootID: Int64 { rootId ?? id }
+    /// `status != 0` 或正文已被服务端清空均视为已删除评论。
+    public var isDeleted: Bool { status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case id, postId, rootId, content, authorId, authorUsername, status, createdAt, updatedAt, replyCount, replies

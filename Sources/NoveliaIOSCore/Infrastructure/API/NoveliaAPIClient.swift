@@ -651,6 +651,9 @@ public struct NoveliaComment: Codable, Identifiable, Hashable, Sendable {
     /// 当前账号已屏蔽该作者。旧响应没有这个字段时按未屏蔽处理。
     public let authorBlocked: Bool
 
+    /// `status != 0` 或正文已被服务端清空均视为已删除评论。
+    public var isDeleted: Bool { status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     public init(id: Int, subjectKey: String, rootId: Int?, content: String, authorId: Int, authorUsername: String, status: Int, createdAt: String, updatedAt: String, replyCount: Int, replies: NoveliaCommentPage? = nil, authorBlocked: Bool = false) {
         self.id = id
         self.subjectKey = subjectKey

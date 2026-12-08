@@ -185,4 +185,60 @@ final class WebNovelFileDownloadTests: XCTestCase {
         XCTAssertEqual(claims.role, "admin")
         XCTAssertEqual(claims.createdAt, Date(timeIntervalSince1970: 1_700_000_000))
     }
+
+    func testCommentDeletionStateAndTimestampFormatting() throws {
+        let normalNovel = try JSONDecoder().decode(
+            NoveliaComment.self,
+            from: Data(#"{"id":1,"subjectKey":"web-syosetu-n1","content":"正常评论","authorId":2,"authorUsername":"alice","status":0,"createdAt":"2026-01-02T03:04:05.123456Z","updatedAt":"2026-01-02T03:04:05.123456Z","replyCount":0}"#.utf8)
+        )
+        XCTAssertFalse(normalNovel.isDeleted)
+
+        let deletedStatusNovel = try JSONDecoder().decode(
+            NoveliaComment.self,
+            from: Data(#"{"id":2,"subjectKey":"web-syosetu-n1","content":"","authorId":2,"authorUsername":"alice","status":1,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0}"#.utf8)
+        )
+        XCTAssertTrue(deletedStatusNovel.isDeleted)
+
+        let deletedBlankForum = try JSONDecoder().decode(
+            ForumComment.self,
+            from: Data(#"{"id":3,"postId":10,"content":"   ","authorId":2,"authorUsername":"bob","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z"}"#.utf8)
+        )
+        XCTAssertTrue(deletedBlankForum.isDeleted)
+
+        let deletedStatusForum = try JSONDecoder().decode(
+            ForumComment.self,
+            from: Data(#"{"id":4,"postId":10,"content":"","authorId":2,"authorUsername":"bob","status":2,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z"}"#.utf8)
+        )
+        XCTAssertTrue(deletedStatusForum.isDeleted)
+
+        let shanghai = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02T03:04:05Z", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02T03:04:05.123456Z", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02T11:04:05.123456789+08:00", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02 03:04:05.987654+00", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02 03:04:05", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "2026-01-02T11:04:05+0800", timeZone: shanghai),
+            "2026-01-02 11:04:05"
+        )
+        XCTAssertEqual(
+            NovelCommentModeration.displayTimestamp(from: "invalid-time", timeZone: shanghai),
+            "invalid-time"
+        )
+    }
 }

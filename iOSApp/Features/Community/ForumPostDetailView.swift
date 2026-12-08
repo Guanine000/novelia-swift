@@ -320,7 +320,7 @@ struct ForumPostDetailView: View {
     }
 
     private func beginCommentEdit(_ comment: ForumComment) {
-        guard auth.username == comment.authorUsername else { return }
+        guard !comment.isDeleted, auth.username == comment.authorUsername else { return }
         replyTarget = nil
         editingComment = comment
         draft = editedCommentContents[comment.id] ?? comment.content
@@ -431,68 +431,85 @@ private struct ForumCommentCard: View {
     private var api: any ForumService { services.api.forum }
 
     var body: some View {
+        let isCommentDeleted = comment.status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(String(comment.authorUsername.prefix(1)).uppercased())
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(NoveliaStyle.brandGreen)
-                    .frame(width: 22, height: 22)
-                    .background(NoveliaStyle.brandGreen.opacity(0.14), in: Circle())
-                Text(comment.authorUsername)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(NoveliaStyle.ink)
-                Spacer()
-                Text(comment.createdAt.forumDisplayDate)
-                    .font(NoveliaStyle.fontCaption)
+            if isCommentDeleted {
+                Text("该评论已删除")
+                    .font(.system(size: 13))
                     .foregroundStyle(NoveliaStyle.muted)
-            }
-            ForumMarkdownBody(markdown: content, mode: .comment)
-            if canReply || username == comment.authorUsername {
+            } else {
                 HStack(spacing: 8) {
-                    if canReply {
-                        commentAction("回复") {
-                            onReply(CommentReplyTarget(
-                                rootID: comment.replyRootID,
-                                targetID: comment.id,
-                                authorUsername: comment.authorUsername,
-                                isSelfReply: username == comment.authorUsername
-                            ))
+                    Text(String(comment.authorUsername.prefix(1)).uppercased())
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .frame(width: 22, height: 22)
+                        .background(NoveliaStyle.brandGreen.opacity(0.14), in: Circle())
+                    Text(comment.authorUsername)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    Spacer()
+                    Text(comment.createdAt.forumDisplayDate)
+                        .font(NoveliaStyle.fontCaption.monospacedDigit())
+                        .foregroundStyle(NoveliaStyle.muted)
+                }
+                ForumMarkdownBody(markdown: content, mode: .comment)
+                if canReply || username == comment.authorUsername {
+                    HStack(spacing: 8) {
+                        if canReply {
+                            commentAction("回复") {
+                                onReply(CommentReplyTarget(
+                                    rootID: comment.replyRootID,
+                                    targetID: comment.id,
+                                    authorUsername: comment.authorUsername,
+                                    isSelfReply: username == comment.authorUsername
+                                ))
+                            }
+                        }
+                        if username == comment.authorUsername {
+                            commentAction("编辑") { onEdit(comment) }
                         }
                     }
-                    if username == comment.authorUsername {
-                        commentAction("编辑") { onEdit(comment) }
-                    }
+                    .tint(NoveliaStyle.brandGreen)
                 }
-                .tint(NoveliaStyle.brandGreen)
             }
             ForEach(allReplies) { reply in
+                let replyContent = editedContents[reply.id] ?? reply.content
+                let isReplyDeleted = reply.status != 0 || replyContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(NoveliaStyle.brandGreen.opacity(0.4)).frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(reply.authorUsername).font(.caption2.weight(.bold))
-                            Spacer()
-                            Text(reply.createdAt.forumDisplayDate).font(.caption2).foregroundStyle(NoveliaStyle.muted)
-                        }
-                        ForumMarkdownBody(markdown: editedContents[reply.id] ?? reply.content, mode: .comment)
-                        if (canReply && reply.status == 0) || username == reply.authorUsername {
-                            HStack(spacing: 12) {
-                                if canReply, reply.status == 0 {
-                                    Button("回复") {
-                                        onReply(CommentReplyTarget(
-                                            rootID: reply.rootId ?? comment.replyRootID,
-                                            targetID: reply.id,
-                                            authorUsername: reply.authorUsername,
-                                            isSelfReply: username == reply.authorUsername
-                                        ))
+                        if isReplyDeleted {
+                            Text("该评论已删除")
+                                .font(NoveliaStyle.fontFootnote)
+                                .foregroundStyle(NoveliaStyle.muted)
+                        } else {
+                            HStack {
+                                Text(reply.authorUsername).font(.caption2.weight(.bold))
+                                Spacer()
+                                Text(reply.createdAt.forumDisplayDate)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(NoveliaStyle.muted)
+                            }
+                            ForumMarkdownBody(markdown: replyContent, mode: .comment)
+                            if canReply || username == reply.authorUsername {
+                                HStack(spacing: 12) {
+                                    if canReply {
+                                        Button("回复") {
+                                            onReply(CommentReplyTarget(
+                                                rootID: reply.rootId ?? comment.replyRootID,
+                                                targetID: reply.id,
+                                                authorUsername: reply.authorUsername,
+                                                isSelfReply: username == reply.authorUsername
+                                            ))
+                                        }
+                                    }
+                                    if username == reply.authorUsername {
+                                        Button("编辑") { onEdit(reply) }
                                     }
                                 }
-                                if username == reply.authorUsername {
-                                    Button("编辑") { onEdit(reply) }
-                                }
+                                .font(.caption.weight(.semibold))
+                                .tint(NoveliaStyle.brandGreen)
                             }
-                            .font(.caption.weight(.semibold))
-                            .tint(NoveliaStyle.brandGreen)
                         }
                     }
                 }
@@ -547,18 +564,20 @@ private struct ForumCommentCard: View {
 
 extension String {
     @MainActor var forumDisplayDate: String {
-        let date = ForumDateParsing.fractional.date(from: self) ?? ForumDateParsing.plain.date(from: self)
-        return date?.formatted(date: .abbreviated, time: .shortened) ?? self
+        guard let date = NovelCommentModeration.createdDate(from: self) else { return self }
+        return ForumDateParsing.display.string(from: date)
     }
 }
 
-/// 列表每行都会解析日期；解析器只建一次，仅在主线程（界面）使用。
+/// 列表与评论每行都会格式化日期；格式化器只建一次，仅在主线程（界面）使用。
 @MainActor
 private enum ForumDateParsing {
-    static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    static let display: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
-    static let plain = ISO8601DateFormatter()
 }
