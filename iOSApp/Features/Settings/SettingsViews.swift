@@ -22,6 +22,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.appDarkOLED) private var appDarkOLED = false
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.networkECHEnabled) private var echEnabled = false
+    @AppStorage(SettingsKey.communityHideUnavailableComments) private var hideUnavailableComments = false
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
@@ -604,6 +605,25 @@ struct SettingsView: View {
                 )
             }
             .buttonStyle(.plain)
+
+            MeRowDivider()
+
+            HStack(spacing: 12) {
+                MeIconBadge(systemImage: "eye.slash", tint: Color.orange)
+                Toggle(isOn: $hideUnavailableComments) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("隐藏已删除或已隐藏评论")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        Text("一级评论不可用时连同其回复一并隐藏")
+                            .font(.system(size: 11))
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                }
+                .tint(NoveliaStyle.brandGreen)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
             MeRowDivider()
 

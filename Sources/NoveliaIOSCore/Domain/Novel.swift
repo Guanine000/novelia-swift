@@ -382,6 +382,20 @@ public struct WebNovelFileDownload: Equatable, Hashable, Codable, Sendable {
 public enum NovelCommentModeration {
     public static let editWindow: TimeInterval = 20 * 60
 
+    /// 与安卓版 `nobYoQ/novelia` 一致的不可用评论状态文案：`0` 正常，`2` 已删除，其余非 `0`（如 `1`）已隐藏。
+    public static func unavailableLabel(forStatus status: Int) -> String? {
+        switch status {
+        case 0: nil
+        case 2: "该评论已删除"
+        default: "该评论已隐藏"
+        }
+    }
+
+    /// 不可用评论（`status != 0`）仅在开启隐藏开关时过滤。
+    public static func isCommentVisible(status: Int, hideUnavailable: Bool) -> Bool {
+        !hideUnavailable || status == 0
+    }
+
     public static func canModify(authorID: Int, createdAt: Date, viewerUserID: Int?, viewerRole: String?, now: Date = Date()) -> Bool {
         if viewerRole == "admin" { return true }
         guard let viewerUserID, viewerUserID == authorID else { return false }

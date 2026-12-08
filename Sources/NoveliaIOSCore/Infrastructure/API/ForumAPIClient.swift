@@ -366,8 +366,12 @@ public struct ForumComment: Codable, Identifiable, Hashable, Sendable {
     public let replies: ForumPage<ForumComment>?
 
     public var replyRootID: Int64 { rootId ?? id }
-    /// `status != 0` 或正文已被服务端清空均视为已删除评论。
-    public var isDeleted: Bool { status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// `status == 0` 为正常评论；`2` 为已删除，其余非 0（如 `1`）为已隐藏。
+    public var isDeleted: Bool { status != 0 }
+    public var unavailableLabel: String? { NovelCommentModeration.unavailableLabel(forStatus: status) }
+    public func isVisible(hideUnavailable: Bool) -> Bool {
+        NovelCommentModeration.isCommentVisible(status: status, hideUnavailable: hideUnavailable)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, postId, rootId, content, authorId, authorUsername, status, createdAt, updatedAt, replyCount, replies

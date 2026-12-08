@@ -30,6 +30,11 @@ struct ForumPostDetailView: View {
     @State private var linkedPostRoute: ForumPostRoute?
     @State private var requestedAnchor: String?
     @State private var isLinkedPostPresented = false
+    @AppStorage(SettingsKey.communityHideUnavailableComments) private var hideUnavailableComments = false
+
+    private var isAdmin: Bool {
+        auth.accessToken.flatMap(NoveliaAccountClaims.parse)?.role == "admin"
+    }
 
     init(postID: Int64, initialFragment: String? = nil) {
         self.postID = postID
@@ -115,11 +120,13 @@ struct ForumPostDetailView: View {
                         Spacer()
                     }
                     .padding(.top, 2)
-                    ForEach(comments) { comment in
+                    ForEach(comments.filter { $0.isVisible(hideUnavailable: hideUnavailableComments) }) { comment in
                         ForumCommentCard(
                             postID: postID,
                             comment: comment,
                             username: auth.username,
+                            isAdmin: isAdmin,
+                            hideUnavailableComments: hideUnavailableComments,
                             canReply: post?.commentsLocked != true,
                             replyRefreshGeneration: replyRefreshGeneration,
                             editedContents: editedCommentContents,
@@ -414,6 +421,8 @@ private struct ForumCommentCard: View {
     let postID: Int64
     let comment: ForumComment
     let username: String?
+    let isAdmin: Bool
+    let hideUnavailableComments: Bool
     let canReply: Bool
     let replyRefreshGeneration: Int
     let editedContents: [Int64: String]
@@ -424,6 +433,7 @@ private struct ForumCommentCard: View {
     @State private var extraReplies: [ForumComment] = []
     @State private var replyPaging = ReplyPaging()
     @State private var isLoadingReplies = false
+    @State private var expandedUnavailableIDs: Set<Int64> = []
 
     private var initialReplies: [ForumComment] { comment.replies?.items ?? [] }
     private var allReplies: [ForumComment] { initialReplies + extraReplies }
@@ -431,7 +441,8 @@ private struct ForumCommentCard: View {
     private var api: any ForumService { services.api.forum }
 
     var body: some View {
-        let isCommentDeleted = comment.status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canReplyInThread = canReply && comment.status == 0
+        let visibleReplies = allReplies.filter { $0.isVisible(hideUnavailable: hideUnavailableComments) }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(String(comment.authorUsername.prefix(1)).uppercased())
@@ -447,10 +458,8 @@ private struct ForumCommentCard: View {
                     .font(NoveliaStyle.fontCaption.monospacedDigit())
                     .foregroundStyle(NoveliaStyle.muted)
             }
-            if isCommentDeleted {
-                Text("该评论已删除")
-                    .font(.system(size: 13))
-                    .foregroundStyle(NoveliaStyle.muted)
+            if let label = comment.unavailableLabel {
+                unavailableBody(id: comment.id, label: label, markdown: content, isReply: false)
             } else {
                 ForumMarkdownBody(markdown: content, mode: .comment)
                 if canReply || username == comment.authorUsername {
@@ -472,9 +481,8 @@ private struct ForumCommentCard: View {
                     .tint(NoveliaStyle.brandGreen)
                 }
             }
-            ForEach(allReplies) { reply in
+            ForEach(visibleReplies) { reply in
                 let replyContent = editedContents[reply.id] ?? reply.content
-                let isReplyDeleted = reply.status != 0 || replyContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(NoveliaStyle.brandGreen.opacity(0.4)).frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
@@ -485,15 +493,13 @@ private struct ForumCommentCard: View {
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(NoveliaStyle.muted)
                         }
-                        if isReplyDeleted {
-                            Text("该评论已删除")
-                                .font(NoveliaStyle.fontFootnote)
-                                .foregroundStyle(NoveliaStyle.muted)
+                        if let label = reply.unavailableLabel {
+                            unavailableBody(id: reply.id, label: label, markdown: replyContent, isReply: true)
                         } else {
                             ForumMarkdownBody(markdown: replyContent, mode: .comment)
-                            if canReply || username == reply.authorUsername {
+                            if canReplyInThread || username == reply.authorUsername {
                                 HStack(spacing: 12) {
-                                    if canReply {
+                                    if canReplyInThread {
                                         Button("回复") {
                                             onReply(CommentReplyTarget(
                                                 rootID: reply.rootId ?? comment.replyRootID,
@@ -534,6 +540,34 @@ private struct ForumCommentCard: View {
         .onValueChange(of: replyRefreshGeneration) { _, _ in
             extraReplies = []
             replyPaging = ReplyPaging()
+            expandedUnavailableIDs.removeAll()
+        }
+        .onValueChange(of: username) { _, _ in
+            expandedUnavailableIDs.removeAll()
+        }
+    }
+
+    @ViewBuilder
+    private func unavailableBody(id: Int64, label: String, markdown: String, isReply: Bool) -> some View {
+        let hasOriginal = isAdmin && !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isExpanded = expandedUnavailableIDs.contains(id)
+        if hasOriginal {
+            Button {
+                if isExpanded { expandedUnavailableIDs.remove(id) }
+                else { expandedUnavailableIDs.insert(id) }
+            } label: {
+                Text("\(label) · \(isExpanded ? "收起原文" : "查看原文")")
+                    .font(isReply ? NoveliaStyle.fontFootnote : .system(size: 13, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+            }
+            .buttonStyle(.plain)
+            if isExpanded {
+                ForumMarkdownBody(markdown: markdown, mode: .comment)
+            }
+        } else {
+            Text(label)
+                .font(isReply ? NoveliaStyle.fontFootnote : .system(size: 13))
+                .foregroundStyle(NoveliaStyle.muted)
         }
     }
 

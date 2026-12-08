@@ -192,24 +192,34 @@ final class WebNovelFileDownloadTests: XCTestCase {
             from: Data(#"{"id":1,"subjectKey":"web-syosetu-n1","content":"正常评论","authorId":2,"authorUsername":"alice","status":0,"createdAt":"2026-01-02T03:04:05.123456Z","updatedAt":"2026-01-02T03:04:05.123456Z","replyCount":0}"#.utf8)
         )
         XCTAssertFalse(normalNovel.isDeleted)
+        XCTAssertNil(normalNovel.unavailableLabel)
+        XCTAssertTrue(normalNovel.isVisible(hideUnavailable: false))
+        XCTAssertTrue(normalNovel.isVisible(hideUnavailable: true))
 
-        let deletedStatusNovel = try JSONDecoder().decode(
+        let hiddenNovel = try JSONDecoder().decode(
             NoveliaComment.self,
             from: Data(#"{"id":2,"subjectKey":"web-syosetu-n1","content":"","authorId":2,"authorUsername":"alice","status":1,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0}"#.utf8)
         )
-        XCTAssertTrue(deletedStatusNovel.isDeleted)
+        XCTAssertTrue(hiddenNovel.isDeleted)
+        XCTAssertEqual(hiddenNovel.unavailableLabel, "该评论已隐藏")
+        XCTAssertTrue(hiddenNovel.isVisible(hideUnavailable: false))
+        XCTAssertFalse(hiddenNovel.isVisible(hideUnavailable: true))
 
-        let deletedBlankForum = try JSONDecoder().decode(
-            ForumComment.self,
-            from: Data(#"{"id":3,"postId":10,"content":"   ","authorId":2,"authorUsername":"bob","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z"}"#.utf8)
-        )
-        XCTAssertTrue(deletedBlankForum.isDeleted)
-
-        let deletedStatusForum = try JSONDecoder().decode(
+        let deletedForum = try JSONDecoder().decode(
             ForumComment.self,
             from: Data(#"{"id":4,"postId":10,"content":"","authorId":2,"authorUsername":"bob","status":2,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z"}"#.utf8)
         )
-        XCTAssertTrue(deletedStatusForum.isDeleted)
+        XCTAssertTrue(deletedForum.isDeleted)
+        XCTAssertEqual(deletedForum.unavailableLabel, "该评论已删除")
+        XCTAssertTrue(deletedForum.isVisible(hideUnavailable: false))
+        XCTAssertFalse(deletedForum.isVisible(hideUnavailable: true))
+
+        let blockedNovel = try JSONDecoder().decode(
+            NoveliaComment.self,
+            from: Data(#"{"id":5,"subjectKey":"web-syosetu-n1","content":"正常","authorId":3,"authorUsername":"carol","status":0,"createdAt":"2026-01-02T03:04:05Z","updatedAt":"2026-01-02T03:04:05Z","replyCount":0,"authorBlocked":true}"#.utf8)
+        )
+        XCTAssertFalse(blockedNovel.isVisible(hideUnavailable: false))
+        XCTAssertFalse(blockedNovel.isVisible(hideUnavailable: true))
 
         let shanghai = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
         XCTAssertEqual(

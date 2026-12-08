@@ -651,8 +651,12 @@ public struct NoveliaComment: Codable, Identifiable, Hashable, Sendable {
     /// 当前账号已屏蔽该作者。旧响应没有这个字段时按未屏蔽处理。
     public let authorBlocked: Bool
 
-    /// `status != 0` 或正文已被服务端清空均视为已删除评论。
-    public var isDeleted: Bool { status != 0 || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// `status == 0` 为正常评论；`2` 为已删除，其余非 0（如 `1`）为已隐藏。
+    public var isDeleted: Bool { status != 0 }
+    public var unavailableLabel: String? { NovelCommentModeration.unavailableLabel(forStatus: status) }
+    public func isVisible(hideUnavailable: Bool) -> Bool {
+        !authorBlocked && NovelCommentModeration.isCommentVisible(status: status, hideUnavailable: hideUnavailable)
+    }
 
     public init(id: Int, subjectKey: String, rootId: Int?, content: String, authorId: Int, authorUsername: String, status: Int, createdAt: String, updatedAt: String, replyCount: Int, replies: NoveliaCommentPage? = nil, authorBlocked: Bool = false) {
         self.id = id

@@ -23,6 +23,8 @@ struct NovelCommentsView: View {
     @State private var isSending = false
     @State private var errorMessage: String?
     @State private var sendError: String?
+    @State private var expandedUnavailableIDs: Set<Int> = []
+    @AppStorage(SettingsKey.communityHideUnavailableComments) private var hideUnavailableComments = false
 
     private let pageSize = 10
     private let composerScrollID = "novel-comment-composer"
@@ -84,7 +86,7 @@ struct NovelCommentsView: View {
                 } else if let commentPage, commentPage.items.isEmpty {
                     CompatUnavailable("还没有评论", systemImage: "text.bubble", description: Text("来发表第一条评论吧。"))
                 } else if let commentPage {
-                    ForEach(commentPage.items.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }) { comment in
+                    ForEach(commentPage.items.filter { $0.isVisible(hideUnavailable: hideUnavailableComments) && !hiddenAuthors.contains($0.authorId) }) { comment in
                         commentThread(comment, scrollProxy: proxy)
                     }
 
@@ -214,23 +216,20 @@ struct NovelCommentsView: View {
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(NoveliaStyle.muted)
             }
-            if comment.isDeleted {
-                Text("该评论已删除")
-                    .font(.system(size: 13))
-                    .foregroundStyle(NoveliaStyle.muted)
+            if let label = comment.unavailableLabel {
+                unavailableCommentBody(id: comment.id, label: label, markdown: comment.content, isReply: false)
             } else {
                 ForumMarkdownBody(markdown: comment.content, mode: .comment)
                     .font(.system(size: 14))
                     .foregroundStyle(NoveliaStyle.ink)
                     .lineSpacing(4)
                     .textSelection(.enabled)
-
-                if auth.username != nil {
-                    commentActions(comment, rootComment: comment, scrollProxy: scrollProxy)
-                }
+            }
+            if auth.username != nil {
+                commentActions(comment, rootComment: comment, scrollProxy: scrollProxy)
             }
 
-            let filteredReplies = visibleReplies.filter { !$0.authorBlocked && !hiddenAuthors.contains($0.authorId) }
+            let filteredReplies = visibleReplies.filter { $0.isVisible(hideUnavailable: hideUnavailableComments) && !hiddenAuthors.contains($0.authorId) }
             if !filteredReplies.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(filteredReplies) { reply in
@@ -247,17 +246,15 @@ struct NovelCommentsView: View {
                                         .font(.system(size: 9, weight: .medium).monospacedDigit())
                                         .foregroundStyle(NoveliaStyle.muted)
                                 }
-                                if reply.isDeleted {
-                                    Text("该评论已删除")
-                                        .font(NoveliaStyle.fontFootnote)
-                                        .foregroundStyle(NoveliaStyle.muted)
+                                if let label = reply.unavailableLabel {
+                                    unavailableCommentBody(id: reply.id, label: label, markdown: reply.content, isReply: true)
                                 } else {
                                     ForumMarkdownBody(markdown: reply.content, mode: .comment)
                                         .font(NoveliaStyle.fontFootnote)
                                         .lineSpacing(3)
-                                    if auth.username != nil {
-                                        commentActions(reply, rootComment: comment, scrollProxy: scrollProxy)
-                                    }
+                                }
+                                if auth.username != nil {
+                                    commentActions(reply, rootComment: comment, scrollProxy: scrollProxy)
                                 }
                             }
                         }
@@ -373,47 +370,82 @@ struct NovelCommentsView: View {
             viewerUserID: userID, viewerRole: viewer?.role)
     }
 
-    private func commentActions(_ comment: NoveliaComment, rootComment: NoveliaComment, scrollProxy: ScrollViewProxy) -> some View {
-        HStack(spacing: 14) {
+    @ViewBuilder
+    private func unavailableCommentBody(id: Int, label: String, markdown: String, isReply: Bool) -> some View {
+        let hasOriginal = viewer?.role == "admin" && !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isExpanded = expandedUnavailableIDs.contains(id)
+        if hasOriginal {
             Button {
-                let isSelfReply = (viewer?.userID != nil && viewer?.userID == comment.authorId)
-                    || viewer?.username == comment.authorUsername
-                    || auth.username == comment.authorUsername
-                let target = CommentReplyTarget(
-                    rootID: comment.rootId ?? rootComment.id,
-                    targetID: comment.id,
-                    authorUsername: comment.authorUsername,
-                    isSelfReply: isSelfReply
-                )
-                if editing != nil {
-                    editing = nil
-                    draft = target.initialDraft
-                } else {
-                    draft = target.applying(to: draft, previous: replyTarget)
-                }
-                replyTarget = target
-                withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
-                isComposerFocused = true
+                if isExpanded { expandedUnavailableIDs.remove(id) }
+                else { expandedUnavailableIDs.insert(id) }
             } label: {
-                Label("回复", systemImage: "arrowshape.turn.up.left")
+                Text("\(label) · \(isExpanded ? "收起原文" : "查看原文")")
+                    .font(isReply ? NoveliaStyle.fontFootnote : .system(size: 13, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
             }
-            if canModify(comment) {
-                Button {
-                    editing = comment
-                    replyTarget = nil
-                    draft = comment.content
-                    withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
-                    isComposerFocused = true
-                } label: { Label("编辑", systemImage: "pencil") }
-                Button { pendingDelete = comment } label: { Label("删除", systemImage: "trash") }
+            .buttonStyle(.plain)
+            if isExpanded {
+                ForumMarkdownBody(markdown: markdown, mode: .comment)
+                    .font(isReply ? NoveliaStyle.fontFootnote : .system(size: 14))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(isReply ? 3 : 4)
             }
-            if viewer?.userID != comment.authorId && viewer?.username != comment.authorUsername {
-                Button { pendingBlock = comment } label: { Label("屏蔽", systemImage: "hand.raised") }
-            }
+        } else {
+            Text(label)
+                .font(isReply ? NoveliaStyle.fontFootnote : .system(size: 13))
+                .foregroundStyle(NoveliaStyle.muted)
         }
-        .font(.system(size: 11, weight: .semibold))
-        .buttonStyle(.plain)
-        .foregroundStyle(NoveliaStyle.brandGreen)
+    }
+
+    @ViewBuilder
+    private func commentActions(_ comment: NoveliaComment, rootComment: NoveliaComment, scrollProxy: ScrollViewProxy) -> some View {
+        let canReplyItem = comment.status == 0 && rootComment.status == 0
+        let canEditOrDelete = comment.status == 0 && canModify(comment)
+        let canBlock = viewer?.userID != comment.authorId && viewer?.username != comment.authorUsername
+        if canReplyItem || canEditOrDelete || canBlock {
+            HStack(spacing: 14) {
+                if canReplyItem {
+                    Button {
+                        let isSelfReply = (viewer?.userID != nil && viewer?.userID == comment.authorId)
+                            || viewer?.username == comment.authorUsername
+                            || auth.username == comment.authorUsername
+                        let target = CommentReplyTarget(
+                            rootID: comment.rootId ?? rootComment.id,
+                            targetID: comment.id,
+                            authorUsername: comment.authorUsername,
+                            isSelfReply: isSelfReply
+                        )
+                        if editing != nil {
+                            editing = nil
+                            draft = target.initialDraft
+                        } else {
+                            draft = target.applying(to: draft, previous: replyTarget)
+                        }
+                        replyTarget = target
+                        withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
+                        isComposerFocused = true
+                    } label: {
+                        Label("回复", systemImage: "arrowshape.turn.up.left")
+                    }
+                }
+                if canEditOrDelete {
+                    Button {
+                        editing = comment
+                        replyTarget = nil
+                        draft = comment.content
+                        withAnimation { scrollProxy.scrollTo(composerScrollID, anchor: .top) }
+                        isComposerFocused = true
+                    } label: { Label("编辑", systemImage: "pencil") }
+                    Button { pendingDelete = comment } label: { Label("删除", systemImage: "trash") }
+                }
+                if canBlock {
+                    Button { pendingBlock = comment } label: { Label("屏蔽", systemImage: "hand.raised") }
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(NoveliaStyle.brandGreen)
+        }
     }
 
     @MainActor
