@@ -38,6 +38,8 @@ final class LibraryBookActions: ObservableObject {
     @Published var editingBook: LibraryBook?
     @Published var associatingBook: LibraryBook?
     @Published var wenkuDetail: WenkuNovelOutline?
+    /// 书库长按菜单直达的网络小说主页（仅远端网络小说）。
+    @Published var webNovelDetail: Novel?
     /// 列表行只保留核心信息，其余元数据在详细信息里查看。
     @Published var detailBook: LibraryBook?
     /// 书籍“更多”菜单直达的 EPUB 工具箱。
@@ -428,6 +430,7 @@ struct LibraryBookActionDialogs: ViewModifier {
     func body(content: Content) -> some View {
         content
             .compatNavigationDestination(item: $actions.wenkuDetail) { outline in WenkuDetailView(outline: outline) }
+            .compatNavigationDestination(item: $actions.webNovelDetail) { novel in NovelDetailView(novel: novel) }
             .compatNavigationDestination(item: $actions.characterBook) { book in
                 characterEntry(for: book)
             }

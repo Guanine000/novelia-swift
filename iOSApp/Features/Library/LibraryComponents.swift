@@ -268,6 +268,11 @@ struct LibraryBookMenuItems: View {
                 actions.wenkuDetail = WenkuNovelOutline(id: parent, title: record.parentWenkuTitle ?? book.title)
             } label: { Label("查看文库详情", systemImage: "info.circle") }
         }
+        if case .webNovel(let record) = book.origin, record.novel.isRemote {
+            Button {
+                actions.webNovelDetail = record.novel
+            } label: { Label("查看网络小说主页", systemImage: "globe") }
+        }
         if book.isCloudOnly {
             Button { open(book) } label: {
                 Label(book.cloudDownloadSizeText.map { "下载（\($0)）" } ?? "下载", systemImage: "icloud.and.arrow.down")
