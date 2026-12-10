@@ -196,17 +196,29 @@ extension RubyTextConversionTests {
 }
 
 extension RubyTextConversionTests {
-    func testPseudoTableImageKeepsLegacyFallback() async throws {
+    func testPseudoTableImageRendersNativelyAndUnsupportedPseudoTableFallsBack() async throws {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 180)).image { context in
             UIColor.blue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 100, height: 180))
         }
-        let source = UpgradedLayoutSource(html: "<div class='page'><div class='cell'><img src='a.png'/></div></div>",
-                                         css: [".page { display: table; width: 100% } .cell { display: table-cell; vertical-align: middle }"],
-                                         images: ["a.png": image])
-        let book = EPUBPageBook(generation: 1)
-        try await book.layoutChapter(0, container: source, config: EPUBLayoutTests.readerConfig(workarounds: true))
-        XCTAssertEqual(book.tableFallbackChapterCount, 1)
-        XCTAssertTrue(book.displayLists(spineIndex: 0).contains { list in
+        // YueduCoreText 0.22.0+ 原生支持孤立 display: table-cell，不再触发伪表格降级。
+        let nativeSource = UpgradedLayoutSource(html: "<div class='page'><div class='cell'><img src='a.png'/></div></div>",
+                                                css: [".page { display: table; width: 100% } .cell { display: table-cell; vertical-align: middle }"],
+                                                images: ["a.png": image])
+        let nativeBook = EPUBPageBook(generation: 1)
+        try await nativeBook.layoutChapter(0, container: nativeSource, config: EPUBLayoutTests.readerConfig(workarounds: true))
+        XCTAssertEqual(nativeBook.tableFallbackChapterCount, 0)
+        XCTAssertTrue(nativeBook.displayLists(spineIndex: 0).contains { list in
+            list.items.contains { if case .image(let item) = $0 { return !item.isBackgroundPaint }; return false }
+        }, "原生排版孤立 table-cell 必须正确绘制插图")
+
+        // 含 display: table-caption 的伪表格仍触发降级，降级后须保留原插图。
+        let fallbackSource = UpgradedLayoutSource(html: "<div class='page'><div class='cap'>图注</div><div class='cell'><img src='a.png'/></div></div>",
+                                                  css: [".page { display: table; width: 100% } .cap { display: table-caption } .cell { display: table-cell }"],
+                                                  images: ["a.png": image])
+        let fallbackBook = EPUBPageBook(generation: 1)
+        try await fallbackBook.layoutChapter(0, container: fallbackSource, config: EPUBLayoutTests.readerConfig(workarounds: true))
+        XCTAssertEqual(fallbackBook.tableFallbackChapterCount, 1)
+        XCTAssertTrue(fallbackBook.displayLists(spineIndex: 0).contains { list in
             list.items.contains { if case .image(let item) = $0 { return !item.isBackgroundPaint }; return false }
         }, "伪表格降级后必须仍绘制原插图")
     }

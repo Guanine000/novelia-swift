@@ -187,7 +187,7 @@
 
 字号、主题与背景设置在阅读器间共用；在线／TXT 分页、引擎与进度兼容的实现约定见[开发文档的阅读器章节](../DEVELOPMENT.md#阅读器实现)。
 
-EPUB 阅读器的容器解析、页面缓存、翻页界面和字体管理代码位于 [`iOSApp/Features/Reader/EPUBReader/`](../iOSApp/Features/Reader/EPUBReader/)。Readium 阅读器依赖 [swift-toolkit 3.11.0](https://github.com/readium/swift-toolkit)；原生分页依赖 [YueduCoreText 0.18.1](https://github.com/CHANG-JUI-LIN/YueduCoreText)。依赖说明见[阅读器依赖](../iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)。
+EPUB 阅读器的容器解析、页面缓存、翻页界面和字体管理代码位于 [`iOSApp/Features/Reader/EPUBReader/`](../iOSApp/Features/Reader/EPUBReader/)。Readium 阅读器依赖 [swift-toolkit 3.11.0](https://github.com/readium/swift-toolkit)；原生分页依赖 [YueduCoreText 0.30.1](https://github.com/CHANG-JUI-LIN/YueduCoreText)。依赖说明见[阅读器依赖](../iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)。
 
 ## 单书阅读偏好与文字显示
 

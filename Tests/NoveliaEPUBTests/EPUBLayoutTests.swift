@@ -296,16 +296,16 @@ final class EPUBLayoutTests: XCTestCase {
 
     @MainActor
     func testUnsupportedVerticalChapterAutomaticallyFallsBackToHorizontal() async throws {
-        // 浮动块在竖排准入中被拒绝，但横排引擎支持，应单章自动回退横排并记录回退标记。
-        let floatHTML = """
+        // 多子项 flex 容器在竖排准入中仍被拒绝，但横排引擎支持，应单章自动回退横排并记录回退标记。
+        let flexHTML = """
         <?xml version="1.0" encoding="UTF-8"?>
         <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
         html { writing-mode: vertical-rl; }
-        .box { float: left; width: 120px; }
+        .row { display: flex; }
         </style></head>
-        <body><div class="box"><p>浮动框。</p></div><p>环绕正文内容。</p></body></html>
+        <body><div class="row"><p>左栏内容。</p><p>右栏内容。</p></div><p>后续正文内容。</p></body></html>
         """
-        let source = StubChapterSource(chapters: [(floatHTML, [])])
+        let source = StubChapterSource(chapters: [(flexHTML, [])])
         let book = EPUBPageBook(generation: 1)
         try await book.layoutChapter(0, container: source, config: Self.readerConfig(workarounds: true),
                                      aspectRatio: 440 / 956, writingDirection: .verticalRTL)
@@ -316,7 +316,8 @@ final class EPUBLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testPureSVGCoverFallsBackSilentlyWithoutAlert() async throws {
+    func testPureSVGCoverRendersInVerticalWithoutFallbackAlert() async throws {
+        // YueduCoreText 0.21.0+ 已在竖排下直接支持单图 SVG 封面，不再需要回退横排，也不应弹窗打扰。
         let svgCoverHTML = """
         <?xml version="1.0" encoding="UTF-8"?>
         <html xmlns="http://www.w3.org/1999/xhtml"><head></head>
@@ -329,9 +330,10 @@ final class EPUBLayoutTests: XCTestCase {
         let book = EPUBPageBook(generation: 1)
         try await book.layoutChapter(0, container: source, config: Self.readerConfig(workarounds: true),
                                      aspectRatio: 440 / 956, writingDirection: .verticalRTL)
-        XCTAssertEqual(book.writingMode(spineIndex: 0), .horizontal)
-        XCTAssertNotNil(book.verticalFallbackFeatures(spineIndex: 0))
-        XCTAssertFalse(book.shouldAlertVerticalFallback(spineIndex: 0), "纯 SVG 封面/彩插应静默回退，不弹窗打扰")
+        XCTAssertEqual(book.writingMode(spineIndex: 0), .verticalRTL)
+        XCTAssertNil(book.verticalFallbackFeatures(spineIndex: 0))
+        XCTAssertFalse(book.shouldAlertVerticalFallback(spineIndex: 0), "纯 SVG 封面/彩插不应弹窗打扰")
+        XCTAssertGreaterThan(book.pageCount(spineIndex: 0), 0)
     }
 
     @MainActor

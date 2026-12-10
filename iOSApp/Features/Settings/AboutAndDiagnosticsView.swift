@@ -300,7 +300,7 @@ private struct ThirdPartyLicensesView: View {
     private var packages: [(name: String, version: String, license: String, file: String)] {
         let all: [(name: String, version: String, license: String, file: String)] = [
             ("SwiftSoup", "2.13.7", "MIT", "SwiftSoup-LICENSE.txt"),
-            ("YueduCoreText", "0.18.1", "MPL-2.0", "YueduCoreText-LICENSE.txt"),
+            ("YueduCoreText", "0.30.1", "MPL-2.0", "YueduCoreText-LICENSE.txt"),
             ("ZIPFoundation", "3.0.1", "MIT", "ZIPFoundation-LICENSE.txt"),
             ("Readium swift-toolkit", "3.11.0", "BSD-3-Clause", "swift-toolkit-LICENSE.txt"),
             ("CryptoSwift", "1.10.0", "CryptoSwift License", "CryptoSwift-LICENSE.txt"),
@@ -377,7 +377,7 @@ private struct ThirdPartyLicensesView: View {
                 NavigationLink("YueduCoreText NOTICE / Unicode License v3") {
                     licenseText("YueduCoreText-NOTICE.txt", title: "附加声明")
                 }
-                Link("YueduCoreText 0.18.1 对应源码", destination: URL(string: "https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/5cc346abddd5801fd82d10509bf7f78af5ec0d49")!)
+                Link("YueduCoreText 0.30.1 对应源码", destination: URL(string: "https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377")!)
                 #endif
                 Text("CryptoSwift 许可要求的致谢")
                     .font(.caption)
