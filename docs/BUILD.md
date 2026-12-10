@@ -83,7 +83,7 @@ Release 分发时一并提供两个 IPA、source.tar.gz、dependencies.tar.gz、
 - `novelia-<版本>-build<构建号>-unsigned.ipa`：iOS 17，含 YueduCoreText 原生分页与 AZW3／MOBI 转换。
 - `novelia-<版本>-build<构建号>-ios15-unsigned.ipa`：iOS 15，bundle id `cc.novelia.ios.port.ios15`。分页只有 Readium，设置里不能切回原生分页；不包含 YueduCoreText，支持 AZW3／MOBI 导入。iOS 16/17 才有的界面控件在 iOS 15 上有降级，见[功能说明](FEATURES.md#ios-15-版本)。
 
-- **公开发行版**：构建另加 `--public-release`，生成指向本版本固定公开 Release 页的 `novelia-<版本>-build<构建号>-source-info.txt`，并纳入 SHA256SUMS；发布公开 Release 时一并上传该 TXT。
+- **公开发行版**：构建另加 `--public-release`，生成指向本版本固定公开 Release 页的 `novelia-<版本>-build<构建号>-source-info.txt`，并纳入 SHA256SUMS；发布公开 Release 时一并上传该 TXT。正式 Release 发布后，同步更新根目录 `sidestore-source.json` 中 `Novelia` 与 `Novelia 15` 的 `versions` 记录（版本号、构建号、发布日期、带版本定位前缀的更新摘要、IPA 下载链接、精确字节大小与 SHA-256）。
 - **公开预发布版**：同时使用 `--public-release --public-release-tag v<版本>-rc.<序号>`，源码说明链接到实际候选标签，不指向尚未发布的正式版；保持 prerelease，不设为 Latest。
 - **私密测试版**：默认不生成此文件。不要给尚未公开对应源码的私密测试版套用公开版说明。
 - **网盘分享**：公开版通过网盘分享时，可仅上传配套 IPA 和 TXT，并在分享说明中提示源码取得方式；须保证对应 Release 的源码、依赖及许可材料完整、免费且持续可访问。
