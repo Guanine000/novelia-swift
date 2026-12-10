@@ -103,66 +103,239 @@ struct CharacterSeriesView: View {
                 Section {
                     Button { showingAILog = true } label: {
                         HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(NoveliaStyle.brandGreen)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(progress != nil ? "阅读助手正在整理" : "查看本轮对话").font(.headline)
+                            Image(systemName: progress != nil ? "sparkles" : "bubble.left.and.bubble.right")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.brandGreen)
+                                .frame(width: 30, height: 30)
+                                .background(NoveliaStyle.brandGreen.opacity(0.12), in: Circle())
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(progress != nil ? "阅读助手正在整理" : "查看本轮对话")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(NoveliaStyle.ink)
+                                    if progress != nil {
+                                        ProgressView().controlSize(.mini)
+                                    }
+                                }
                                 Text(progress ?? message ?? "查看处理过程与结果")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                                    .font(NoveliaStyle.fontFootnote)
+                                    .foregroundStyle(NoveliaStyle.muted)
+                                    .lineLimit(3)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.muted.opacity(0.7))
+                                .padding(.top, 4)
                         }
-                    }.buttonStyle(.plain)
-                    if progress != nil { Button("暂停整理") { cancel() } }
+                        .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(NoveliaStyle.card)
+                    if progress != nil {
+                        Button(role: .destructive) { cancel() } label: {
+                            Label("暂停整理", systemImage: "pause.circle")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .listRowBackground(NoveliaStyle.card)
+                    }
                 } header: { Text("阅读助手") }
             }
-            if !readOnly {
+
+            if !readOnly, !confirmed {
+                volumeOrderSection
+            }
+
+            if let scope {
                 Section {
-                    ForEach(order, id: \.self) { key in Text(title(key)) }
-                        .onMove { offsets, destination in cancel(); order.move(fromOffsets: offsets, toOffset: destination) }
-                    Button(confirmed ? "卷序已确认" : "确认以上卷序") {
-                        do { try store.confirmOrder(work: workID, volumes: order) }
-                        catch { message = error.localizedDescription }
-                    }.disabled(confirmed || progress != nil)
-                } header: { Text("系列卷序") } footer: {
-                    Text("卷序决定前后关系；各卷仅使用自己的保存位置之前的完整章节。无进度不扫描，当前章与后卷排除，跳读过的章节无法逐章识别。")
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.muted)
+                        TextField("按当前可见人名／别名查找", text: $query)
+                            .font(.system(size: 15))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        if !query.isEmpty {
+                            Button { query = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(NoveliaStyle.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清空搜索")
+                        }
+                    }
+                    .listRowBackground(NoveliaStyle.card)
+
+                    ForEach(visible) { person in
+                        NavigationLink {
+                            CharacterCardView(id: person.id, initialScope: scope, books: books,
+                                workTitle: library.series.series[workID]?.name ?? "", includeSeries: scanSeries, requestLimit: requestLimit,
+                                concurrency: concurrency, store: store, ai: ai)
+                        } label: {
+                            characterRow(person, scope: scope)
+                        }
+                        .listRowBackground(NoveliaStyle.card)
+                    }
+
+                    if visible.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: query.isEmpty ? "person.crop.rectangle.stack" : "magnifyingglass")
+                                .font(.system(size: 24))
+                                .foregroundStyle(NoveliaStyle.muted.opacity(0.7))
+                            Text(emptyCharacterHint)
+                                .font(NoveliaStyle.fontBody)
+                                .foregroundStyle(NoveliaStyle.muted)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 18)
+                        .listRowBackground(NoveliaStyle.card)
+                    }
+                } header: {
+                    HStack {
+                        Text("人物卡")
+                        Spacer()
+                        if !visible.isEmpty {
+                            Text("共 \(visible.count) 位")
+                                .font(NoveliaStyle.fontCaption)
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                    }
+                }
+
+                if !readOnly, !duplicateGroups.isEmpty {
+                    Section {
+                        NavigationLink {
+                            CharacterDuplicateReviewView(scope: scope, store: store)
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "rectangle.stack.badge.minus")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(NoveliaStyle.warning)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("校准重复人物")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(NoveliaStyle.ink)
+                                        Text("\(duplicateGroups.count) 组")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(NoveliaStyle.warning)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(NoveliaStyle.warning.opacity(0.14), in: Capsule())
+                                    }
+                                    Text("并发提取后同一人物可能在不同章节各建一张卡；这里逐组确认合并。")
+                                        .font(NoveliaStyle.fontFootnote)
+                                        .foregroundStyle(NoveliaStyle.muted)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .listRowBackground(NoveliaStyle.card)
+                    }
+                }
+            } else if readOnly {
+                Section("人物卡") {
+                    Text("这本书还没有人物卡。回到阅读菜单用“更新人物卡”生成后再来查看。")
+                        .font(NoveliaStyle.fontBody)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .padding(.vertical, 6)
+                        .listRowBackground(NoveliaStyle.card)
                 }
             }
+
             if confirmed, !readOnly {
                 Section {
                     Picker("当前阅读书籍", selection: $currentBook) {
                         ForEach(order, id: \.self) { Text(title($0)).tag($0) }
-                    }.disabled(progress != nil)
+                    }
+                    .disabled(progress != nil)
+                    .listRowBackground(NoveliaStyle.card)
+
                     Picker("生成与更新范围", selection: $scanSeries) {
                         Text("仅本书").tag(false)
                         Text("系列所有书籍").tag(true)
-                    }.pickerStyle(.segmented).disabled(progress != nil)
-                    if !ready { ProgressView("检查本地书籍与阅读位置…") }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(progress != nil)
+                    .listRowBackground(NoveliaStyle.card)
+
+                    if !ready {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("检查本地书籍与阅读位置…")
+                                .font(NoveliaStyle.fontBody)
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                        .listRowBackground(NoveliaStyle.card)
+                    }
+
                     ForEach(selectedBooks, id: \.self) { key in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title(key))
-                            if let status = statuses[key] { Text(status).font(.caption).foregroundStyle(.secondary) }
-                            else {
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(NoveliaStyle.ink)
+                            if let status = statuses[key] {
+                                Text(status)
+                                    .font(NoveliaStyle.fontFootnote)
+                                    .foregroundStyle(NoveliaStyle.muted)
+                            } else {
                                 let upper = boundaries[key] ?? 0
                                 let done = min(processed(key), upper)
-                                Text(upper > done ? "待处理第 \(done + 1)–\(upper) 章；已处理 \(done) 章" : "已更新到当前可用阅读位置")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(upper > done ? NoveliaStyle.brandGreen : NoveliaStyle.muted.opacity(0.45))
+                                        .frame(width: 6, height: 6)
+                                    Text(upper > done ? "待处理第 \(done + 1)–\(upper) 章 · 已处理 \(done) 章" : "已更新到当前可用阅读位置")
+                                        .font(NoveliaStyle.fontFootnote)
+                                        .foregroundStyle(NoveliaStyle.muted)
+                                }
                             }
                         }
+                        .padding(.vertical, 2)
+                        .listRowBackground(NoveliaStyle.card)
                     }
+
                     if scanSeries, eligibleBooks.count < order.count {
                         Text("后续 \(order.count - eligibleBooks.count) 本未纳入；系列所有书籍仍受当前阅读卷和各卷进度限制。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(NoveliaStyle.fontFootnote)
+                            .foregroundStyle(NoveliaStyle.muted)
+                            .listRowBackground(NoveliaStyle.card)
                     }
+
                     if scope != nil {
-                        Button(hasHistory || !store.entities.filter({ $0.work == workID }).isEmpty ? "更新人物卡" : "生成人物卡") { generate() }
-                            .disabled(progress != nil || !ai.isReadyForGeneration)
-                        Text("本轮新增 \(remainingChapters) 章，最多\(requestLimit)次新请求，每次输出上限 \(ai.configuration.maximumOutputTokens) tokens；发送至 \((try? ai.configuration.endpoint().host) ?? "所配置接口")，可能产生费用。匹配缓存不产生请求。")
-                            .font(.footnote)
+                        let primaryDisabled = progress != nil || !ai.isReadyForGeneration
+                        Button { generate() } label: {
+                            Label(
+                                hasHistory || !store.entities.filter({ $0.work == workID }).isEmpty ? "更新人物卡" : "生成人物卡",
+                                systemImage: "sparkles"
+                            )
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                NoveliaStyle.brandGreen.opacity(primaryDisabled ? 0.45 : 1),
+                                in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(primaryDisabled)
+                        .listRowBackground(NoveliaStyle.card)
+
+                        Text("本轮新增 \(remainingChapters) 章，最多 \(requestLimit) 次新请求，每次输出上限 \(ai.configuration.maximumOutputTokens) tokens；发送至 \((try? ai.configuration.endpoint().host) ?? "所配置接口")，可能产生费用。匹配缓存不产生请求。")
+                            .font(NoveliaStyle.fontFootnote)
+                            .foregroundStyle(NoveliaStyle.muted)
+                            .listRowBackground(NoveliaStyle.card)
+
                         Button("重新创建人物卡", role: .destructive) { confirmingReset = true }
-                            .disabled(progress != nil || !ai.isReadyForGeneration)
+                            .font(.system(size: 14, weight: .medium))
+                            .disabled(primaryDisabled)
+                            .listRowBackground(NoveliaStyle.card)
                     }
-                    DisclosureGroup("用量上限") {
+
+                    DisclosureGroup("用量上限与并发设置") {
                         Picker("本轮新请求上限", selection: $requestLimit) {
                             ForEach([32, 64, 128, 256], id: \.self) { Text("\($0)次").tag($0) }
                         }.disabled(progress != nil)
@@ -175,59 +348,28 @@ struct CharacterSeriesView: View {
                             Text("6章（需接口扛得住）").tag(6)
                         }.disabled(progress != nil)
                         Text("并发只重叠请求，落盘仍按章序；并发会提高同名人物在不同章节被建成两张卡的可能，跑完可用“校准重复人物”合并。单 key 建议不超过 3，多把 key 或限流宽松的接口可以开更高。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(NoveliaStyle.fontFootnote)
+                            .foregroundStyle(NoveliaStyle.muted)
                     }
-                    if !ai.isReadyForGeneration { Text("请先在AI阅读辅助中配置接口、模型和密钥并启用服务。").font(.footnote) }
+                    .listRowBackground(NoveliaStyle.card)
+
+                    if !ai.isReadyForGeneration {
+                        Label("请先在「AI 阅读辅助」中配置接口、模型和密钥并启用服务。", systemImage: "exclamationmark.triangle")
+                            .font(NoveliaStyle.fontFootnote)
+                            .foregroundStyle(NoveliaStyle.warning)
+                            .listRowBackground(NoveliaStyle.card)
+                    }
                 } header: { Text("自动生成人物卡") } footer: {
                     Text("点击后按卷序分批处理并自动保存人物卡，不自动下载缺失书籍。完成的章节保存检查点，取消或失败后点击更新可继续；当前未完成章节不保存半成品。同名不直接合并，身份关联和疑点标为待核实。")
                 }
             }
-            if let scope {
-                Section {
-                    TextField("按当前可见人名／别名查找", text: $query)
-                    ForEach(visible) { person in
-                        NavigationLink {
-                            CharacterCardView(id: person.id, initialScope: scope, books: books,
-                                workTitle: library.series.series[workID]?.name ?? "", includeSeries: scanSeries, requestLimit: requestLimit,
-                                concurrency: concurrency, store: store, ai: ai)
-                        } label: {
-                            HStack(spacing: 12) {
-                                CharacterPortraitImage(store: store, id: person.id, scope: scope, name: person.name, compact: true)
-                                    .frame(width: 48, height: 60).clipShape(RoundedRectangle(cornerRadius: 9))
-                                VStack(alignment: .leading, spacing: 4) {
-                                Text(person.name)
-                                if !person.aliases.isEmpty { Text(person.aliases.joined(separator: "、")).font(.caption) }
-                                let count = person.facts.filter { $0.needsReview == true }.count
-                                if count > 0 { Text("\(count)条待核实").font(.caption).foregroundStyle(.secondary) }
-                                }
-                            }
-                        }
-                    }
-                    if visible.isEmpty {
-                        Text(readOnly ? "这本书还没有人物卡。回到阅读菜单用“更新人物卡”生成后再来查看。" : "当前阅读范围内暂无人物卡，点击生成即可建立。")
-                            .foregroundStyle(.secondary)
-                    }
-                } header: { Text("人物卡") }
-                if !readOnly, !duplicateGroups.isEmpty {
-                    Section {
-                        NavigationLink {
-                            CharacterDuplicateReviewView(scope: scope, store: store)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Label("校准重复人物（\(duplicateGroups.count) 组）", systemImage: "rectangle.stack.badge.minus")
-                                Text("并发提取后同一人物可能在不同章节各建一张卡；这里逐组确认合并。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            } else if readOnly {
-                Section("人物卡") {
-                    Text("这本书还没有人物卡。回到阅读菜单用“更新人物卡”生成后再来查看。")
-                        .foregroundStyle(.secondary)
-                }
+
+            if !readOnly, confirmed {
+                volumeOrderSection
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("跨卷人物词条")
         .toolbar {
             ToolbarItem(placement: .compatTopBarTrailing) {
@@ -258,6 +400,110 @@ struct CharacterSeriesView: View {
         .onValueChange(of: ai.configuration) { _, _ in cancel(); message = nil }
         .onValueChange(of: settings.projectionRevision) { _, _ in cancel() }
     }
+
+    private var emptyCharacterHint: String {
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "未找到与「\(query)」匹配的人物。"
+        }
+        return readOnly
+            ? "这本书还没有人物卡。回到阅读菜单用“更新人物卡”生成后再来查看。"
+            : "当前阅读范围内暂无人物卡，点击下方“生成人物卡”即可建立。"
+    }
+
+    private var volumeOrderSection: some View {
+        Section {
+            ForEach(Array(order.enumerated()), id: \.element) { index, key in
+                HStack(spacing: 10) {
+                    Text("\(index + 1)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .frame(width: 22, height: 22)
+                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: Circle())
+                    Text(title(key))
+                        .font(.system(size: 14))
+                        .foregroundStyle(NoveliaStyle.ink)
+                }
+                .listRowBackground(NoveliaStyle.card)
+            }
+            .onMove { offsets, destination in cancel(); order.move(fromOffsets: offsets, toOffset: destination) }
+
+            Button {
+                do { try store.confirmOrder(work: workID, volumes: order) }
+                catch { message = error.localizedDescription }
+            } label: {
+                HStack {
+                    Label(confirmed ? "卷序已确认" : "确认以上卷序", systemImage: confirmed ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(confirmed ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
+                    Spacer()
+                    if !confirmed {
+                        Text("点右上角「编辑」可拖动排序")
+                            .font(NoveliaStyle.fontCaption)
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                }
+            }
+            .disabled(confirmed || progress != nil)
+            .listRowBackground(NoveliaStyle.card)
+        } header: {
+            Text("系列卷序")
+        } footer: {
+            Text("卷序决定前后关系；各卷仅使用自己的保存位置之前的完整章节。无进度不扫描，当前章与后卷排除，跳读过的章节无法逐章识别。")
+        }
+    }
+
+    private func characterRow(_ person: VisibleCharacter, scope: CharacterScope) -> some View {
+        let confirmedFacts = person.facts.filter { $0.needsReview != true }
+        let preview = confirmedFacts.last(where: { $0.category == "身份" })?.text
+            ?? confirmedFacts.first?.text
+        let pendingCount = person.facts.filter { $0.needsReview == true }.count
+        let avatarShape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+
+        return HStack(alignment: .center, spacing: 12) {
+            CharacterPortraitImage(store: store, id: person.id, scope: scope, name: person.name, compact: true)
+                .frame(width: 48, height: 62)
+                .clipShape(avatarShape)
+                .overlay(avatarShape.stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(person.name)
+                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if pendingCount > 0 {
+                        Text("\(pendingCount) 条待核实")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(NoveliaStyle.warning.opacity(0.14), in: Capsule())
+                    } else if !person.facts.isEmpty {
+                        Text("\(person.facts.count) 条")
+                            .font(NoveliaStyle.fontMicro)
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                }
+
+                if !person.aliases.isEmpty {
+                    Text(person.aliases.joined(separator: " · "))
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.brandGreen.opacity(0.9))
+                        .lineLimit(1)
+                }
+
+                if let preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(NoveliaStyle.fontBody)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private func cancel() { store.pause(work: workID) }
     /// 每次运行清空上一次的步骤记录，避免把两轮混在一起看。
     private func resetAILog() { aiLog = [] }
@@ -404,51 +650,126 @@ private struct CharacterCardView: View {
             VStack(spacing: 14) {
                 if let person {
                     hero(person)
-                    if !confirmedFacts.filter({ !["关系", "经历"].contains($0.category ?? "经历") }).isEmpty {
+                    let archiveCategories = ["身份", "外貌", "性格", "能力", "目标"].compactMap { category -> (String, [CharacterFact])? in
+                        let facts = confirmedFacts.filter { $0.category == category }
+                        return facts.isEmpty ? nil : (category, facts)
+                    }
+                    if !archiveCategories.isEmpty {
                         panel("人物档案", icon: "doc.text") {
-                            ForEach(["身份", "外貌", "性格", "能力", "目标"], id: \.self) { category in
-                                let facts = confirmedFacts.filter { $0.category == category }
-                                if !facts.isEmpty { archiveRow(category, facts: facts) }
+                            ForEach(Array(archiveCategories.enumerated()), id: \.element.0) { index, item in
+                                archiveRow(item.0, facts: item.1, isLast: index == archiveCategories.count - 1)
                             }
                         }
                     }
                     let relations = confirmedFacts.filter { $0.category == "关系" }
                     if !relations.isEmpty {
                         panel("人物关系", icon: "person.2") {
-                            ForEach(relations) { fact in relationshipRow(fact) }
+                            ForEach(Array(relations.enumerated()), id: \.element.id) { index, fact in
+                                relationshipRow(fact, isLast: index == relations.count - 1)
+                            }
                         }
                     }
                     let events = confirmedFacts.filter { ($0.category ?? "经历") == "经历" }
                     if !events.isEmpty {
                         panel("重要经历", icon: "flag") {
-                            ForEach(events) { fact in eventRow(fact) }
-                        }
-                    }
-                    if !pending.isEmpty {
-                        disclosureCard("待核实 · \(pending.count)条", icon: "circle.fill", amber: true) {
-                            ForEach(pending) { fact in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(fact.text).font(.body)
-                                    evidenceLink(fact)
-                                    HStack {
-                                        Button("核对后确认此条") { perform { try store.confirm(fact: fact.id, entity: id, scope: scope) } }
-                                        Spacer()
-                                        Menu { factActions(fact) } label: { Image(systemName: "ellipsis") }
-                                    }.font(.footnote)
-                                }.padding(.vertical, 8)
+                            ForEach(Array(events.enumerated()), id: \.element.id) { index, fact in
+                                eventRow(fact, isLast: index == events.count - 1)
                             }
                         }
                     }
-                    disclosureCard("出处 · \(person.facts.count)条", icon: "bookmark") {
-                        ForEach(person.facts) { fact in evidenceLink(fact).padding(.vertical, 5) }
-                        NavigationLink("查看全部出处") {
-                            List { ForEach(person.facts) { fact in evidenceLink(fact) } }.navigationTitle("全部出处")
-                        }.padding(.vertical, 8)
+                    if !pending.isEmpty {
+                        disclosureCard("待核实 · \(pending.count) 条", icon: "exclamationmark.circle.fill", amber: true) {
+                            ForEach(Array(pending.enumerated()), id: \.element.id) { index, fact in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(fact.text)
+                                        .font(.system(.body, design: .serif))
+                                        .foregroundStyle(NoveliaStyle.ink)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    evidenceLink(fact)
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            perform { try store.confirm(fact: fact.id, entity: id, scope: scope) }
+                                        } label: {
+                                            Label("核对后确认此条", systemImage: "checkmark.circle.fill")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(NoveliaStyle.brandGreen)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        Spacer()
+                                        Menu { factActions(fact) } label: {
+                                            Image(systemName: "ellipsis.circle")
+                                                .font(.system(size: 16))
+                                                .foregroundStyle(NoveliaStyle.muted)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 8)
+                                if index < pending.count - 1 {
+                                    Divider().overlay(NoveliaStyle.hairline)
+                                }
+                            }
+                        }
                     }
-                } else { Text("此人物在当前阅读范围不可见，或已被合并／移除。").padding(.vertical, 40) }
-                if let updateMessage = store.runs[enrichmentKey]?.progress ?? store.runs[enrichmentKey]?.message ?? updateMessage { Text(updateMessage).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-                if let error { Text(error).font(.footnote).foregroundStyle(NoveliaStyle.danger).frame(maxWidth: .infinity, alignment: .leading) }
-            }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 18)
+                    disclosureCard("出处 · \(person.facts.count) 条", icon: "bookmark.fill") {
+                        ForEach(person.facts) { fact in
+                            evidenceLink(fact)
+                        }
+                        NavigationLink {
+                            List {
+                                ForEach(person.facts) { fact in
+                                    evidenceLink(fact)
+                                        .listRowBackground(NoveliaStyle.card)
+                                }
+                            }
+                            .compatScrollContentBackgroundHidden()
+                            .background(NoveliaStyle.paper.ignoresSafeArea())
+                            .navigationTitle("全部出处")
+                        } label: {
+                            HStack {
+                                Text("查看全部出处")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                            .padding(.top, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "person.slash")
+                            .font(.system(size: 28))
+                            .foregroundStyle(NoveliaStyle.muted.opacity(0.7))
+                        Text("此人物在当前阅读范围不可见，或已被合并／移除。")
+                            .font(NoveliaStyle.fontBody)
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                }
+                if let updateMessage = store.runs[enrichmentKey]?.progress ?? store.runs[enrichmentKey]?.message ?? updateMessage {
+                    Text(updateMessage)
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let error {
+                    Text(error)
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("人物卡").navigationBarTitleDisplayMode(.inline)
@@ -512,149 +833,380 @@ private struct CharacterCardView: View {
         .onDisappear { importTask?.cancel() }
     }
     private func hero(_ person: VisibleCharacter) -> some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 13) {
-                Image(systemName: "leaf").rotationEffect(.degrees(-35)).font(.title3).foregroundStyle(NoveliaStyle.brandGreen.opacity(0.7))
-                ZStack(alignment: .bottomTrailing) {
-                    Button { if portrait == nil { managingPortrait = true } else { showingPortrait = true } } label: {
-                        if portrait != nil {
-                            CharacterPortraitImage(store: store, id: id, scope: scope, name: person.name, compact: false)
-                                .frame(width: 70, height: 88).clipShape(RoundedRectangle(cornerRadius: 18))
-                                .overlay(RoundedRectangle(cornerRadius: 18).stroke(NoveliaStyle.brandGreen.opacity(0.4), lineWidth: 1))
-                        } else {
-                            Text(String(person.name.prefix(1))).font(.system(size: 29, weight: .medium, design: .serif))
-                                .foregroundStyle(NoveliaStyle.ink).frame(width: 62, height: 62)
-                                .background(NoveliaStyle.card.opacity(0.55)).clipShape(Circle())
-                                .overlay(Circle().stroke(NoveliaStyle.brandGreen, lineWidth: 1))
-                                .padding(3).overlay(Circle().stroke(NoveliaStyle.brandGreen.opacity(0.5), lineWidth: 1))
+        let portraitShape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
+        return VStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Button { if portrait == nil { managingPortrait = true } else { showingPortrait = true } } label: {
+                    if portrait != nil {
+                        CharacterPortraitImage(store: store, id: id, scope: scope, name: person.name, compact: false)
+                            .frame(width: 80, height: 104)
+                            .clipShape(portraitShape)
+                            .overlay(portraitShape.stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+                    } else {
+                        ZStack {
+                            LinearGradient(
+                                colors: [NoveliaStyle.brandGreen.opacity(0.16), NoveliaStyle.brandGreen.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Text(String(person.name.prefix(1)))
+                                .font(.system(size: 34, weight: .semibold, design: .serif))
+                                .foregroundStyle(NoveliaStyle.brandGreen)
                         }
-                    }.buttonStyle(.plain).accessibilityLabel(portrait == nil ? "添加角色形象" : "查看角色形象")
-                        .overlay {
-                            if isPortraitDropTargeted {
-                                RoundedRectangle(cornerRadius: 18).stroke(NoveliaStyle.brandGreen, lineWidth: 2.5)
-                            }
-                        }
-                        .onDrop(of: [.image], isTargeted: $isPortraitDropTargeted, perform: handleDroppedPortrait)
-                    Button { managingPortrait = true } label: {
-                        Image(systemName: "camera.fill").font(.system(size: 10)).padding(6)
-                            .foregroundStyle(NoveliaStyle.brandGreen).background(NoveliaStyle.card).clipShape(Circle())
-                    }.buttonStyle(.plain).offset(x: 7, y: 3).accessibilityLabel("编辑角色形象")
+                        .frame(width: 80, height: 104)
+                        .clipShape(portraitShape)
+                        .overlay(portraitShape.stroke(NoveliaStyle.brandGreen.opacity(0.28), lineWidth: 1))
+                    }
                 }
-                Image(systemName: "leaf").rotationEffect(.degrees(35)).scaleEffect(x: -1, y: 1).font(.title3).foregroundStyle(NoveliaStyle.brandGreen.opacity(0.7))
+                .buttonStyle(.plain)
+                .accessibilityLabel(portrait == nil ? "添加角色形象" : "查看角色形象")
+                .overlay {
+                    if isPortraitDropTargeted {
+                        portraitShape.stroke(NoveliaStyle.brandGreen, lineWidth: 2.5)
+                    }
+                }
+                .onDrop(of: [.image], isTargeted: $isPortraitDropTargeted, perform: handleDroppedPortrait)
+
+                Button { managingPortrait = true } label: {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .frame(width: 24, height: 24)
+                        .background(NoveliaStyle.card, in: Circle())
+                        .overlay(Circle().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .padding(4)
+                .accessibilityLabel("编辑角色形象")
             }
-            Text(person.name).font(.system(.largeTitle, design: .serif).weight(.semibold)).foregroundStyle(NoveliaStyle.ink)
-            Text(workTitle.isEmpty ? "人物档案" : "《\(workTitle)》 · 人物档案").font(.subheadline).foregroundStyle(.secondary)
-            if !person.aliases.isEmpty { Text("已知别名：" + person.aliases.joined(separator: "、")).font(.caption).foregroundStyle(.secondary) }
-            Text(scope.currentChapter > 0 ? "截至第\((scope.volumes.firstIndex(of: scope.currentBook) ?? 0) + 1)卷 · 第\(scope.currentChapter)章" : "当前卷尚无已读完整章节")
-                .font(.caption).padding(.horizontal, 12).padding(.vertical, 4).background(NoveliaStyle.ink.opacity(0.06)).clipShape(Capsule())
-            HStack(spacing: 12) {
-                Rectangle().frame(width: 26, height: 0.6)
-                Text(updating ? "正在更新人物资料…" : caughtUp ? "已更新到当前阅读位置" : "仅展示当前已知资料").font(.subheadline.weight(.medium))
-                Rectangle().frame(width: 26, height: 0.6)
-            }.foregroundStyle(NoveliaStyle.brandGreen).padding(.top, 1)
-            Text(summary).font(.system(.body, design: .serif)).lineSpacing(5)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 11)
-        }.padding(.bottom, 3)
+
+            VStack(spacing: 5) {
+                Text(person.name)
+                    .font(.system(.title, design: .serif).weight(.bold))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .multilineTextAlignment(.center)
+                Text(workTitle.isEmpty ? "人物档案" : "《\(workTitle)》 · 人物档案")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .multilineTextAlignment(.center)
+                if !person.aliases.isEmpty {
+                    Text("别名：" + person.aliases.joined(separator: " · "))
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .multilineTextAlignment(.center)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text(scope.currentChapter > 0 ? "截至第\((scope.volumes.firstIndex(of: scope.currentBook) ?? 0) + 1)卷 · 第\(scope.currentChapter)章" : "当前卷尚无已读完整章节")
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(NoveliaStyle.paper, in: Capsule())
+                    .overlay(Capsule().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(updating ? NoveliaStyle.warning : NoveliaStyle.brandGreen)
+                        .frame(width: 6, height: 6)
+                    Text(updating ? "正在更新…" : caughtUp ? "已同步进度" : "当前已知")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(updating ? NoveliaStyle.warning : NoveliaStyle.brandGreen)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background((updating ? NoveliaStyle.warning : NoveliaStyle.brandGreen).opacity(0.10), in: Capsule())
+            }
+
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(NoveliaStyle.brandGreen.opacity(0.6))
+                    .frame(width: 3)
+                Text(summary)
+                    .font(.system(.body, design: .serif))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .background(NoveliaStyle.paper, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous))
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
+
     private func panel<Content: View>(_ title: String, icon: String, @ViewBuilder content: @escaping () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label { Text(title).font(.system(.title3, design: .serif).weight(.semibold)) } icon: {
-                Image(systemName: icon).font(.title3).foregroundStyle(NoveliaStyle.brandGreen)
-            }.accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                Text(title)
+                    .font(.system(.title3, design: .serif).weight(.semibold))
+                    .foregroundStyle(NoveliaStyle.ink)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0, content: content)
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
-    private func archiveRow(_ category: String, facts: [CharacterFact]) -> some View {
+
+    private func archiveRow(_ category: String, facts: [CharacterFact], isLast: Bool) -> some View {
         VStack(spacing: 0) {
             if sizeCategory.isAccessibilityCategory {
-                VStack(alignment: .leading, spacing: 8) { fieldTag(category); Text(facts.last?.text ?? ""); evidencePill(facts, category: category) }.padding(.vertical, 9)
+                VStack(alignment: .leading, spacing: 8) {
+                    fieldTag(category)
+                    Text(facts.last?.text ?? "")
+                        .font(.system(.body, design: .serif))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    evidencePill(facts, category: category)
+                }
+                .padding(.vertical, 10)
             } else {
                 HStack(alignment: .top, spacing: 10) {
-                    fieldTag(category).frame(width: 47)
-                    Text(facts.last?.text ?? "").font(.system(.body, design: .serif)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    fieldTag(category).frame(width: 48)
+                    Text(facts.last?.text ?? "")
+                        .font(.system(.body, design: .serif))
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     evidencePill(facts, category: category)
-                }.padding(.vertical, 9)
+                }
+                .padding(.vertical, 10)
             }
-            Divider().opacity(0.45)
-        }.contextMenu { if let fact = facts.last { factActions(fact) } }
+            if !isLast {
+                Divider().overlay(NoveliaStyle.hairline)
+            }
+        }
+        .contextMenu { if let fact = facts.last { factActions(fact) } }
     }
+
     private func fieldTag(_ text: String) -> some View {
-        Text(text).font(.system(.subheadline, design: .serif)).padding(.vertical, 3).frame(maxWidth: .infinity)
-            .background(NoveliaStyle.ink.opacity(0.045)).clipShape(RoundedRectangle(cornerRadius: 5))
+        Text(text)
+            .font(.system(size: 12, weight: .semibold, design: .serif))
+            .foregroundStyle(NoveliaStyle.brandGreen)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            .background(NoveliaStyle.brandGreen.opacity(0.10), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
     }
+
     private func evidencePill(_ facts: [CharacterFact], category: String) -> some View {
         NavigationLink {
-            List { ForEach(facts) { fact in
-                VStack(alignment: .leading, spacing: 8) { Text(fact.text); evidenceLink(fact); Menu("修改此条事实") { factActions(fact) } }
-            } }.navigationTitle(category + " · 出处")
+            List {
+                ForEach(facts) { fact in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(fact.text)
+                            .font(.system(.body, design: .serif))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        evidenceLink(fact)
+                        Menu("修改此条事实") { factActions(fact) }
+                            .font(NoveliaStyle.fontFootnote)
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(NoveliaStyle.card)
+                }
+            }
+            .compatScrollContentBackgroundHidden()
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .navigationTitle(category + " · 出处")
         } label: {
-            HStack(spacing: 3) { Text("\(facts.count)条出处"); Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)) }
-                .font(.caption2).foregroundStyle(NoveliaStyle.muted).padding(.horizontal, 7).padding(.vertical, 5)
-                .background(NoveliaStyle.ink.opacity(0.045)).clipShape(Capsule())
-        }.buttonStyle(.plain).accessibilityLabel(category + "出处，\(facts.count)条")
+            HStack(spacing: 3) {
+                Text("\(facts.count)条出处")
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(NoveliaStyle.muted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(NoveliaStyle.paper, in: Capsule())
+            .overlay(Capsule().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(category + "出处，\(facts.count)条")
     }
-    private func relationshipRow(_ fact: CharacterFact) -> some View {
+
+    private func relationshipRow(_ fact: CharacterFact, isLast: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(fact.relatedName ?? "关系")
+                    .font(.system(size: 13, weight: .semibold, design: .serif))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(NoveliaStyle.brandGreen.opacity(0.10), in: Capsule())
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.brandGreen.opacity(0.75))
+                    .accessibilityHidden(true)
+                Spacer(minLength: 4)
+                NavigationLink {
+                    List {
+                        evidenceLink(fact).listRowBackground(NoveliaStyle.card)
+                        Menu("修改此条事实") { factActions(fact) }.listRowBackground(NoveliaStyle.card)
+                    }
+                    .compatScrollContentBackgroundHidden()
+                    .background(NoveliaStyle.paper.ignoresSafeArea())
+                    .navigationTitle("关系出处")
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("出处")
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(NoveliaStyle.paper, in: Capsule())
+                    .overlay(Capsule().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看关系出处")
+            }
+            Text(fact.text)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(NoveliaStyle.ink)
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) {
+            if !isLast {
+                Divider().overlay(NoveliaStyle.hairline)
+            }
+        }
+        .contextMenu { factActions(fact) }
+    }
+
+    private func eventRow(_ fact: CharacterFact, isLast: Bool) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(fact.relatedName ?? "关系").font(.system(.body, design: .serif)).frame(width: 57, alignment: .leading)
-            HStack(spacing: 0) {
-                Circle().stroke(NoveliaStyle.brandGreen, lineWidth: 1).frame(width: 5, height: 5)
-                Rectangle().fill(NoveliaStyle.brandGreen).frame(width: 17, height: 1)
-                Circle().stroke(NoveliaStyle.brandGreen, lineWidth: 1).frame(width: 5, height: 5)
-            }.padding(.top, 8).accessibilityHidden(true)
-            Text(fact.text).font(.system(.body, design: .serif)).frame(maxWidth: .infinity, alignment: .leading)
-            NavigationLink { List { evidenceLink(fact); Menu("修改此条事实") { factActions(fact) } }.navigationTitle("关系出处") } label: {
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-            }.accessibilityLabel("查看关系出处")
-        }.padding(.vertical, 9).overlay(alignment: .bottom) { Divider().opacity(0.45) }
-            .contextMenu { factActions(fact) }
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(NoveliaStyle.brandGreen)
+                    .frame(width: 8, height: 8)
+                    .padding(.top, 6)
+                if !isLast {
+                    Rectangle()
+                        .fill(NoveliaStyle.brandGreen.opacity(0.22))
+                        .frame(width: 1.5)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, 4)
+                }
+            }
+            .frame(width: 10)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                NavigationLink {
+                    List {
+                        evidenceLink(fact).listRowBackground(NoveliaStyle.card)
+                        Menu("修改此条事实") { factActions(fact) }.listRowBackground(NoveliaStyle.card)
+                    }
+                    .compatScrollContentBackgroundHidden()
+                    .background(NoveliaStyle.paper.ignoresSafeArea())
+                    .navigationTitle("经历出处")
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("第\((scope.volumes.firstIndex(of: fact.book) ?? 0) + 1)卷 · 第\(fact.chapter + 1)章")
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(NoveliaStyle.brandGreen.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Text(fact.text)
+                    .font(.system(.subheadline, design: .serif))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.bottom, isLast ? 2 : 14)
+        }
+        .contextMenu { factActions(fact) }
     }
-    private func eventRow(_ fact: CharacterFact) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(spacing: 0) { Circle().fill(NoveliaStyle.brandGreen).frame(width: 6, height: 6); Rectangle().fill(NoveliaStyle.brandGreen.opacity(0.25)).frame(width: 1, height: 28) }.padding(.top, 7).accessibilityHidden(true)
-            NavigationLink { List { evidenceLink(fact); Menu("修改此条事实") { factActions(fact) } }.navigationTitle("经历出处") } label: {
-                Text("第\((scope.volumes.firstIndex(of: fact.book) ?? 0) + 1)卷 · 第\(fact.chapter + 1)章").font(.caption)
-                    .foregroundStyle(NoveliaStyle.ink).padding(.horizontal, 7).padding(.vertical, 4)
-                    .background(NoveliaStyle.ink.opacity(0.045)).clipShape(Capsule())
-            }.buttonStyle(.plain)
-            Text(fact.text).font(.system(.subheadline, design: .serif)).frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.vertical, 8).contextMenu { factActions(fact) }
-    }
+
     private func disclosureCard<Content: View>(_ title: String, icon: String, amber: Bool = false, @ViewBuilder content: @escaping () -> Content) -> some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 8, content: content).padding(.top, 10)
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .padding(.top, 12)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: icon).font(amber ? .system(size: 9) : .title3).foregroundStyle(amber ? Color.orange.opacity(0.75) : NoveliaStyle.brandGreen)
-                Text(title).font(.system(.body, design: .serif).weight(.medium)).foregroundStyle(NoveliaStyle.ink)
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(amber ? NoveliaStyle.warning : NoveliaStyle.brandGreen)
+                Text(title)
+                    .font(.system(.body, design: .serif).weight(.semibold))
+                    .foregroundStyle(NoveliaStyle.ink)
             }
-        }.padding(14).noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+        }
+        .tint(amber ? NoveliaStyle.warning : NoveliaStyle.brandGreen)
+        .padding(16)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
+
     private var updateBar: some View {
-        VStack(spacing: 0) {
-            if updating {
-                Button { store.pause(work: initialScope.work) } label: {
-                    VStack(spacing: 3) {
-                        HStack { ProgressView().tint(.white); Text("暂停更新") }
-                        // 等待时长只表示经过时间；是否收到数据由请求进度另行反馈。
-                        TimelineView(.periodic(from: updateStarted, by: 1)) { context in
-                            Text((store.runs[initialScope.work]?.progress ?? updateMessage ?? "正在处理新增章节…")
-                                + (ai.streamedCharacters > 0 ? " · 已接收\(ai.streamedCharacters)字" : "")
-                                + " · 已等待\(Int(max(0, context.date.timeIntervalSince(updateStarted))))秒").font(.caption)
+        let disabled = !ai.isReadyForGeneration || person == nil || importing
+        let buttonShape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
+        return VStack(spacing: 0) {
+            Divider().overlay(NoveliaStyle.hairline)
+            Group {
+                if updating {
+                    Button { store.pause(work: initialScope.work) } label: {
+                        VStack(spacing: 3) {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(.white)
+                                Text("暂停更新").font(.system(size: 15, weight: .semibold))
+                            }
+                            // 等待时长只表示经过时间；是否收到数据由请求进度另行反馈。
+                            TimelineView(.periodic(from: updateStarted, by: 1)) { context in
+                                Text((store.runs[initialScope.work]?.progress ?? updateMessage ?? "正在处理新增章节…")
+                                    + (ai.streamedCharacters > 0 ? " · 已接收\(ai.streamedCharacters)字" : "")
+                                    + " · 已等待\(Int(max(0, context.date.timeIntervalSince(updateStarted))))秒")
+                                .font(NoveliaStyle.fontCaption)
+                                .lineLimit(1)
+                            }
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .padding(.horizontal, 12)
+                        .foregroundStyle(.white)
+                        .background(NoveliaStyle.brandGreen, in: buttonShape)
                     }
-                        .frame(maxWidth: .infinity).padding(.vertical, 12).foregroundStyle(.white)
-                }.buttonStyle(.plain).background(NoveliaStyle.brandGreen).clipShape(RoundedRectangle(cornerRadius: 12))
-            } else {
-                Button { update() } label: {
-                    VStack(spacing: 3) {
-                        Label("更新人物卡", systemImage: "arrow.clockwise").font(.system(.title3, design: .serif).weight(.medium))
-                        Text(ai.isReadyForGeneration ? "仅处理新增已读章节 · \(includeSeries ? "系列" : "本书")" : "请先配置并启用AI服务").font(.caption)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 11).foregroundStyle(.white)
-                }.buttonStyle(.plain).background(NoveliaStyle.brandGreen).clipShape(RoundedRectangle(cornerRadius: 12))
-                    .disabled(!ai.isReadyForGeneration || person == nil || importing)
+                    .buttonStyle(.plain)
+                } else {
+                    Button { update() } label: {
+                        VStack(spacing: 3) {
+                            Label("更新人物卡", systemImage: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(ai.isReadyForGeneration ? "仅处理新增已读章节 · \(includeSeries ? "系列" : "本书")" : "请先配置并启用 AI 服务")
+                                .font(NoveliaStyle.fontCaption)
+                                .opacity(0.9)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .foregroundStyle(.white)
+                        .background(NoveliaStyle.brandGreen.opacity(disabled ? 0.45 : 1), in: buttonShape)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(disabled)
+                }
             }
-        }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6).background(NoveliaStyle.paper.opacity(0.98))
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .background(NoveliaStyle.paper.opacity(0.98))
     }
     private var portraitEditor: some View {
         NavigationView {
@@ -830,14 +1382,40 @@ private struct CharacterCardView: View {
     private func bookTitle(_ fact: CharacterFact) -> String { books.first { $0.key == fact.book }?.title ?? "缺失的卷" }
     private func evidenceLink(_ fact: CharacterFact) -> some View {
         NavigationLink { CharacterEvidenceView(fact: fact, scope: scope, books: books) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("\(bookTitle(fact)) · 第\(fact.chapter + 1)章").font(.caption).foregroundStyle(.secondary)
-                Text(fact.quote).font(.footnote)
-                if let anchor = fact.attribution {
-                    Text("人名关联依据 · \(books.first { $0.key == (anchor.book ?? fact.book) }?.title ?? "缺失的卷") · 第\(anchor.chapter + 1)章：\(anchor.quote)").font(.footnote)
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(NoveliaStyle.brandGreen.opacity(0.45))
+                    .frame(width: 2.5)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text("\(bookTitle(fact)) · 第\(fact.chapter + 1)章")
+                            .font(NoveliaStyle.fontCaption)
+                            .foregroundStyle(NoveliaStyle.muted)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.muted.opacity(0.7))
+                    }
+                    if !fact.quote.isEmpty {
+                        Text(fact.quote)
+                            .font(NoveliaStyle.fontFootnote)
+                            .foregroundStyle(NoveliaStyle.ink)
+                            .lineSpacing(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    if let anchor = fact.attribution {
+                        Text("人名关联依据 · \(books.first { $0.key == (anchor.book ?? fact.book) }?.title ?? "缺失的卷") · 第\(anchor.chapter + 1)章：\(anchor.quote)")
+                            .font(NoveliaStyle.fontCaption)
+                            .foregroundStyle(NoveliaStyle.muted)
+                            .multilineTextAlignment(.leading)
+                    }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .background(NoveliaStyle.paper, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
         }
+        .buttonStyle(.plain)
     }
     private func perform(_ action: () throws -> Void) { do { try action() } catch { self.error = error.localizedDescription } }
 }

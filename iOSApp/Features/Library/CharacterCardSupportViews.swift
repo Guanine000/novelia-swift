@@ -284,7 +284,16 @@ struct CharacterPortraitImage: View {
                 if fits { Image(uiImage: image).resizable().scaledToFit() }
                 else { Image(uiImage: image).resizable().scaledToFill() }
             } else {
-                ZStack { Color(.secondarySystemBackground); Text(String(name.prefix(1))).font(compact ? .title3 : .largeTitle).foregroundStyle(NoveliaStyle.brandGreen) }
+                ZStack {
+                    LinearGradient(
+                        colors: [NoveliaStyle.brandGreen.opacity(0.15), NoveliaStyle.brandGreen.opacity(0.06)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Text(String(name.prefix(1)))
+                        .font(.system(size: compact ? 20 : 34, weight: .semibold, design: .serif))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                }
             }
         }
         .clipped().accessibilityLabel("角色形象")
@@ -314,30 +323,68 @@ struct CharacterDuplicateReviewView: View {
     var body: some View {
         List {
             if groups.isEmpty {
-                Section { Text("没有需要合并的同名人物。").foregroundStyle(.secondary) }
+                Section {
+                    Text("没有需要合并的同名人物。")
+                        .font(NoveliaStyle.fontBody)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .listRowBackground(NoveliaStyle.card)
+                }
             }
             ForEach(groups) { group in
                 Section {
                     ForEach(group.members) { member in
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Text(member.name)
+                                    .font(.system(size: 15, weight: .semibold, design: .serif))
+                                    .foregroundStyle(NoveliaStyle.ink)
                                 if member.id == group.members.first?.id {
-                                    Text("合并到此").font(.caption2).foregroundStyle(NoveliaStyle.brandGreen)
+                                    Text("保留目标")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(NoveliaStyle.brandGreen)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
                                 }
                                 Spacer()
-                                Text("\(member.facts.count)条").font(.caption).foregroundStyle(.secondary)
+                                Text("\(member.facts.count) 条")
+                                    .font(NoveliaStyle.fontCaption)
+                                    .foregroundStyle(NoveliaStyle.muted)
                             }
-                            Text("第\(member.facts.map(\.chapter).min().map { $0 + 1 } ?? 1)起 · 共\(member.facts.count)条事实")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("第 \(member.facts.map(\.chapter).min().map { $0 + 1 } ?? 1) 章起 · 共 \(member.facts.count) 条事实")
+                                .font(NoveliaStyle.fontFootnote)
+                                .foregroundStyle(NoveliaStyle.muted)
                         }
+                        .padding(.vertical, 2)
+                        .listRowBackground(NoveliaStyle.card)
                     }
-                    Button("合并为一张") { merge(group) }
-                } header: { Text(group.name + " · \(group.members.count)张") }
+                    Button { merge(group) } label: {
+                        Label("合并为一张", systemImage: "rectangle.stack.badge.minus")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                    }
+                    .listRowBackground(NoveliaStyle.card)
+                } header: { Text(group.name + " · \(group.members.count) 张") }
             }
-            if let message { Section { Text(message).font(.footnote) } }
-            if let error { Section { Text(error).font(.footnote).foregroundStyle(NoveliaStyle.danger) } }
+            if let message {
+                Section {
+                    Text(message)
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .listRowBackground(NoveliaStyle.card)
+                }
+            }
+            if let error {
+                Section {
+                    Text(error)
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.danger)
+                        .listRowBackground(NoveliaStyle.card)
+                }
+            }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("校准重复人物")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -461,12 +508,13 @@ struct CharacterAILogView: View {
     private func bubble(_ text: String, user: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if user { Spacer(minLength: 32) }
+            let shape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
             VStack(alignment: .leading, spacing: 6) {
                 Text(user ? "你" : "阅读助手").font(.caption).foregroundStyle(NoveliaStyle.muted)
                 Text(text).font(.body).foregroundStyle(NoveliaStyle.ink).fixedSize(horizontal: false, vertical: true)
             }.padding(14)
-                .background(user ? NoveliaStyle.brandGreen.opacity(0.12) : NoveliaStyle.card)
-                .clipShape(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                .background(user ? NoveliaStyle.brandGreen.opacity(0.12) : NoveliaStyle.card, in: shape)
+                .overlay(shape.stroke(user ? NoveliaStyle.brandGreen.opacity(0.25) : NoveliaStyle.hairline, lineWidth: 0.75))
             if !user { Spacer(minLength: 16) }
         }.accessibilityElement(children: .combine)
     }
@@ -488,9 +536,30 @@ struct CharacterFactCreator: View {
                     TextEditor(text: $text).frame(minHeight: 100)
                 }
                 Section("类别") {
-                    Picker("类别", selection: $category) {
-                        ForEach(categories, id: \.self) { Text($0) }
-                    }.pickerStyle(.segmented)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
+                        ForEach(categories, id: \.self) { item in
+                            let selected = category == item
+                            Button {
+                                category = item
+                            } label: {
+                                Text(item)
+                                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? .white : NoveliaStyle.ink)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        selected ? NoveliaStyle.brandGreen : NoveliaStyle.paper,
+                                        in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                                            .stroke(selected ? NoveliaStyle.brandGreen : NoveliaStyle.hairline, lineWidth: 0.75)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
                 Section {
                     Text("手工条目没有原文引文，出处会留空；AI 再次补充细节时不会覆盖它。")
