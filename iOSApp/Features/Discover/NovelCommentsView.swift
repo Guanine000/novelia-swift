@@ -160,12 +160,19 @@ struct NovelCommentsView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
             }
+            let inputShape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
             TextEditor(text: $draft)
                 .focused($isComposerFocused)
+                .foregroundStyle(NoveliaStyle.ink)
                 .frame(minHeight: 86)
                 .padding(7)
                 .compatScrollContentBackgroundHidden()
-                .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                .background(NoveliaStyle.paper, in: inputShape)
+                .overlay(
+                    inputShape
+                        .stroke(isComposerFocused ? NoveliaStyle.brandGreen : NoveliaStyle.hairline, lineWidth: isComposerFocused ? 1.5 : 0.75)
+                        .allowsHitTesting(false)
+                )
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
                         Text(replyTarget == nil ? "写下你的评论…" : "写下你的回复…")
@@ -199,7 +206,7 @@ struct NovelCommentsView: View {
             }
         }
         .padding(14)
-        .background(.white.opacity(0.72), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge))
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
 
     private func commentThread(_ comment: NoveliaComment, scrollProxy: ScrollViewProxy) -> some View {
