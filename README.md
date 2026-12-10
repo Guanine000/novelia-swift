@@ -46,15 +46,15 @@
 
 [下载最新正式版](https://github.com/Guanine000/novelia-swift/releases/latest) · [查看预发布测试版与发行记录](https://github.com/Guanine000/novelia-swift/releases)
 
-### 通过 SideStore / AltStore 安装与更新正式版
+### 通过软件源安装与更新正式版（SideStore / AltStore 等）
 
-[一键添加到 SideStore](sidestore://source?url=https://raw.githubusercontent.com/Guanine000/novelia-swift/main/sidestore-source.json)（或在 SideStore / AltStore 来源页手动添加）：
+[一键添加到 SideStore](sidestore://source?url=https://raw.githubusercontent.com/Guanine000/novelia-swift/main/sidestore-source.json)，或在 SideStore、AltStore 及其他兼容 AltStore v2 软件源格式的工具中手动添加：
 
 ```text
 https://raw.githubusercontent.com/Guanine000/novelia-swift/main/sidestore-source.json
 ```
 
-源内包含 `Novelia`（iOS 17+，`cc.novelia.ios.port`）与 `Novelia 15`（iOS 15／16，`cc.novelia.ios.port.ios15`）两个正式版条目。只需添加一次，后续正式版发布后可直接在 SideStore 中检查并覆盖更新；免费 Apple ID 的 7 天签名刷新仍由 SideStore 按正常流程处理。
+源内包含 `Novelia`（iOS 17+，`cc.novelia.ios.port`）与 `Novelia 15`（iOS 15／16，`cc.novelia.ios.port.ios15`）两个正式版条目。添加一次后，后续正式版发布时可直接在对应工具中检查更新并覆盖安装；签名方式与续签机制（如免费 Apple ID 的 7 天刷新）仍由所用工具自行处理。
 
 > [!IMPORTANT]
 > Release 附件是**未签名 IPA**，安装到常规真机前需要自行签名。双安装包分别为：`Novelia` 面向 **iOS 17**，默认使用 YueduCoreText 原生分页；文件名含 `ios15` 的 `NoveliaLegacy`（bundle id `cc.novelia.ios.port.ios15`，主屏幕名称为 Novelia 15）面向 **iOS 15**，分页固定为 Readium，不能切回原生分页，同样支持 AZW3／MOBI 导入。
