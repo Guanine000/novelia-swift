@@ -77,6 +77,7 @@ final class LocalAppServices {
     let cloudBooks: CloudBookStore
     let blockedTags: BlockedTagsStore
     let backgrounds: ReaderBackgroundStore
+    let forumHistory: ForumBrowseHistoryStore
 
     /// 生产入口显式提供默认资源，旧偏好键、文件目录与 Keychain 身份保持不变。
     convenience init() {
@@ -101,6 +102,7 @@ final class LocalAppServices {
         self.statistics = statistics
         self.blockedTags = blockedTags
         self.backgrounds = backgrounds
+        forumHistory = ForumBrowseHistoryStore(defaults: defaults)
         readerSettings = ReaderSettings(defaults: defaults, positions: positions, bookmarks: bookmarks,
                                         annotations: self.annotations)
         recording = ReadingActivityController(recorder: recorder ?? statistics)

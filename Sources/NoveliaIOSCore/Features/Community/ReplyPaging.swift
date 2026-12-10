@@ -55,3 +55,91 @@ struct CommentReplyTarget<ID: Hashable>: Equatable {
         return String(existingDraft.dropFirst(initialDraft.count))
     }
 }
+
+/// 社区帖子本地浏览记录条目：只保存列表展示所需的轻量字段，不包含正文。
+public struct ForumBrowseHistoryItem: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let categoryId: Int64
+    public let title: String
+    public let authorUsername: String
+    public let viewsCount: Int64
+    public let commentsCount: Int64
+    public let commentsLocked: Bool
+    public let tags: [ForumTag]
+    public let createdAt: String
+    public let visitedAt: Date
+
+    public init(post: ForumPost, visitedAt: Date = Date()) {
+        self.id = post.id
+        self.categoryId = post.categoryId
+        self.title = post.title
+        self.authorUsername = post.authorUsername
+        self.viewsCount = post.viewsCount
+        self.commentsCount = post.commentsCount
+        self.commentsLocked = post.commentsLocked
+        self.tags = post.tags
+        self.createdAt = post.createdAt
+        self.visitedAt = visitedAt
+    }
+
+    public init(
+        id: Int64,
+        categoryId: Int64,
+        title: String,
+        authorUsername: String,
+        viewsCount: Int64,
+        commentsCount: Int64,
+        commentsLocked: Bool,
+        tags: [ForumTag],
+        createdAt: String,
+        visitedAt: Date
+    ) {
+        self.id = id
+        self.categoryId = categoryId
+        self.title = title
+        self.authorUsername = authorUsername
+        self.viewsCount = viewsCount
+        self.commentsCount = commentsCount
+        self.commentsLocked = commentsLocked
+        self.tags = tags
+        self.createdAt = createdAt
+        self.visitedAt = visitedAt
+    }
+}
+
+/// 论坛本地浏览记录的纯函数维护规则：按帖子 ID 去重、最新浏览置顶、超出上限裁剪尾部。
+public enum ForumBrowseHistoryCodec {
+    public static let maxEntries = 200
+
+    public static func record(
+        _ post: ForumPost,
+        at date: Date = Date(),
+        into items: [ForumBrowseHistoryItem],
+        limit: Int = maxEntries
+    ) -> [ForumBrowseHistoryItem] {
+        let cap = max(1, limit)
+        var updated = items.filter { $0.id != post.id }
+        updated.insert(ForumBrowseHistoryItem(post: post, visitedAt: date), at: 0)
+        if updated.count > cap {
+            updated.removeSubrange(cap...)
+        }
+        return updated
+    }
+
+    public static func remove(id: Int64, from items: [ForumBrowseHistoryItem]) -> [ForumBrowseHistoryItem] {
+        items.filter { $0.id != id }
+    }
+
+    public static func decode(_ data: Data?) -> [ForumBrowseHistoryItem] {
+        guard let data, !data.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([ForumBrowseHistoryItem].self, from: data)) ?? []
+    }
+
+    public static func encode(_ items: [ForumBrowseHistoryItem]) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try? encoder.encode(items)
+    }
+}

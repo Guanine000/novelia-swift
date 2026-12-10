@@ -126,3 +126,43 @@ final class ForumStore: ObservableObject {
     }
 }
 
+/// 社区本地浏览记录状态，由 `LocalAppServices` 持有并共享注入，不建立全局单例。
+/// 最多保留最近 200 篇浏览过的帖子，按最近访问时间倒序排列，仅存本机。
+@MainActor
+final class ForumBrowseHistoryStore: ObservableObject {
+    @Published private(set) var items: [ForumBrowseHistoryItem]
+
+    private let defaults: UserDefaults
+    private let storageKey: String
+
+    init(defaults: UserDefaults, storageKey: String = SettingsKey.communityBrowseHistory) {
+        self.defaults = defaults
+        self.storageKey = storageKey
+        self.items = ForumBrowseHistoryCodec.decode(defaults.data(forKey: storageKey))
+    }
+
+    func record(_ post: ForumPost, at date: Date = Date()) {
+        items = ForumBrowseHistoryCodec.record(post, at: date, into: items)
+        persist()
+    }
+
+    func remove(id: Int64) {
+        let updated = ForumBrowseHistoryCodec.remove(id: id, from: items)
+        guard updated.count != items.count else { return }
+        items = updated
+        persist()
+    }
+
+    func clear() {
+        guard !items.isEmpty else { return }
+        items = []
+        defaults.removeObject(forKey: storageKey)
+    }
+
+    private func persist() {
+        if let data = ForumBrowseHistoryCodec.encode(items) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+}
+

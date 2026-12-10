@@ -73,4 +73,40 @@ final class ForumRouteTests: XCTestCase {
         XCTAssertNil(ForumNovelRoute(url: URL(string: "https://n.novelia.cc/novel/a/b")!, configuration: configuration))
         XCTAssertNil(ForumNoticeDestination(url: URL(string: "https://community.example.test/rules")!, configuration: configuration))
     }
+
+    func testForumBrowseHistoryDeduplicatesCapsAndRoundTrips() throws {
+        func makePost(id: Int64, title: String) throws -> ForumPost {
+            let json = """
+            {"id":\(id),"categoryId":2,"title":"\(title)","authorUsername":"alice","viewsCount":10,"commentsCount":3,"commentsLocked":false,"createdAt":"2026-12-10T08:00:00Z"}
+            """
+            return try JSONDecoder().decode(ForumPost.self, from: Data(json.utf8))
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_060)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_120)
+        let t4 = Date(timeIntervalSince1970: 1_700_000_180)
+
+        var items: [ForumBrowseHistoryItem] = []
+        items = ForumBrowseHistoryCodec.record(try makePost(id: 1, title: "第一帖"), at: t1, into: items, limit: 2)
+        items = ForumBrowseHistoryCodec.record(try makePost(id: 2, title: "第二帖"), at: t2, into: items, limit: 2)
+        // 再次访问第一帖应更新标题与时间并置顶，不产生重复条目。
+        items = ForumBrowseHistoryCodec.record(try makePost(id: 1, title: "第一帖（更新）"), at: t3, into: items, limit: 2)
+        XCTAssertEqual(items.map(\.id), [1, 2])
+        XCTAssertEqual(items.first?.title, "第一帖（更新）")
+        XCTAssertEqual(items.first?.visitedAt, t3)
+
+        // 超出上限时应裁剪最旧条目。
+        items = ForumBrowseHistoryCodec.record(try makePost(id: 3, title: "第三帖"), at: t4, into: items, limit: 2)
+        XCTAssertEqual(items.map(\.id), [3, 1])
+
+        // JSON 编解码往返保留顺序与时间。
+        let encoded = ForumBrowseHistoryCodec.encode(items)
+        let decoded = ForumBrowseHistoryCodec.decode(encoded)
+        XCTAssertEqual(decoded, items)
+
+        // 单条移除。
+        let remaining = ForumBrowseHistoryCodec.remove(id: 3, from: decoded)
+        XCTAssertEqual(remaining.map(\.id), [1])
+    }
 }

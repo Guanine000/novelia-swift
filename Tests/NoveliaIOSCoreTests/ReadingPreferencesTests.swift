@@ -305,4 +305,58 @@ final class OfflineChapterTests: XCTestCase {
         try await reopened.remove(account: "a", bookID: novel.id)
         let cleared = await reopened.cached(book: novel, chapter: listed.id, account: "a"); XCTAssertNil(cleared)
     }
+
+    func testOfflineCatalogSnapshotFallbackAndCleanup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OnlineChapterOfflineStore(directory: directory), fixture = OfflineFixture()
+
+        // 1. 仅存在单章缓存（无目录快照）时，cachedCatalog 应从已有缓存章节兜底重建目录。
+        let ch1 = NovelChapter(id: "c1", title: "第一章", originalText: "", translatedText: "")
+        let legacyBook = Novel(
+            id: "remote/syosetu/n1234",
+            title: "旧缓存测试书",
+            author: "作者",
+            summary: "",
+            genres: [],
+            chapters: [],
+            accent: .moss,
+            providerId: "syosetu",
+            novelId: "n1234"
+        )
+        _ = try await store.chapter(ch1, book: legacyBook, account: "alice", service: fixture)
+        let fallback = await store.cachedCatalog(bookID: legacyBook.id, account: "alice")
+        XCTAssertEqual(fallback?.title, "旧缓存测试书")
+        XCTAssertEqual(fallback?.providerId, "syosetu")
+        XCTAssertEqual(fallback?.novelId, "n1234")
+        XCTAssertEqual(fallback?.chapters.map(\.id), ["c1"])
+        let otherAccountFallback = await store.cachedCatalog(bookID: legacyBook.id, account: "bob")
+        XCTAssertNil(otherAccountFallback)
+
+        // 2. 保存完整目录快照后优先返回快照，并保持 cachedChapterIDs 准确。
+        let ch2 = NovelChapter(id: "c2", title: "第二章", originalText: "原文", translatedText: "不应落盘的正文")
+        let fullBook = Novel(
+            id: legacyBook.id,
+            title: "完整目录书",
+            author: "作者A",
+            summary: "完整简介",
+            genres: ["奇幻"],
+            chapters: [ch1, ch2],
+            accent: .ocean,
+            providerId: "syosetu",
+            novelId: "n1234"
+        )
+        try await store.saveCatalog(fullBook, account: "alice")
+        let snapshot = await store.cachedCatalog(bookID: legacyBook.id, account: "alice")
+        XCTAssertEqual(snapshot?.title, "完整目录书")
+        XCTAssertEqual(snapshot?.chapters.map(\.id), ["c1", "c2"])
+        XCTAssertTrue(snapshot?.chapters.allSatisfy { $0.originalText.isEmpty && $0.translatedText.isEmpty } ?? false)
+        let cachedIDs = await store.cachedChapterIDs(bookID: legacyBook.id, account: "alice")
+        XCTAssertEqual(cachedIDs, ["c1"])
+
+        // 3. 清理该书缓存时应一并移除目录快照。
+        try await store.remove(account: "alice", bookID: legacyBook.id)
+        let afterRemove = await store.cachedCatalog(bookID: legacyBook.id, account: "alice")
+        XCTAssertNil(afterRemove)
+    }
 }

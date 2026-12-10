@@ -27,6 +27,13 @@ actor OnlineChapterOfflineStore {
         let savedAt: Date
         var bytes: Int
     }
+    /// 作品目录快照：保存在 `catalogs/` 子目录下，不影响旧版单章缓存文件扫描。
+    struct CatalogSnapshot: Codable, Sendable {
+        let account: String
+        let bookID: String
+        let novel: Novel
+        let savedAt: Date
+    }
     private let directory: URL
     /// 同章等待者共享请求。最后一个等待者退出前保留记录，清理才能拦住所有迟到的写入。
     private final class Flight {
@@ -47,7 +54,102 @@ actor OnlineChapterOfflineStore {
     private func identity(book: Novel, chapter: String, account: String) -> String {
         FileContentHash.sha256(Data("\(account)|\(book.providerId ?? "")|\(book.novelId ?? book.id)|\(chapter)".utf8))
     }
+    private func catalogIdentity(bookID: String, account: String) -> String {
+        FileContentHash.sha256(Data("\(account)|\(bookID)".utf8))
+    }
     private func path(_ id: String) -> URL { directory.appendingPathComponent(id + ".json") }
+    private var catalogsDirectory: URL { directory.appendingPathComponent("catalogs", isDirectory: true) }
+    private func catalogPath(bookID: String, account: String) -> URL {
+        catalogsDirectory.appendingPathComponent(catalogIdentity(bookID: bookID, account: account) + ".json")
+    }
+
+    /// 保存网络小说目录快照，供离线状态下在作品详情页与「离线章节」管理页直接打开目录。
+    func saveCatalog(_ novel: Novel, account: String) throws {
+        guard !novel.chapters.isEmpty else { return }
+        // 目录快照仅保存轻量章节清单，不重复写入正文，避免目录文件过大。
+        let lightweightChapters = novel.chapters.map { chapter in
+            NovelChapter(
+                id: chapter.id,
+                title: chapter.title,
+                originalText: "",
+                translatedText: "",
+                originalTitle: chapter.originalTitle,
+                volumeTitle: chapter.volumeTitle,
+                originalVolumeTitle: chapter.originalVolumeTitle,
+                updatedAt: chapter.updatedAt
+            )
+        }
+        let slimNovel = Novel(
+            id: novel.id,
+            title: novel.title,
+            author: novel.author,
+            originalTitle: novel.originalTitle,
+            summary: novel.summary,
+            genres: novel.genres,
+            chapters: lightweightChapters,
+            accent: novel.accent,
+            providerId: novel.providerId,
+            novelId: novel.novelId,
+            wenkuId: novel.wenkuId,
+            cloudFavoriteFolderID: novel.cloudFavoriteFolderID,
+            translationChapterCounts: novel.translationChapterCounts,
+            totalCharacters: novel.totalCharacters
+        )
+        let snapshot = CatalogSnapshot(account: account, bookID: novel.id, novel: slimNovel, savedAt: Date())
+        let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= 4 * 1024 * 1024 else { return }
+        try FileManager.default.createDirectory(at: catalogsDirectory, withIntermediateDirectories: true)
+        try data.write(to: catalogPath(bookID: novel.id, account: account), options: .atomic)
+    }
+
+    /// 读取已缓存的作品目录；若仅有旧版单章缓存而无目录快照，则自动从已缓存章节重建可读目录。
+    func cachedCatalog(bookID: String, account: String) -> Novel? {
+        if let data = try? Data(contentsOf: catalogPath(bookID: bookID, account: account)),
+           let snapshot = try? JSONDecoder().decode(CatalogSnapshot.self, from: data),
+           snapshot.account == account,
+           snapshot.bookID == bookID,
+           !snapshot.novel.chapters.isEmpty {
+            return snapshot.novel
+        }
+        guard let all = try? entries(account: account) else { return nil }
+        let matched = all.filter { $0.bookID == bookID }.sorted { $0.savedAt < $1.savedAt }
+        guard let first = matched.first else { return nil }
+        var providerId: String?
+        var novelId: String?
+        let parts = bookID.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+        if parts.count == 3, parts[0] == "remote" {
+            providerId = String(parts[1])
+            novelId = String(parts[2])
+        }
+        let chapters = matched.map { entry in
+            NovelChapter(
+                id: entry.chapter.id,
+                title: entry.chapter.title,
+                originalText: "",
+                translatedText: "",
+                originalTitle: entry.chapter.originalTitle,
+                volumeTitle: entry.chapter.volumeTitle,
+                originalVolumeTitle: entry.chapter.originalVolumeTitle,
+                updatedAt: entry.chapter.updatedAt
+            )
+        }
+        return Novel(
+            id: bookID,
+            title: first.bookTitle,
+            author: providerId ?? "离线缓存",
+            summary: "当前展示的是本机已缓存章节目录（共 \(chapters.count) 章），联网后可刷新完整作品信息。",
+            genres: [],
+            chapters: chapters,
+            accent: .moss,
+            providerId: providerId,
+            novelId: novelId
+        )
+    }
+
+    func cachedChapterIDs(bookID: String, account: String) -> Set<String> {
+        guard let all = try? entries(account: account) else { return [] }
+        return Set(all.lazy.filter { $0.bookID == bookID }.map(\.chapter.id))
+    }
     func entries(account: String) throws -> [Entry] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -88,6 +190,10 @@ actor OnlineChapterOfflineStore {
         guard data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: path(id), options: .atomic)
+        if !book.chapters.isEmpty,
+           !FileManager.default.fileExists(atPath: catalogPath(bookID: book.id, account: account).path) {
+            try? saveCatalog(book, account: account)
+        }
         return chapter
     }
     func remove(account: String, bookID: String? = nil) throws {
@@ -98,6 +204,21 @@ actor OnlineChapterOfflineStore {
         }
         for entry in try entries(account: account) where bookID == nil || entry.bookID == bookID {
             try FileManager.default.removeItem(at: path(entry.id))
+        }
+        if let bookID {
+            let catalog = catalogPath(bookID: bookID, account: account)
+            if FileManager.default.fileExists(atPath: catalog.path) {
+                try? FileManager.default.removeItem(at: catalog)
+            }
+        } else if FileManager.default.fileExists(atPath: catalogsDirectory.path),
+                  let files = try? FileManager.default.contentsOfDirectory(at: catalogsDirectory, includingPropertiesForKeys: nil) {
+            for url in files where url.pathExtension == "json" {
+                if let data = try? Data(contentsOf: url),
+                   let snapshot = try? JSONDecoder().decode(CatalogSnapshot.self, from: data),
+                   snapshot.account == account {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
         }
     }
 }

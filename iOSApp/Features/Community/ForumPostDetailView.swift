@@ -207,6 +207,7 @@ struct ForumPostDetailView: View {
                 if let post {
                     ForumComposeView(categories: editCategories, editingPost: post) { updated in
                         self.post = updated
+                        services.local.forumHistory.record(updated)
                         isPostEditorPresented = false
                     }
                 }
@@ -351,6 +352,7 @@ struct ForumPostDetailView: View {
             async let fetchedComments = api.comments(postID: postID, page: 0, pageSize: 20)
             let (loadedPost, loadedComments) = try await (fetchedPost, fetchedComments)
             post = loadedPost
+            services.local.forumHistory.record(loadedPost)
             comments = loadedComments.items
             totalComments = loadedComments.total
         } catch { errorMessage = error.localizedDescription }

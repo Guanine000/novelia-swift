@@ -9,7 +9,12 @@ struct ForumView: View {
     var initialCategory: String = ""
     var initialQuery: String = ""
     var body: some View {
-        ForumContentView(initialCategory: initialCategory, initialQuery: initialQuery, api: services.api.forum)
+        ForumContentView(
+            initialCategory: initialCategory,
+            initialQuery: initialQuery,
+            api: services.api.forum,
+            history: services.local.forumHistory
+        )
     }
 }
 
@@ -21,14 +26,17 @@ private struct ForumContentView: View {
     @State private var isConfirmingLogout = false
     @State private var isPresentingCompose = false
     @State private var isShowingStrikes = false
+    @State private var isShowingBrowseHistory = false
     @State private var isSearching: Bool
     @State private var autoFocusSearch: Bool
     @State private var searchFocusRequest = 0
     @State private var openedPostID: Int64?
     private let forumAPI: any ForumService
+    private let history: ForumBrowseHistoryStore
 
-    init(initialCategory: String, initialQuery: String, api: any ForumService) {
+    init(initialCategory: String, initialQuery: String, api: any ForumService, history: ForumBrowseHistoryStore) {
         forumAPI = api
+        self.history = history
         let store = ForumStore(api: api)
         store.selectedCategory = initialCategory
         store.query = initialQuery
@@ -176,6 +184,9 @@ private struct ForumContentView: View {
             .compatNavigationDestination(isPresented: $isShowingStrikes) {
                 ForumStrikesView(api: forumAPI, isLoggedIn: auth.username != nil)
             }
+            .compatNavigationDestination(isPresented: $isShowingBrowseHistory) {
+                ForumBrowseHistoryView(history: history, categories: store.categories)
+            }
             .compatNavigationDestination(isPresented: $isPresentingCompose) {
                 ForumComposeView(categories: store.categories, initialCategorySlug: store.selectedCategory)
             }
@@ -188,6 +199,9 @@ private struct ForumContentView: View {
                 ToolbarItem(placement: .compatTopBarLeading) {
                     Menu {
                         Button("全部帖子", systemImage: "text.bubble") { Task { await store.selectSource(.all) } }
+                        Button("浏览记录", systemImage: "clock.arrow.circlepath") {
+                            isShowingBrowseHistory = true
+                        }
                         Button("我的帖子", systemImage: "person.text.rectangle") {
                             guard auth.username != nil else { auth.isLoginPresented = true; return }
                             Task { await store.selectSource(.myPosts) }
@@ -1136,5 +1150,221 @@ struct ForumStrikesView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// 社区本地浏览记录页：展示本机最近浏览的帖子（最多 200 条），支持筛选、单条移除与一键清空。
+private struct ForumBrowseHistoryView: View {
+    @Environment(\.browseSelection) private var browseSelection
+    @Environment(\.browseSelectedID) private var browseSelectedID
+    @ObservedObject var history: ForumBrowseHistoryStore
+    let categories: [ForumCategory]
+
+    @State private var query = ""
+    @State private var openedPostID: Int64?
+    @State private var isConfirmingClear = false
+
+    private static let visitedFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private var filteredItems: [ForumBrowseHistoryItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return history.items }
+        return history.items.filter {
+            $0.title.localizedCaseInsensitiveContains(term)
+                || $0.authorUsername.localizedCaseInsensitiveContains(term)
+                || $0.tags.contains { $0.name.localizedCaseInsensitiveContains(term) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !history.items.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.muted)
+                    TextField("按标题、作者或标签筛选", text: $query)
+                        .font(.system(size: 14))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空筛选")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            }
+
+            List {
+                if history.items.isEmpty {
+                    CompatUnavailable(
+                        "还没有浏览记录",
+                        systemImage: "clock",
+                        description: Text("打开过的社区帖子会自动保存在本机，最多保留 \(ForumBrowseHistoryCodec.maxEntries) 条。")
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else if filteredItems.isEmpty {
+                    CompatUnavailable(
+                        "没有匹配的记录",
+                        systemImage: "magnifyingglass",
+                        description: Text("尝试更换关键词或清空筛选。")
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    ForEach(filteredItems) { item in
+                        let destination = BrowseDestination.forumPost(item.id)
+                        Button {
+                            if let browseSelection {
+                                browseSelection(destination)
+                            } else {
+                                openedPostID = item.id
+                            }
+                        } label: {
+                            historyCard(item, isSelected: browseSelectedID == destination.id)
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .contextMenu {
+                            Button("移除此条记录", systemImage: "trash", role: .destructive) {
+                                history.remove(id: item.id)
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                history.remove(id: item.id)
+                            } label: {
+                                Label("移除", systemImage: "trash")
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .compatScrollContentBackgroundHidden()
+            .compatScrollDismissesKeyboardInteractively()
+        }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .navigationTitle("浏览记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .compatNavigationDestination(item: $openedPostID) { postID in
+            ForumPostDetailView(postID: postID)
+        }
+        .toolbar {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if !history.items.isEmpty {
+                    Button("清空", role: .destructive) {
+                        isConfirmingClear = true
+                    }
+                }
+            }
+        }
+        .alert("清空全部浏览记录？", isPresented: $isConfirmingClear) {
+            Button("清空", role: .destructive) { history.clear() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只清除本机的社区帖子浏览记录，不影响账号云端数据。")
+        }
+    }
+
+    private func historyCard(_ item: ForumBrowseHistoryItem, isSelected: Bool) -> some View {
+        let category = categories.first { $0.id == item.categoryId }
+        let initial = item.authorUsername.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(NoveliaStyle.brandGreen.opacity(0.14))
+                    Text(initial)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                }
+                .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
+
+                Text(item.authorUsername)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.ink.opacity(0.85))
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                if let title = category?.title, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(NoveliaStyle.paper, in: Capsule())
+                }
+
+                Menu {
+                    Button("移除此条记录", systemImage: "trash", role: .destructive) {
+                        history.remove(id: item.id)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多操作")
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(item.title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(3)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if item.commentsLocked {
+                    Image(systemName: "lock.fill")
+                        .font(NoveliaStyle.fontMicro)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .accessibilityLabel("已锁定评论")
+                }
+            }
+
+            if !item.tags.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(item.tags.prefix(4)) { tag in
+                        Text("#\(tag.name)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                    }
+                }
+            }
+
+            HStack(spacing: 14) {
+                Label("\(item.viewsCount)", systemImage: "eye")
+                Label("\(item.commentsCount)", systemImage: "bubble.right")
+                Spacer(minLength: 8)
+                Text("浏览于 \(Self.visitedFormatter.string(from: item.visitedAt))")
+                    .font(NoveliaStyle.fontCaption.monospacedDigit())
+            }
+            .font(NoveliaStyle.fontCaption)
+            .foregroundStyle(NoveliaStyle.muted)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge, isSelected: isSelected)
     }
 }

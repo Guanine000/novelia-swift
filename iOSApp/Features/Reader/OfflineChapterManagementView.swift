@@ -17,6 +17,7 @@ struct OfflineChapterManagementView: View {
     @State private var clearingAll = false
     @State private var confirmingDelete: String?
     @State private var expandsChapterList = false
+    @State private var openedOfflineNovel: Novel?
     @FocusState private var focusedField: RangeField?
 
     private enum RangeField { case first, last }
@@ -102,6 +103,9 @@ struct OfflineChapterManagementView: View {
         .compatScrollDismissesKeyboardInteractively()
         .navigationTitle("离线章节")
         .navigationBarTitleDisplayMode(.inline)
+        .compatNavigationDestination(item: $openedOfflineNovel) { cachedNovel in
+            NovelDetailView(novel: cachedNovel)
+        }
         .toolbar {
             ToolbarItem(placement: .compatTopBarTrailing) {
                 if novel == nil {
@@ -489,14 +493,34 @@ struct OfflineChapterManagementView: View {
 
                 Spacer(minLength: 8)
 
-                Button("清理本书缓存", role: .destructive) { confirmingDelete = id }
-                    .disabled(isCaching(bookID: id))
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(NoveliaStyle.danger.opacity(0.10), in: Capsule())
-                    .buttonStyle(.plain)
-                    .foregroundStyle(NoveliaStyle.danger)
+                HStack(spacing: 6) {
+                    if novel == nil {
+                        Button("打开目录") {
+                            let owner = account
+                            Task {
+                                if let cached = await settings.offlineChapters.cachedCatalog(bookID: id, account: owner) {
+                                    openedOfflineNovel = cached
+                                }
+                            }
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
+                        .buttonStyle(.plain)
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                    }
+
+                    Button("清理", role: .destructive) { confirmingDelete = id }
+                        .disabled(isCaching(bookID: id))
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(NoveliaStyle.danger.opacity(0.10), in: Capsule())
+                        .buttonStyle(.plain)
+                        .foregroundStyle(NoveliaStyle.danger)
+                        .accessibilityLabel("清理本书缓存")
+                }
             }
 
             if novel == nil && sortedGroupIDs.count > 1 {

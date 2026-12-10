@@ -12,6 +12,8 @@ struct NovelDetailView: View {
     @State private var displayNovel: Novel
     @State private var isLoadingDetail = false
     @State private var detailError: String?
+    @State private var cachedChapterIDs: Set<String> = []
+    @State private var isUsingOfflineCatalog = false
     @State private var cloudLastReadChapterID: String?
     @State private var cloudFolders: [NoveliaCloudFolder] = []
     @State private var showCloudFavoriteOptions = false
@@ -355,15 +357,39 @@ struct NovelDetailView: View {
                         Text("章节目录")
                             .font(.system(size: 20, weight: .bold, design: .rounded))
                         Spacer()
-                        Text("\(displayNovel.chapters.count) 章")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(NoveliaStyle.muted)
+                        if !cachedChapterIDs.isEmpty {
+                            Text("已缓存 \(cachedChapterIDs.count) / \(displayNovel.chapters.count) 章")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(NoveliaStyle.brandGreen)
+                        } else {
+                            Text("\(displayNovel.chapters.count) 章")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                    }
+
+                    if isUsingOfflineCatalog {
+                        HStack(spacing: 10) {
+                            Image(systemName: "wifi.slash")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.warning)
+                            Text("当前无法联网，正在使用本地缓存目录（标记绿色图标的章节可离线阅读）。")
+                                .font(NoveliaStyle.fontFootnote)
+                                .foregroundStyle(NoveliaStyle.muted)
+                            Spacer(minLength: 6)
+                            Button("重试") { Task { await loadDetail() } }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.brandGreen)
+                                .buttonStyle(.plain)
+                        }
+                        .padding(12)
+                        .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
                     }
 
                     if isLoadingDetail {
                         HStack { Spacer(); ProgressView("加载作品信息…"); Spacer() }
                             .padding(.vertical, 16)
-                    } else if let detailError {
+                    } else if let detailError, !isUsingOfflineCatalog {
                         CompatUnavailable {
                             Label("作品信息加载失败", systemImage: "wifi.exclamationmark")
                         } description: {
@@ -381,6 +407,7 @@ struct NovelDetailView: View {
                     }
 
                     ForEach(Array(displayNovel.chapters.enumerated()), id: \.element.id) { index, chapter in
+                        let isCached = cachedChapterIDs.contains(chapter.id)
                         BrowseReadingLink(destination: .online(displayNovel, index)) {
                             HStack(spacing: 13) {
                                 Text(String(format: "%02d", index + 1))
@@ -399,6 +426,12 @@ struct NovelDetailView: View {
                                     }
                                 }
                                 Spacer()
+                                if isCached {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(NoveliaStyle.brandGreen.opacity(0.85))
+                                        .accessibilityLabel("已离线缓存")
+                                }
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .bold))
                                     .foregroundStyle(NoveliaStyle.muted.opacity(0.6))
@@ -477,6 +510,10 @@ struct NovelDetailView: View {
 
     @MainActor
     private func loadDetail() async {
+        let offlineStore = services.local.readerSettings.offlineChapters
+        let offlineAccount = auth.offlineAccountScope
+        cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: novel.id, account: offlineAccount)
+
         guard novel.isRemote, let providerId = novel.providerId, let novelId = novel.novelId else { return }
         let account = auth.username
         let api = services.api.history
@@ -488,10 +525,24 @@ struct NovelDetailView: View {
             guard !Task.isCancelled, auth.username == account else { return }
             displayNovel = detail.novel
             cloudLastReadChapterID = detail.lastReadChapterID
+            isUsingOfflineCatalog = false
             favorites.updateStatus(from: detail.novel, account: account)
+            try? await offlineStore.saveCatalog(detail.novel, account: offlineAccount)
+            cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: detail.novel.id, account: offlineAccount)
         } catch {
             guard !Task.isCancelled else { return }
-            detailError = error.localizedDescription
+            if let cached = await offlineStore.cachedCatalog(bookID: novel.id, account: offlineAccount) {
+                displayNovel = cached
+                cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: cached.id, account: offlineAccount)
+                isUsingOfflineCatalog = true
+                detailError = nil
+            } else if !displayNovel.chapters.isEmpty {
+                isUsingOfflineCatalog = true
+                detailError = nil
+            } else {
+                isUsingOfflineCatalog = false
+                detailError = error.localizedDescription
+            }
         }
     }
 

@@ -65,6 +65,8 @@ enum SettingsKey {
 
     /// 是否在论坛与作品评论中隐藏已删除或已隐藏的评论（一级评论不可用时连同回复一起隐藏）；默认关闭，仅存本机。
     static let communityHideUnavailableComments = "community.hideUnavailableComments.v1"
+    /// 论坛本地浏览记录（`[ForumBrowseHistoryItem]` JSON，最多保留 200 条）；仅存本机，不参与 WebDAV 同步。
+    static let communityBrowseHistory = "community.browseHistory.v1"
 
     /// 是否对 Novelia 原站域名（n/auth/forum.novelia.cc）启用 ECH（加密 SNI）与 DoH 解析；默认关闭，仅存本机。
     static let networkECHEnabled = "network.ech.enabled.v1"
