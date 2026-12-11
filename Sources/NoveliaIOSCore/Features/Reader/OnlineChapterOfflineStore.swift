@@ -34,7 +34,59 @@ actor OnlineChapterOfflineStore {
         let novel: Novel
         let savedAt: Date
     }
+    /// 轻量元数据索引记录：保存在 `meta/index.json`，避免打开目录或管理页时扫描并反序列化全部章节正文。
+    private struct IndexRecord: Codable, Sendable {
+        let id: String
+        let account: String
+        let bookID: String
+        let bookTitle: String
+        let chapterID: String
+        let chapterTitle: String
+        let originalTitle: String?
+        let volumeTitle: String?
+        let originalVolumeTitle: String?
+        let updatedAt: Int64?
+        let savedAt: Date
+        let bytes: Int
+
+        init(entry: Entry, fileBytes: Int) {
+            id = entry.id
+            account = entry.account
+            bookID = entry.bookID
+            bookTitle = entry.bookTitle
+            chapterID = entry.chapter.id
+            chapterTitle = entry.chapter.title
+            originalTitle = entry.chapter.originalTitle
+            volumeTitle = entry.chapter.volumeTitle
+            originalVolumeTitle = entry.chapter.originalVolumeTitle
+            updatedAt = entry.chapter.updatedAt
+            savedAt = entry.savedAt
+            bytes = entry.bytes > 0 ? entry.bytes : fileBytes
+        }
+
+        func toLightweightEntry() -> Entry {
+            Entry(
+                id: id,
+                account: account,
+                bookID: bookID,
+                bookTitle: bookTitle,
+                chapter: NovelChapter(
+                    id: chapterID,
+                    title: chapterTitle,
+                    originalText: "",
+                    translatedText: "",
+                    originalTitle: originalTitle,
+                    volumeTitle: volumeTitle,
+                    originalVolumeTitle: originalVolumeTitle,
+                    updatedAt: updatedAt
+                ),
+                savedAt: savedAt,
+                bytes: bytes
+            )
+        }
+    }
     private let directory: URL
+    private var indexByID: [String: IndexRecord]?
     /// 同章等待者共享请求。最后一个等待者退出前保留记录，清理才能拦住所有迟到的写入。
     private final class Flight {
         let account: String
@@ -59,8 +111,41 @@ actor OnlineChapterOfflineStore {
     }
     private func path(_ id: String) -> URL { directory.appendingPathComponent(id + ".json") }
     private var catalogsDirectory: URL { directory.appendingPathComponent("catalogs", isDirectory: true) }
+    private var metaDirectory: URL { directory.appendingPathComponent("meta", isDirectory: true) }
+    private var indexURL: URL { metaDirectory.appendingPathComponent("index.json") }
     private func catalogPath(bookID: String, account: String) -> URL {
         catalogsDirectory.appendingPathComponent(catalogIdentity(bookID: bookID, account: account) + ".json")
+    }
+
+    /// 按需加载轻量元数据索引；旧版目录尚无索引文件或索引损坏时，一次性扫描单章缓存重建并落盘。
+    private func loadIndexIfNeeded() throws -> [String: IndexRecord] {
+        if let indexByID { return indexByID }
+        if let data = try? Data(contentsOf: indexURL),
+           let decoded = try? JSONDecoder().decode([String: IndexRecord].self, from: data) {
+            indexByID = decoded
+            return decoded
+        }
+        var rebuilt: [String: IndexRecord] = [:]
+        if FileManager.default.fileExists(atPath: directory.path) {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            let decoder = JSONDecoder()
+            for url in files where url.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: url),
+                      let entry = try? decoder.decode(Entry.self, from: data) else { continue }
+                rebuilt[entry.id] = IndexRecord(entry: entry, fileBytes: data.count)
+            }
+        }
+        indexByID = rebuilt
+        if !rebuilt.isEmpty {
+            try? persistIndex(rebuilt)
+        }
+        return rebuilt
+    }
+
+    private func persistIndex(_ index: [String: IndexRecord]) throws {
+        try FileManager.default.createDirectory(at: metaDirectory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(index)
+        try data.write(to: indexURL, options: .atomic)
     }
 
     /// 保存网络小说目录快照，供离线状态下在作品详情页与「离线章节」管理页直接打开目录。
@@ -147,16 +232,15 @@ actor OnlineChapterOfflineStore {
     }
 
     func cachedChapterIDs(bookID: String, account: String) -> Set<String> {
-        guard let all = try? entries(account: account) else { return [] }
-        return Set(all.lazy.filter { $0.bookID == bookID }.map(\.chapter.id))
+        guard let index = try? loadIndexIfNeeded() else { return [] }
+        return Set(index.values.lazy.filter { $0.account == account && $0.bookID == bookID }.map(\.chapterID))
     }
     func entries(account: String) throws -> [Entry] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }.compactMap { url in
-                guard let entry = try? JSONDecoder().decode(Entry.self, from: Data(contentsOf: url)), entry.account == account else { return nil }
-                return entry
-            }.sorted { $0.savedAt > $1.savedAt }
+        let index = try loadIndexIfNeeded()
+        return index.values
+            .filter { $0.account == account }
+            .map { $0.toLightweightEntry() }
+            .sorted { $0.savedAt > $1.savedAt }
     }
     func cached(book: Novel, chapter: String, account: String) -> NovelChapter? {
         guard let data = try? Data(contentsOf: path(identity(book: book, chapter: chapter, account: account))),
@@ -184,12 +268,14 @@ actor OnlineChapterOfflineStore {
         try Task.checkCancellation()
         guard !flight.invalidated else { throw CancellationError() }
         let entry = Entry(id: id, account: account, bookID: book.id, bookTitle: book.title, chapter: chapter, savedAt: Date(), bytes: 0)
-        var saved = entry
-        saved.bytes = try JSONEncoder().encode(entry).count
-        let data = try JSONEncoder().encode(saved)
+        let data = try JSONEncoder().encode(entry)
         guard data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: path(id), options: .atomic)
+        var index = (try? loadIndexIfNeeded()) ?? [:]
+        index[id] = IndexRecord(entry: entry, fileBytes: data.count)
+        indexByID = index
+        try? persistIndex(index)
         if !book.chapters.isEmpty,
            !FileManager.default.fileExists(atPath: catalogPath(bookID: book.id, account: account).path) {
             try? saveCatalog(book, account: account)
@@ -202,8 +288,20 @@ actor OnlineChapterOfflineStore {
             flight.task.cancel()
             flights.removeValue(forKey: id)
         }
-        for entry in try entries(account: account) where bookID == nil || entry.bookID == bookID {
-            try FileManager.default.removeItem(at: path(entry.id))
+        var index = try loadIndexIfNeeded()
+        let idsToRemove = index.values
+            .filter { $0.account == account && (bookID == nil || $0.bookID == bookID) }
+            .map(\.id)
+        for id in idsToRemove {
+            let fileURL = path(id)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+            index.removeValue(forKey: id)
+        }
+        indexByID = index
+        if !idsToRemove.isEmpty {
+            try? persistIndex(index)
         }
         if let bookID {
             let catalog = catalogPath(bookID: bookID, account: account)

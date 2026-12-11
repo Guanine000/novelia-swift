@@ -254,8 +254,9 @@ enum CharacterPortraitImportError: LocalizedError {
 }
 /// ImageIO缩略解码并重新编码，仅保留像素，不把EXIF/GPS等原始元数据写入角色图片。
 enum CharacterPortraitCodec {
+    private static let maxInputBytes = 20 * 1_024 * 1_024
     nonisolated static func jpeg(_ data: Data, maximumPixels: Int) -> Data? {
-        guard data.count <= 20 * 1_024 * 1_024,
+        guard data.count <= maxInputBytes,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -267,7 +268,39 @@ enum CharacterPortraitCodec {
         guard CGImageDestinationFinalize(destination), output.length <= 1_024 * 1_024 else { return nil }
         return output as Data
     }
+    /// 按目标像素直接降采样为展示位图，避免每次列表滚动都重新编码 JPEG 再二次解码。
+    nonisolated static func thumbnailImage(_ data: Data, maximumPixels: Int) -> UIImage? {
+        guard data.count <= maxInputBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maximumPixels,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
 }
+
+/// 角色头像缩略图内存缓存（按内容哈希与目标尺寸索引），避免列表滚动反复读盘、校验和解码。
+private final class CharacterPortraitThumbnailCache: @unchecked Sendable {
+    static let shared = CharacterPortraitThumbnailCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    func image(hash: String, maxPixels: Int) -> UIImage? {
+        cache.object(forKey: "\(hash)#\(maxPixels)" as NSString)
+    }
+
+    func store(_ image: UIImage, hash: String, maxPixels: Int) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: "\(hash)#\(maxPixels)" as NSString, cost: cost)
+    }
+}
+
 @MainActor
 struct CharacterPortraitImage: View {
     @ObservedObject var store: CharacterLexiconStore
@@ -278,11 +311,13 @@ struct CharacterPortraitImage: View {
     var fits = false
     @State private var image: UIImage?
     private var hash: String? { store.portrait(for: id, scope: scope)?.hash }
+    private var maximumPixels: Int { compact ? 160 : 1_024 }
     var body: some View {
+        let displayed = image ?? hash.flatMap { CharacterPortraitThumbnailCache.shared.image(hash: $0, maxPixels: maximumPixels) }
         Group {
-            if let image {
-                if fits { Image(uiImage: image).resizable().scaledToFit() }
-                else { Image(uiImage: image).resizable().scaledToFill() }
+            if let displayed {
+                if fits { Image(uiImage: displayed).resizable().scaledToFit() }
+                else { Image(uiImage: displayed).resizable().scaledToFill() }
             } else {
                 ZStack {
                     LinearGradient(
@@ -298,15 +333,26 @@ struct CharacterPortraitImage: View {
         }
         .clipped().accessibilityLabel("角色形象")
         .task(id: hash) {
+            guard let hash else {
+                image = nil
+                return
+            }
+            let maximum = maximumPixels
+            if let cached = CharacterPortraitThumbnailCache.shared.image(hash: hash, maxPixels: maximum) {
+                image = cached
+                return
+            }
             image = nil
-            guard let hash, let file = store.portraitFile(hash) else { return }
-            let maximum = compact ? 160 : 1_024
-            let data = await Task.detached(priority: .utility) { () -> Data? in
+            guard let file = store.portraitFile(hash) else { return }
+            let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let data = try? Data(contentsOf: file), FileContentHash.sha256(data) == hash else { return nil }
-                return CharacterPortraitCodec.jpeg(data, maximumPixels: maximum)
+                return CharacterPortraitCodec.thumbnailImage(data, maximumPixels: maximum)
             }.value
             guard !Task.isCancelled, self.hash == hash else { return }
-            image = data.flatMap { UIImage(data: $0) }
+            if let decoded {
+                CharacterPortraitThumbnailCache.shared.store(decoded, hash: hash, maxPixels: maximum)
+            }
+            image = decoded
         }
     }
 }

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import ImageIO
 import SwiftUI
 import UIKit
 import WebKit
@@ -456,20 +457,33 @@ private final class ForumMarkdownImageLoader: @unchecked Sendable {
     }
 }
 
+/// 通过 ImageIO 直接按目标像素降采样解码，避免先将超高分辨率原图完整解出再重绘导致内存飙升。
 private func forumDisplayImage(_ data: Data, maxPixel: CGFloat) -> UIImage? {
-    guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
-    let pixelWidth = image.size.width * image.scale
-    let pixelHeight = image.size.height * image.scale
-    let longest = max(pixelWidth, pixelHeight)
-    guard longest > maxPixel else { return image }
-    let ratio = maxPixel / longest
-    let size = CGSize(width: max(1, floor(pixelWidth * ratio)), height: max(1, floor(pixelHeight * ratio)))
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    format.opaque = false
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-        image.draw(in: CGRect(origin: .zero, size: size))
+    if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+        let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+        let longest = max(width, height)
+        if longest > Double(maxPixel) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel.rounded(.up)),
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+        } else if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
     }
+    guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+    return image
 }
 
 /// 通过隔离的离屏 `WKWebView` 将远程 SVG（如 GitHub / shields.io 徽章）栅格化为位图。

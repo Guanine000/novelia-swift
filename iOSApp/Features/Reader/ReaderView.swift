@@ -703,7 +703,7 @@ private struct ChapterDirectoryView: View {
                     guard !Task.isCancelled else { return }
                     proxy.scrollTo(chapterID, anchor: .center)
                 }
-                .task { cachedIDs = Set((try? await settings.offlineChapters.entries(account: auth.offlineAccountScope))?.filter { $0.bookID == novel.id }.map { $0.chapter.id } ?? []) }
+                .task { cachedIDs = await settings.offlineChapters.cachedChapterIDs(bookID: novel.id, account: auth.offlineAccountScope) }
                 .navigationTitle("章节目录")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节标题")

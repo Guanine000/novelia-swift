@@ -359,4 +359,38 @@ final class OfflineChapterTests: XCTestCase {
         let afterRemove = await store.cachedCatalog(bookID: legacyBook.id, account: "alice")
         XCTAssertNil(afterRemove)
     }
+
+    func testOfflineMetadataIndexRebuildAndConsistency() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OnlineChapterOfflineStore(directory: directory), fixture = OfflineFixture()
+        let ch1 = NovelChapter(id: "c1", title: "第一章", originalText: "", translatedText: "")
+        let ch2 = NovelChapter(id: "c2", title: "第二章", originalText: "", translatedText: "")
+        let book = Novel(id: "remote/syosetu/n9999", title: "索引测试书", author: "作者", summary: "", genres: [],
+                         chapters: [ch1, ch2], accent: .ocean, providerId: "syosetu", novelId: "n9999")
+
+        _ = try await store.chapter(ch1, book: book, account: "alice", service: fixture)
+        _ = try await store.chapter(ch2, book: book, account: "alice", service: fixture)
+
+        let indexFile = directory.appendingPathComponent("meta/index.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile.path))
+        let indexedEntries = try await store.entries(account: "alice")
+        XCTAssertEqual(indexedEntries.count, 2)
+        XCTAssertTrue(indexedEntries.allSatisfy { $0.bytes > 0 })
+
+        // 模拟旧版升级或索引缺失：删除 meta/index.json 后，新实例应自动重建并落盘。
+        try FileManager.default.removeItem(at: indexFile)
+        let reopened = OnlineChapterOfflineStore(directory: directory)
+        let rebuiltIDs = await reopened.cachedChapterIDs(bookID: book.id, account: "alice")
+        XCTAssertEqual(rebuiltIDs, ["c1", "c2"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile.path))
+
+        // 清理后索引与磁盘同步移除。
+        try await reopened.remove(account: "alice", bookID: book.id)
+        let afterRemoveIDs = await reopened.cachedChapterIDs(bookID: book.id, account: "alice")
+        XCTAssertTrue(afterRemoveIDs.isEmpty)
+        let reloadedAfterRemove = OnlineChapterOfflineStore(directory: directory)
+        let persistedEntries = try await reloadedAfterRemove.entries(account: "alice")
+        XCTAssertTrue(persistedEntries.isEmpty)
+    }
 }

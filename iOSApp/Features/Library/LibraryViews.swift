@@ -107,16 +107,14 @@ struct LibraryView: View {
         return types
     }
 
-    /// 多选范围与当前列表一致：全部、未分组，或统一搜索结果。
-    private var selectableBooks: [LibraryBook] {
-        let sourceFiltered = state.displayBooks(from: allBooks).filter { sourceFilter.includes(isWenku: $0.isWenku) }
-        if isSearching, !LibraryOrganizer.normalized(query).isEmpty {
+    /// 多选与排序范围与当前列表一致：全部、未分组，或统一搜索结果；复用当帧已筛选集合，避免重复计算。
+    private func selectableBooks(sourceFiltered: [LibraryBook], books: [LibraryBook], ungrouped: [LibraryBook], isActiveSearch: Bool) -> [LibraryBook] {
+        if isActiveSearch {
             return sourceFiltered.filter { LibraryOrganizer.matches(title: $0.title, author: $0.author, query: query) }
         }
-        let books = sourceFiltered.filter { statusFilter.includes(state.bookStatus(for: $0)) }
         switch segment {
         case .all: return books
-        case .books: return books.filter { state.series.seriesID(forBook: $0.key) == nil }
+        case .books: return ungrouped
         case .series: return []
         }
     }
@@ -153,22 +151,25 @@ struct LibraryView: View {
     var body: some View {
         let sourceBooks = allBooks
         let sourceFiltered = state.displayBooks(from: sourceBooks).filter { sourceFilter.includes(isWenku: $0.isWenku) }
-        let books = sourceFiltered.filter { statusFilter.includes(state.bookStatus(for: $0)) }
-        let selectable = selectableBooks
+        let isActiveSearch = isSearching && !LibraryOrganizer.normalized(query).isEmpty
+        let books = isActiveSearch ? [] : sourceFiltered.filter { statusFilter.includes(state.bookStatus(for: $0)) }
+        let ungrouped = isActiveSearch ? [] : books.filter { state.series.seriesID(forBook: $0.key) == nil }
+        let selectable = selectableBooks(sourceFiltered: sourceFiltered, books: books, ungrouped: ungrouped, isActiveSearch: isActiveSearch)
+        let sortedSelectable = sorted(selectable, options: sortOptions)
         ScrollViewReader { browserScroll in
             List {
-                libraryListContent(sourceBooks: sourceBooks, sourceFiltered: sourceFiltered, books: books)
+                libraryListContent(sourceBooks: sourceBooks, sourceFiltered: sourceFiltered, books: books, ungrouped: ungrouped, sortedSelectable: sortedSelectable, isActiveSearch: isActiveSearch)
             }
             .libraryListStyle()
-            .modifier(LibraryDragSelectionModifier(books: sorted(selectable, options: sortOptions), actions: bookActions))
+            .modifier(LibraryDragSelectionModifier(books: sortedSelectable, actions: bookActions))
             .pageKeyboardActions(enabled: !bookActions.isSelecting && !bookActions.isDraggingSelection,
-                browseKeyboardActions(destinations: sorted(selectable, options: sortOptions).map(BrowseDestination.library),
+                browseKeyboardActions(destinations: sortedSelectable.map(BrowseDestination.library),
                     selectedID: keyboardSelectedID, select: keyboardSelect, read: browseReading,
                     search: { isSearching = true; searchFocusRequest += 1 },
                     scrollTo: { id in withAnimation { browserScroll.scrollTo(String(id.dropFirst("library:".count)), anchor: .center) } }))
             .overlay { libraryEmptyOrLoadingOverlay(sourceBooks: sourceBooks) }
             .safeAreaInset(edge: .bottom) {
-                if bookActions.isSelecting || bookActions.isDraggingSelection { LibrarySelectionBar(books: selectable, actions: bookActions) }
+                if bookActions.isSelecting || bookActions.isDraggingSelection { LibrarySelectionBar(books: sortedSelectable, actions: bookActions) }
             }
             .onValueChange(of: segment) { _, _ in bookActions.endSelection() }
             .compatScrollDismissesKeyboardInteractively()
@@ -179,8 +180,8 @@ struct LibraryView: View {
             .navigationBarTitleDisplayMode(isSearching ? .inline : .large)
             .modifier(ExclusiveToolbar(
                 useFirst: bookActions.isSelecting,
-                first: LibrarySelectionToolbar(books: selectable, actions: bookActions),
-                second: toolbarContent
+                first: LibrarySelectionToolbar(books: sortedSelectable, actions: bookActions),
+                second: toolbarContent(sourceBooks: sourceBooks, hasSelectableBooks: !sortedSelectable.isEmpty)
             ))
             .compatNavigationDestination(item: $readerTarget) { book in
                 LibraryReaderDestination(book: book)
@@ -326,7 +327,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func libraryListContent(sourceBooks: [LibraryBook], sourceFiltered: [LibraryBook], books: [LibraryBook]) -> some View {
+    private func libraryListContent(sourceBooks: [LibraryBook], sourceFiltered: [LibraryBook], books: [LibraryBook], ungrouped: [LibraryBook], sortedSelectable: [LibraryBook], isActiveSearch: Bool) -> some View {
         if shelfUpdates.isChecking || shelfUpdates.isBannerVisible {
             LibraryShelfUpdateBanner(store: shelfUpdates) {
                 shelfUpdates.isShowingDetails = true
@@ -341,8 +342,8 @@ struct LibraryView: View {
         }
         if sourceBooks.isEmpty {
             // 空状态放在 overlay 中显示；CompatUnavailable 作为 List 行时操作按钮会被压成细长色条。
-        } else if isSearching && !LibraryOrganizer.normalized(query).isEmpty {
-            searchResults(sourceFiltered)
+        } else if isActiveSearch {
+            searchResults(sourceFiltered, sortedMatches: sortedSelectable)
         } else {
             if statusFilter == .all || statusFilter == .reading {
                 let recent = recentBooks(in: books)
@@ -358,7 +359,6 @@ struct LibraryView: View {
             LibraryReadingStatusBar(selection: $statusFilter, counts: readingStatusCounts(in: sourceFiltered))
                 .libraryListRow()
             // 全部包含已归入系列的书；未分组只列出没有系列归属的书。
-            let ungrouped = books.filter { state.series.seriesID(forBook: $0.key) == nil }
             Picker("书库内容", selection: $segment) {
                 Text("全部 \(books.count)").tag(Segment.all)
                 Text("未分组 \(ungrouped.count)").tag(Segment.books)
@@ -366,16 +366,15 @@ struct LibraryView: View {
             }
             .pickerStyle(.segmented)
             .libraryListRow()
-            librarySegmentContent(books: books, ungrouped: ungrouped)
+            librarySegmentContent(books: books, sortedListedBooks: sortedSelectable)
         }
     }
 
     @ViewBuilder
-    private func librarySegmentContent(books: [LibraryBook], ungrouped: [LibraryBook]) -> some View {
+    private func librarySegmentContent(books: [LibraryBook], sortedListedBooks: [LibraryBook]) -> some View {
         switch segment {
         case .all, .books:
-            let listedBooks = segment == .all ? books : ungrouped
-            if listedBooks.isEmpty {
+            if sortedListedBooks.isEmpty {
                 sourceFilterMenu.libraryListRow()
                 emptyFilteredState
                     .padding(.top, 20)
@@ -387,14 +386,13 @@ struct LibraryView: View {
                     LibrarySortSummary(options: sortOptions) { state.setSortOptions($0, scope: nil) }
                 }
                 .libraryListRow()
-                let booksToShow = sorted(listedBooks, options: sortOptions)
                 if booksLayout == .grid {
-                    LibraryBooksGrid(books: booksToShow, actions: bookActions, open: open,
+                    LibraryBooksGrid(books: sortedListedBooks, actions: bookActions, open: open,
                                      isSelecting: bookActions.isSelecting || bookActions.isDraggingSelection,
                                      selectedKeys: bookActions.selectedKeys)
                         .libraryListRow()
                 } else {
-                    ForEach(booksToShow) { book in
+                    ForEach(sortedListedBooks) { book in
                         LibraryBookRow(book: book, actions: bookActions, open: open,
                                        isSelecting: bookActions.isSelecting || bookActions.isDraggingSelection,
                                        isSelected: bookActions.selectedKeys.contains(book.key),
@@ -500,9 +498,9 @@ struct LibraryView: View {
 
     /// 工具栏构建器本身不能写 if/else（iOS 16 才有 buildEither）。是否显示同步按钮在 ToolbarItem 的视图里判断。
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private func toolbarContent(sourceBooks: [LibraryBook], hasSelectableBooks: Bool) -> some ToolbarContent {
         syncToolbarItem
-        libraryTrailingToolbar
+        libraryTrailingToolbar(sourceBooks: sourceBooks, hasSelectableBooks: hasSelectableBooks)
     }
 
     @ToolbarContentBuilder
@@ -529,7 +527,7 @@ struct LibraryView: View {
     }
 
     @ToolbarContentBuilder
-    private var libraryTrailingToolbar: some ToolbarContent {
+    private func libraryTrailingToolbar(sourceBooks: [LibraryBook], hasSelectableBooks: Bool) -> some ToolbarContent {
         ToolbarItemGroup(placement: .compatTopBarTrailing) {
             Button {
                 withAnimation { isSearching.toggle() }
@@ -546,7 +544,7 @@ struct LibraryView: View {
             .accessibilityLabel("导入 TXT 或 EPUB")
             .disabled(importer.isBusy)
             Menu {
-                if !selectableBooks.isEmpty {
+                if hasSelectableBooks {
                     Button { bookActions.beginSelection() } label: {
                         Label("选择书籍", systemImage: "checklist")
                     }
@@ -554,9 +552,9 @@ struct LibraryView: View {
                 Button { isCreatingSeries = true; newSeriesName = "" } label: {
                     Label("新建系列", systemImage: "rectangle.stack.badge.plus")
                 }
-                if !allBooks.isEmpty {
+                if !sourceBooks.isEmpty {
                     Button {
-                        let changes = state.previewAutoOrganize(books: allBooks)
+                        let changes = state.previewAutoOrganize(books: sourceBooks)
                         if changes.isEmpty {
                             isShowingAutoOrganizeUpToDate = true
                         } else {
@@ -613,9 +611,8 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func searchResults(_ books: [LibraryBook]) -> some View {
+    private func searchResults(_ books: [LibraryBook], sortedMatches: [LibraryBook]) -> some View {
         sourceFilterMenu.libraryListRow()
-        let matches = books.filter { LibraryOrganizer.matches(title: $0.title, author: $0.author, query: query) }
         let storageMap = storageKeyBookMap(for: books)
         let titlesByStorageKey = storageMap.mapValues(\.title)
         let annotationHits = LibraryGlobalSearch.searchAnnotations(
@@ -629,7 +626,7 @@ struct LibraryView: View {
             bookTitlesByKey: titlesByStorageKey
         )
         let summaryParts = [
-            matches.isEmpty ? nil : "书籍 \(matches.count)",
+            sortedMatches.isEmpty ? nil : "书籍 \(sortedMatches.count)",
             annotationHits.isEmpty ? nil : "摘录与笔记 \(annotationHits.count)",
             bookmarkHits.isEmpty ? nil : "书签 \(bookmarkHits.count)",
         ].compactMap { $0 }
@@ -642,8 +639,8 @@ struct LibraryView: View {
         if summaryParts.isEmpty {
             CompatSearchUnavailable(text: query).libraryListRow()
         } else {
-            if !matches.isEmpty {
-                ForEach(sorted(matches, options: sortOptions)) { book in
+            if !sortedMatches.isEmpty {
+                ForEach(sortedMatches) { book in
                     LibraryBookRow(book: book, actions: bookActions, open: open,
                                    isSelecting: bookActions.isSelecting || bookActions.isDraggingSelection,
                                    isSelected: bookActions.selectedKeys.contains(book.key),
@@ -655,7 +652,7 @@ struct LibraryView: View {
                 Text("摘录与笔记")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(NoveliaStyle.ink)
-                    .padding(.top, matches.isEmpty ? 4 : 14)
+                    .padding(.top, sortedMatches.isEmpty ? 4 : 14)
                     .libraryListRow()
                 ForEach(annotationHits) { hit in
                     Button {
@@ -701,7 +698,7 @@ struct LibraryView: View {
                 Text("书签")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(NoveliaStyle.ink)
-                    .padding(.top, (matches.isEmpty && annotationHits.isEmpty) ? 4 : 14)
+                    .padding(.top, (sortedMatches.isEmpty && annotationHits.isEmpty) ? 4 : 14)
                     .libraryListRow()
                 ForEach(bookmarkHits) { hit in
                     Button {

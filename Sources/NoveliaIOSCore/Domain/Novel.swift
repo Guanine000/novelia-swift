@@ -403,27 +403,56 @@ public enum NovelCommentModeration {
         return elapsed >= 0 && elapsed < editWindow
     }
 
+    /// 共享日期解析与格式化器缓存，避免评论列表渲染或批量解码时反复创建昂贵的 Formatter 实例。
+    private final class DateFormatters: @unchecked Sendable {
+        static let shared = DateFormatters()
+        private let lock = NSLock()
+        private let fractionalISO: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return formatter
+        }()
+        private let plainISO: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter
+        }()
+        private let display: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            return formatter
+        }()
+
+        func parseISO8601(_ normalized: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            if let date = fractionalISO.date(from: normalized) { return date }
+            return plainISO.date(from: normalized)
+        }
+
+        func formatDisplay(_ date: Date, timeZone: TimeZone) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            if display.timeZone != timeZone {
+                display.timeZone = timeZone
+            }
+            return display.string(from: date)
+        }
+    }
+
     public static func createdDate(from text: String) -> Date? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalized = normalizeISO8601(trimmed)
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: normalized) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: normalized)
+        return DateFormatters.shared.parseISO8601(normalized)
     }
 
     /// 将服务端时间戳格式化为 `yyyy-MM-dd HH:mm:ss`；解析失败时原样返回。
     public static func displayTimestamp(from text: String, timeZone: TimeZone = .current) -> String {
         guard let date = createdDate(from: text) else { return text }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
+        return DateFormatters.shared.formatDisplay(date, timeZone: timeZone)
     }
 
     /// 兼容空格分隔、微秒/纳秒小数、短时区偏移（`+00`/`+0800`）与缺省时区（按 UTC 处理）。

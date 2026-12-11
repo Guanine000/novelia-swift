@@ -147,15 +147,30 @@ actor EdgeSpeechClient: CloudSpeechSynthesizing {
         request.setValue("muid=\(UUID().uuidString.replacingOccurrences(of: "-", with: ""));", forHTTPHeaderField: "Cookie")
         return request
     }
-    private static func timestamp(_ date: Date) -> String {
-        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(secondsFromGMT: 0)
+    private static let dateFormatterLock = NSLock()
+    private static let timestampFormatter: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
         format.dateFormat = "EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'"
-        return format.string(from: date)
+        return format
+    }()
+    private static let serverDateFormatter: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return format
+    }()
+    private static func timestamp(_ date: Date) -> String {
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
+        return timestampFormatter.string(from: date)
     }
     private static func serverDate(_ raw: String) -> Date? {
-        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(secondsFromGMT: 0)
-        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return format.date(from: raw)
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
+        return serverDateFormatter.date(from: raw)
     }
     private static func configuration(at date: Date) -> String {
         "X-Timestamp:\(timestamp(date))\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +

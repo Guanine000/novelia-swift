@@ -5,9 +5,14 @@ import ImageIO
 
 @MainActor
 final class ReaderBackgroundStore: ObservableObject {
+    private enum CachedImage {
+        case image(UIImage)
+        case missing
+    }
+
     static let shared = ReaderBackgroundStore()
     @Published private(set) var revision = 0
-    private var images: [String: UIImage] = [:]
+    private var images: [String: CachedImage] = [:]
     private let defaults: UserDefaults
     private let directory: URL
     init(defaults: UserDefaults = .standard, directory: URL? = nil) {
@@ -26,10 +31,19 @@ final class ReaderBackgroundStore: ObservableObject {
     func image(dark: Bool, landscape: Bool = false) -> UIImage? {
         guard mode(dark: dark) == "image" else { return nil }
         let cacheKey = "\(dark)-\(landscape)"
-        if let image = images[cacheKey] { return image }
-        let image = UIImage(contentsOfFile: imageURL(dark: dark, landscape: landscape).path)
-        images[cacheKey] = image
-        return image
+        if let cached = images[cacheKey] {
+            switch cached {
+            case .image(let image): return image
+            case .missing: return nil
+            }
+        }
+        if let image = UIImage(contentsOfFile: imageURL(dark: dark, landscape: landscape).path) {
+            images[cacheKey] = .image(image)
+            return image
+        }
+        // 缓存缺失结果，避免仅配置单向背景图时在横竖屏重绘期间反复于主线程读盘。
+        images[cacheKey] = .missing
+        return nil
     }
     func importImage(_ data: Data, dark: Bool, landscape: Bool = false) throws {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -44,7 +58,7 @@ final class ReaderBackgroundStore: ObservableObject {
         let url = imageURL(dark: dark, landscape: landscape)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try jpeg.write(to: url, options: .atomic)
-        images["\(dark)-\(landscape)"] = UIImage(cgImage: cg)
+        images["\(dark)-\(landscape)"] = .image(UIImage(cgImage: cg))
         setMode("image", dark: dark)
     }
     func restoreDefaultColor(dark: Bool) {
@@ -63,7 +77,7 @@ final class ReaderBackgroundStore: ObservableObject {
     func removeImage(dark: Bool, landscape: Bool = false) throws {
         let url = imageURL(dark: dark, landscape: landscape)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        images["\(dark)-\(landscape)"] = nil
+        images["\(dark)-\(landscape)"] = .missing
         defaults.set(Date(), forKey: key(dark, "updatedAt")); revision += 1
     }
 }

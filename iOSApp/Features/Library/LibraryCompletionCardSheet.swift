@@ -47,11 +47,15 @@ struct LibraryCompletionCardSheet: View {
         return days > 1 ? "\(durationText) · \(days) 天" : durationText
     }
 
-    private var recordDateText: String {
+    private static let recordDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy.MM.dd"
+        return formatter
+    }()
+
+    private var recordDateText: String {
         let date = readingStatus.lastReadAt ?? Date()
-        return formatter.string(from: date)
+        return Self.recordDateFormatter.string(from: date)
     }
 
     var body: some View {
