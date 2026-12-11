@@ -688,7 +688,7 @@ xcodebuild -project NoveliaIOS.xcodeproj -scheme NoveliaLegacy \
 scripts/check_both_targets.sh
 ```
 
-脚本用 `generic/platform=iOS Simulator` 和 `CODE_SIGNING_ALLOWED=NO` 依次编译 `Novelia`、`NoveliaLegacy`。前一个失败就不再编下一个，并以非 0 退出。这是日常检查，不打包 IPA。
+脚本用 `generic/platform=iOS Simulator` 和 `CODE_SIGNING_ALLOWED=NO` 依次编译 `Novelia`、`NoveliaLegacy`。前一个失败就不再编下一个，并以非 0 退出。若本机已存在与 `Package.resolved` 版本完全匹配的 SwiftPM 缓存（仓库 `.build` 或环境变量 `NOVELIA_SOURCE_PACKAGES`），脚本会自动附加 `-clonedSourcePackagesDirPath` 与 `-disableAutomaticPackageResolution` 走离线解析，避免网络/TLS 抖动导致解析失败；也支持向脚本透传额外的 `xcodebuild` 参数（如 `-derivedDataPath`）。这是日常检查，不打包 IPA。
 
 公开候选版构建同时指定 `--public-release --public-release-tag`，确保配套源码说明指向精确候选标签；参数和分发材料见 [本机构建与分发](docs/BUILD.md)。
 
