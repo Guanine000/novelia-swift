@@ -22,6 +22,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.7.1",
+          "buildVersion": "258",
+          "date": "2026-12-11",
+          "localizedDescription": "【iOS 17+ 主版 · 原生分页与竖排】1.7.1：新增论坛本地浏览记录与离线打开已缓存网络小说目录，升级 YueduCoreText 至 0.30.1，统一角色卡、朗读设置与开源许可页纸面卡片界面，优化评论展示与阅读缓存性能。",
+          "downloadURL": "https://github.com/Guanine000/novelia-swift/releases/download/v1.7.1/novelia-1.7.1-build258-unsigned.ipa",
+          "size": 16584025,
+          "sha256": "c71d92d6bdfaed2876904b02d6e85c2fadc64a595fca17507cbccd9d62aae5f9",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.7.0",
           "buildVersion": "257",
           "date": "2026-12-05",
@@ -47,6 +57,16 @@
       "tintColor": "#4A7C59",
       "category": "entertainment",
       "versions": [
+        {
+          "version": "1.7.1",
+          "buildVersion": "258",
+          "date": "2026-12-11",
+          "localizedDescription": "【iOS 15/16 兼容版 · Readium 分页】1.7.1：新增论坛本地浏览记录与离线打开已缓存网络小说目录，统一角色卡、朗读设置与开源许可页纸面卡片界面，优化评论展示、深色模式评论框与离线缓存性能。",
+          "downloadURL": "https://github.com/Guanine000/novelia-swift/releases/download/v1.7.1/novelia-1.7.1-build258-ios15-unsigned.ipa",
+          "size": 15360965,
+          "sha256": "199be47646ba5a34425c9342bd5f59feb89248927cea7796b239b17d5bdf791f",
+          "minOSVersion": "15.0"
+        },
         {
           "version": "1.7.0",
           "buildVersion": "257",
