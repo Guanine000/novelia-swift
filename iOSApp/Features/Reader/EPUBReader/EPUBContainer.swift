@@ -435,14 +435,39 @@ final class EPUBContainer {
         }
     }
 
+    /// 章节 HTML/CSS 预处理使用的固定正则，静态编译一次后由各章复用（NSRegularExpression 线程安全）。
+    private static let opacityRegex = try! NSRegularExpression(
+        pattern: "opacity\\s*:\\s*([0-9.]+)", options: [.caseInsensitive])
+    private static let scriptBlockRegex = try! NSRegularExpression(
+        pattern: "<script\\b[^>]*>[\\s\\S]*?</script\\s*>", options: [.caseInsensitive])
+    private static let scriptSelfClosingRegex = try! NSRegularExpression(
+        pattern: "<script\\b[^>]*/>", options: [.caseInsensitive])
+    private static let cssImportRegex = try! NSRegularExpression(
+        pattern: "@import\\s+(?:url\\(\\s*)?[\"']?([^\"')\\s;]+)")
+    private static let flexGridDisplayRegex = try! NSRegularExpression(
+        pattern: #"display\s*:\s*(?:-webkit-)?(?:inline-)?(?:flex|grid)\s*(?:!important\s*)?;?"#,
+        options: [.caseInsensitive])
+    private static let flexGridLayoutRegex = try! NSRegularExpression(
+        pattern: #"(?:flex(?:-(?:direction|wrap|basis|grow|shrink))?|justify-content|align-items|grid-[a-z-]+|gap)\s*:\s*[^;}]*;?"#,
+        options: [.caseInsensitive])
+    private static let unsupportedPositionRegex = try! NSRegularExpression(
+        pattern: #"(?<![\w-])position\s*:\s*(?:absolute|fixed|sticky|-webkit-sticky)\b"#,
+        options: [.caseInsensitive])
+    private static let eightDigitColorRegex = try! NSRegularExpression(
+        pattern: "#[0-9a-fA-F]{8}(?![0-9a-fA-F])|#[0-9a-fA-F]{4}(?![0-9a-fA-F])")
+    private static let textShadowRegex = try! NSRegularExpression(
+        pattern: "text-shadow\\s*:\\s*(#[0-9a-fA-F]{3,8}|rgba?\\([^)]*\\)|[a-zA-Z]+)[^;}]*;?")
+    private static let imageTagRegex = try! NSRegularExpression(
+        pattern: "<(?:img|image)\\b[^>]*>", options: [.caseInsensitive])
+    private static let imageSrcRegex = try! NSRegularExpression(
+        pattern: "(?:\\bsrc|xlink:href|\\bhref)\\s*=\\s*[\"']([^\"']+)[\"']", options: [.caseInsensitive])
+
     /// `opacity:X` → `color:rgba(r,g,b,X)`（颜色取当前主题正文色）。
     /// 引擎 parseColor 支持 rgba 第 4 分量，但不支持 opacity 属性与 8 位 hex。
     static func rewriteOpacity(in html: String, counter: inout Int,
                                rgb: (Int, Int, Int)) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: "opacity\\s*:\\s*([0-9.]+)", options: [.caseInsensitive]) else { return html }
         let ns = html as NSString
-        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        let matches = opacityRegex.matches(in: html, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return html }
         counter += matches.count
         var result = html
@@ -459,23 +484,21 @@ final class EPUBContainer {
     /// scripted-interactive 检查可通过；数量被记录，不静默。
     static func stripScripts(from html: String, counter: inout Int) -> String {
         var result = html
-        let blockRegex = try? NSRegularExpression(pattern: "<script\\b[^>]*>[\\s\\S]*?</script\\s*>", options: [.caseInsensitive])
-        let selfClosingRegex = try? NSRegularExpression(pattern: "<script\\b[^>]*/>", options: [.caseInsensitive])
-        if let blockRegex {
+        do {
             let ns = result as NSString
-            let matches = blockRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            let matches = scriptBlockRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
             if !matches.isEmpty {
                 counter += matches.count
-                result = blockRegex.stringByReplacingMatches(
+                result = scriptBlockRegex.stringByReplacingMatches(
                     in: result, range: NSRange(location: 0, length: ns.length), withTemplate: "")
             }
         }
-        if let selfClosingRegex {
+        do {
             let ns = result as NSString
-            let matches = selfClosingRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            let matches = scriptSelfClosingRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
             if !matches.isEmpty {
                 counter += matches.count
-                result = selfClosingRegex.stringByReplacingMatches(
+                result = scriptSelfClosingRegex.stringByReplacingMatches(
                     in: result, range: NSRange(location: 0, length: ns.length), withTemplate: "")
             }
         }
@@ -521,11 +544,8 @@ final class EPUBContainer {
         guard depth < 3 else { return nil }
         guard let data = await entryData(atPath: path),
               var css = String(data: data, encoding: .utf8) else { return nil }
-        guard let regex = try? NSRegularExpression(pattern: "@import\\s+(?:url\\(\\s*)?[\"']?([^\"')\\s;]+)") else {
-            return finish(css: css, aspectRatio: aspectRatio, mediaCounter: &mediaQueryRewriteCount)
-        }
         let ns = css as NSString
-        let matches = regex.matches(in: css, range: NSRange(location: 0, length: ns.length)).reversed()
+        let matches = Self.cssImportRegex.matches(in: css, range: NSRange(location: 0, length: ns.length)).reversed()
         for match in matches {
             let importedHref = ns.substring(with: match.range(at: 1))
             let importedPath = Self.isAbsoluteInPackage(importedHref)
@@ -550,15 +570,8 @@ final class EPUBContainer {
     /// 将 Flex/Grid 容器降级为普通块布局，并移除引擎不支持的布局属性。
     /// 子元素和内容保持不变，封面等内容可继续排版，只失去 Flex/Grid 对齐效果。
     static func rewriteUnsupportedFlexGrid(in text: String, counter: inout Int) -> String {
-        guard let displayRegex = try? NSRegularExpression(
-            pattern: #"display\s*:\s*(?:-webkit-)?(?:inline-)?(?:flex|grid)\s*(?:!important\s*)?;?"#,
-            options: [.caseInsensitive]),
-              let layoutRegex = try? NSRegularExpression(
-                pattern: #"(?:flex(?:-(?:direction|wrap|basis|grow|shrink))?|justify-content|align-items|grid-[a-z-]+|gap)\s*:\s*[^;}]*;?"#,
-                options: [.caseInsensitive]) else { return text }
-
         let ns = text as NSString
-        let displayMatches = displayRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let displayMatches = flexGridDisplayRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         var result = text
         for match in displayMatches.reversed() {
             guard let range = Range(match.range, in: result) else { continue }
@@ -567,7 +580,7 @@ final class EPUBContainer {
         counter += displayMatches.count
 
         let layoutNS = result as NSString
-        let layoutMatches = layoutRegex.matches(
+        let layoutMatches = flexGridLayoutRegex.matches(
             in: result, range: NSRange(location: 0, length: layoutNS.length))
         for match in layoutMatches.reversed() {
             guard let range = Range(match.range, in: result) else { continue }
@@ -580,25 +593,20 @@ final class EPUBContainer {
     /// 将 `position: absolute/fixed/sticky` 改为 `position: static`，元素回到普通流。
     /// 偏移量（top/bottom 等）对 static 元素不生效，保留原样；`relative` 引擎可接受，不改动。
     static func rewriteUnsupportedPositioning(in text: String, counter: inout Int) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: #"(?<![\w-])position\s*:\s*(?:absolute|fixed|sticky|-webkit-sticky)\b"#,
-            options: [.caseInsensitive]) else { return text }
         let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let matches = unsupportedPositionRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
         counter += matches.count
-        return regex.stringByReplacingMatches(
+        return unsupportedPositionRegex.stringByReplacingMatches(
             in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "position: static")
     }
 
     /// CSS4 #RGBA / #RRGGBBAA 转为引擎可解析的 rgba()。只匹配完整的颜色词，
     /// 避免把更长的十六进制串截断成颜色。
     static func rewriteEightDigitColors(in text: String) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: "#[0-9a-fA-F]{8}(?![0-9a-fA-F])|#[0-9a-fA-F]{4}(?![0-9a-fA-F])") else { return text }
         let ns = text as NSString
         var result = text
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+        for match in eightDigitColorRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
             let hex = String(ns.substring(with: match.range).dropFirst())
             let expanded = hex.count == 4
                 ? hex.map { "\($0)\($0)" }.joined()
@@ -622,12 +630,8 @@ final class EPUBContainer {
     /// `text-shadow: <颜色> ...` → `color: <颜色>;`（同规则内、原声明位置）。
     /// 无颜色分量的 text-shadow 直接删除（引擎不支持，删了也不丢正文）。
     static func rewriteTextShadow(in css: String, counter: inout Int) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: "text-shadow\\s*:\\s*(#[0-9a-fA-F]{3,8}|rgba?\\([^)]*\\)|[a-zA-Z]+)[^;}]*;?") else {
-            return css
-        }
         let ns = css as NSString
-        let matches = regex.matches(in: css, range: NSRange(location: 0, length: ns.length))
+        let matches = textShadowRegex.matches(in: css, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return css }
         counter += matches.count
         var result = css
@@ -765,19 +769,13 @@ final class EPUBContainer {
 
     /// 章节 HTML 中 `<img>`／SVG `<image>` 的原始 src（解码实体、按出现顺序去重）。
     static func imageSources(inChapterHTML html: String) -> [String] {
-        guard let tagRegex = try? NSRegularExpression(
-                  pattern: "<(?:img|image)\\b[^>]*>", options: [.caseInsensitive]),
-              let srcRegex = try? NSRegularExpression(
-                  pattern: "(?:\\bsrc|xlink:href|\\bhref)\\s*=\\s*[\"']([^\"']+)[\"']", options: [.caseInsensitive]) else {
-            return []
-        }
         var seen = Set<String>()
         var sources: [String] = []
         let nsHTML = html as NSString
-        for tagMatch in tagRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length)) {
+        for tagMatch in imageTagRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length)) {
             let tag = nsHTML.substring(with: tagMatch.range)
             let nsTag = tag as NSString
-            for srcMatch in srcRegex.matches(in: tag, range: NSRange(location: 0, length: nsTag.length)) {
+            for srcMatch in imageSrcRegex.matches(in: tag, range: NSRange(location: 0, length: nsTag.length)) {
                 let src = XMLValueParser.decodeEntities(nsTag.substring(with: srcMatch.range(at: 1)))
                 if seen.insert(src).inserted { sources.append(src) }
             }

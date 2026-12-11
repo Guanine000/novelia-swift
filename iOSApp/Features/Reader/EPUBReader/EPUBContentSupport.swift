@@ -53,20 +53,21 @@ enum EPUBImageDecoding {
 /// 避免 ReadiumCSS 的 XHTML 默认命名空间使其 svg 选择器失效。同时修正 SVG 属性大小写。
 /// 由 Readium 的资源映射注入，不修改原书；块布局仅用于可重排书籍。
 enum EPUBReadiumImageLayout {
+    private static let svgTokenRegex = try! NSRegularExpression(
+        pattern: #"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)\s*>|<[A-Za-z][\w:-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>"#,
+        options: [.caseInsensitive])
+    private static let svgAttributeRegex = try! NSRegularExpression(
+        pattern: #"\s+([\w:-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#)
+
     /// 部分转换器把 SVG 属性名转成小写。XHTML 按 XML 区分大小写，丢失 viewBox
     /// 后图片会按原始像素绘制并被 SVG 视口裁切。仅修正已知属性名，不重写尺寸或原书。
     static func normalizingSVGAttributes(inHTML html: String) -> String {
-        let tokens = try! NSRegularExpression(
-            pattern: #"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)\s*>|<[A-Za-z][\w:-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>"#,
-            options: [.caseInsensitive])
-        let attributes = try! NSRegularExpression(
-            pattern: #"\s+([\w:-]+)\s*=\s*(?:"[^"]*"|'[^']*')"#)
         let names = ["viewbox": "viewBox", "preserveaspectratio": "preserveAspectRatio"]
         var result = html as NSString
-        for token in tokens.matches(in: html, range: NSRange(location: 0, length: result.length)).reversed() {
+        for token in svgTokenRegex.matches(in: html, range: NSRange(location: 0, length: result.length)).reversed() {
             let tag = result.substring(with: token.range) as NSString
             guard tag.range(of: #"^<svg(?=\s|/?>)"#, options: [.regularExpression, .caseInsensitive]).location == 0 else { continue }
-            let matches = attributes.matches(in: tag as String, range: NSRange(location: 0, length: tag.length))
+            let matches = svgAttributeRegex.matches(in: tag as String, range: NSRange(location: 0, length: tag.length))
             var patched = tag
             for attribute in matches.reversed() {
                 let range = attribute.range(at: 1)
@@ -192,6 +193,10 @@ enum EPUBReadiumPageBackground {
 /// 使 Readium 下的表现与 YueduCoreText（排版前总会剥离脚本）不同。用户开启
 /// “禁用书内脚本”后，Readium 打开 EPUB 时按此处规则改写资源；Readium 自身注入的脚本不受影响。
 enum EPUBScriptRemoval {
+    private static let inlineEventHandlerRegex = try! NSRegularExpression(
+        pattern: "(<[A-Za-z][^>]*?)\\s+on[A-Za-z]+\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+        options: [.caseInsensitive])
+
     /// 是否为需要清空的脚本资源（按扩展名判断）。
     static func isScriptResource(path: String) -> Bool {
         let lower = path.lowercased()
@@ -208,14 +213,11 @@ enum EPUBScriptRemoval {
     static func removingScripts(fromHTML html: String) -> String {
         var discarded = 0
         var result = EPUBContainer.stripScripts(from: html, counter: &discarded)
-        guard let handler = try? NSRegularExpression(
-            pattern: "(<[A-Za-z][^>]*?)\\s+on[A-Za-z]+\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)",
-            options: [.caseInsensitive]) else { return result }
         // 一个标签可能有多个事件属性，每轮去掉每个标签中的一个，直到没有为止。
         while true {
             let range = NSRange(location: 0, length: (result as NSString).length)
-            guard handler.firstMatch(in: result, range: range) != nil else { break }
-            result = handler.stringByReplacingMatches(in: result, range: range, withTemplate: "$1")
+            guard inlineEventHandlerRegex.firstMatch(in: result, range: range) != nil else { break }
+            result = inlineEventHandlerRegex.stringByReplacingMatches(in: result, range: range, withTemplate: "$1")
         }
         return result
     }

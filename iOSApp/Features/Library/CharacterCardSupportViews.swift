@@ -309,11 +309,17 @@ struct CharacterPortraitImage: View {
     let name: String
     let compact: Bool
     var fits = false
+    @State private var loadedKey: String?
     @State private var image: UIImage?
     private var hash: String? { store.portrait(for: id, scope: scope)?.hash }
     private var maximumPixels: Int { compact ? 160 : 1_024 }
+    private var cacheKey: String? { hash.map { "\($0)#\(maximumPixels)" } }
     var body: some View {
-        let displayed = image ?? hash.flatMap { CharacterPortraitThumbnailCache.shared.image(hash: $0, maxPixels: maximumPixels) }
+        let displayed: UIImage? = {
+            guard let hash, let key = cacheKey else { return nil }
+            if loadedKey == key, let image { return image }
+            return CharacterPortraitThumbnailCache.shared.image(hash: hash, maxPixels: maximumPixels)
+        }()
         Group {
             if let displayed {
                 if fits { Image(uiImage: displayed).resizable().scaledToFit() }
@@ -332,26 +338,30 @@ struct CharacterPortraitImage: View {
             }
         }
         .clipped().accessibilityLabel("角色形象")
-        .task(id: hash) {
-            guard let hash else {
+        .task(id: cacheKey) {
+            guard let hash, let key = cacheKey else {
+                loadedKey = nil
                 image = nil
                 return
             }
             let maximum = maximumPixels
             if let cached = CharacterPortraitThumbnailCache.shared.image(hash: hash, maxPixels: maximum) {
+                loadedKey = key
                 image = cached
                 return
             }
+            loadedKey = nil
             image = nil
             guard let file = store.portraitFile(hash) else { return }
             let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let data = try? Data(contentsOf: file), FileContentHash.sha256(data) == hash else { return nil }
                 return CharacterPortraitCodec.thumbnailImage(data, maximumPixels: maximum)
             }.value
-            guard !Task.isCancelled, self.hash == hash else { return }
+            guard !Task.isCancelled, self.cacheKey == key else { return }
             if let decoded {
                 CharacterPortraitThumbnailCache.shared.store(decoded, hash: hash, maxPixels: maximum)
             }
+            loadedKey = key
             image = decoded
         }
     }

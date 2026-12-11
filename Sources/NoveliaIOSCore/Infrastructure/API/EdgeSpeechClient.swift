@@ -147,30 +147,42 @@ actor EdgeSpeechClient: CloudSpeechSynthesizing {
         request.setValue("muid=\(UUID().uuidString.replacingOccurrences(of: "-", with: ""));", forHTTPHeaderField: "Cookie")
         return request
     }
-    private static let dateFormatterLock = NSLock()
-    private static let timestampFormatter: DateFormatter = {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(secondsFromGMT: 0)
-        format.dateFormat = "EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'"
-        return format
-    }()
-    private static let serverDateFormatter: DateFormatter = {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(secondsFromGMT: 0)
-        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return format
-    }()
+    /// 共享日期格式化器缓存，避免高频语音合成请求反复创建 DateFormatter 并兼容严格并发检查。
+    private final class DateFormatters: @unchecked Sendable {
+        static let shared = DateFormatters()
+        private let lock = NSLock()
+        private let timestampFormatter: DateFormatter = {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.timeZone = TimeZone(secondsFromGMT: 0)
+            format.dateFormat = "EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'"
+            return format
+        }()
+        private let serverDateFormatter: DateFormatter = {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.timeZone = TimeZone(secondsFromGMT: 0)
+            format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            return format
+        }()
+
+        func timestamp(_ date: Date) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return timestampFormatter.string(from: date)
+        }
+
+        func serverDate(_ raw: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            return serverDateFormatter.date(from: raw)
+        }
+    }
     private static func timestamp(_ date: Date) -> String {
-        dateFormatterLock.lock()
-        defer { dateFormatterLock.unlock() }
-        return timestampFormatter.string(from: date)
+        DateFormatters.shared.timestamp(date)
     }
     private static func serverDate(_ raw: String) -> Date? {
-        dateFormatterLock.lock()
-        defer { dateFormatterLock.unlock() }
-        return serverDateFormatter.date(from: raw)
+        DateFormatters.shared.serverDate(raw)
     }
     private static func configuration(at date: Date) -> String {
         "X-Timestamp:\(timestamp(date))\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +

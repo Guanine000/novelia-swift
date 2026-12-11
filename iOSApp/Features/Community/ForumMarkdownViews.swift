@@ -458,27 +458,16 @@ private final class ForumMarkdownImageLoader: @unchecked Sendable {
 }
 
 /// 通过 ImageIO 直接按目标像素降采样解码，避免先将超高分辨率原图完整解出再重绘导致内存飙升。
+/// ImageIO 缩略图生成只缩小不放大，始终传入 maxPixel 上限也可避免属性缺失时绕过降采样。
 private func forumDisplayImage(_ data: Data, maxPixel: CGFloat) -> UIImage? {
     if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
-        let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
-        let longest = max(width, height)
-        if longest > Double(maxPixel) {
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel.rounded(.up)),
-                kCGImageSourceShouldCacheImmediately: true
-            ]
-            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                return UIImage(cgImage: cgImage)
-            }
-        } else if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixel.rounded(.up))),
             kCGImageSourceShouldCacheImmediately: true
-        ] as CFDictionary) {
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
             return UIImage(cgImage: cgImage)
         }
     }

@@ -148,6 +148,12 @@ actor OnlineChapterOfflineStore {
         try data.write(to: indexURL, options: .atomic)
     }
 
+    /// 索引加载或持久化失败时主动失效内存与磁盘副本，避免用残缺数据覆写索引或留下幽灵条目。
+    private func invalidateIndex() {
+        indexByID = nil
+        try? FileManager.default.removeItem(at: indexURL)
+    }
+
     /// 保存网络小说目录快照，供离线状态下在作品详情页与「离线章节」管理页直接打开目录。
     func saveCatalog(_ novel: Novel, account: String) throws {
         guard !novel.chapters.isEmpty else { return }
@@ -235,6 +241,7 @@ actor OnlineChapterOfflineStore {
         guard let index = try? loadIndexIfNeeded() else { return [] }
         return Set(index.values.lazy.filter { $0.account == account && $0.bookID == bookID }.map(\.chapterID))
     }
+    /// 返回指定账号的离线章节轻量清单（仅含元数据与字节数，不含章节正文；读正文请调用 `cached`/`chapter`）。
     func entries(account: String) throws -> [Entry] {
         let index = try loadIndexIfNeeded()
         return index.values
@@ -272,10 +279,15 @@ actor OnlineChapterOfflineStore {
         guard data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: path(id), options: .atomic)
-        var index = (try? loadIndexIfNeeded()) ?? [:]
-        index[id] = IndexRecord(entry: entry, fileBytes: data.count)
-        indexByID = index
-        try? persistIndex(index)
+        if var index = try? loadIndexIfNeeded() {
+            index[id] = IndexRecord(entry: entry, fileBytes: data.count)
+            indexByID = index
+            if (try? persistIndex(index)) == nil {
+                invalidateIndex()
+            }
+        } else {
+            invalidateIndex()
+        }
         if !book.chapters.isEmpty,
            !FileManager.default.fileExists(atPath: catalogPath(bookID: book.id, account: account).path) {
             try? saveCatalog(book, account: account)
@@ -300,8 +312,8 @@ actor OnlineChapterOfflineStore {
             index.removeValue(forKey: id)
         }
         indexByID = index
-        if !idsToRemove.isEmpty {
-            try? persistIndex(index)
+        if !idsToRemove.isEmpty, (try? persistIndex(index)) == nil {
+            invalidateIndex()
         }
         if let bookID {
             let catalog = catalogPath(bookID: bookID, account: account)

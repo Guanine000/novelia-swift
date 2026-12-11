@@ -83,6 +83,8 @@ struct ReaderView: View {
     @State private var visibleAnchor: String?
     @State private var returnAnchor: String?
     @State private var speechPosition: SpeechReadingPosition?
+    @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
+    @StateObject private var scrollRenderCache = OnlineScrollRenderCache()
 
     init(novel: Novel, startingAt: Int) {
         self.novel = novel
@@ -104,13 +106,8 @@ struct ReaderView: View {
     private var readerBackground: Color { appearance.background(system: systemColorScheme) }
     private var readerPrimaryText: Color { appearance.primaryText(system: systemColorScheme) }
     private var readerSecondaryText: Color { appearance.secondaryText(system: systemColorScheme) }
-    private var bookmarkIDs: Set<String> {
-        Set((try? JSONDecoder().decode([String].self, from: Data(bookmarkIDsJSON.utf8))) ?? [])
-    }
+    private var bookmarkIDs: Set<String> { bookmarkCache.ids(for: bookmarkIDsJSON) }
     private var isBookmarked: Bool { bookmarkIDs.contains(chapter.id) }
-    private var selectedTranslationParagraphs: [String]? { chapter.projected(settings.projection).selectedTranslation(source: translationSource) }
-    private var displayedTranslation: [String] { chapter.projected(settings.projection).displayedTranslation(source: translationSource) }
-    private var bilingualParagraphs: [NovelBilingualParagraph] { chapter.projected(settings.projection).bilingualParagraphs(source: translationSource) }
 
     var body: some View {
         Group {
@@ -428,15 +425,10 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var readerText: some View {
-        let pieces = scrollPieces(for: chapter)
-        let texts = pieces.flatMap(\.texts)
-        let ranges = ReaderTextRanges.sourceRanges(of: texts, in: texts.joined(separator: "\n\n"))
-        let imageURLs = pieces.compactMap(\.imageURL)
-        let missingTranslation = mode != .original && (texts.isEmpty || selectedTranslationParagraphs?.allSatisfy(\.isEmpty) == true) && imageURLs.isEmpty
+        let snapshot = renderSnapshot(for: chapter)
         LazyVStack(alignment: .leading, spacing: mode == .bilingual ? 35 : 15) {
-            if missingTranslation { unavailableTranslationMessage }
-            let layout = OnlineScrollLayout(pieces: pieces, ranges: ranges)
-            ForEach(layout.rows) { row in
+            if snapshot.missingTranslation { unavailableTranslationMessage }
+            ForEach(snapshot.layout.rows) { row in
                 switch row.kind {
                 case let .text(text, isOriginal, range):
                     if !text.isEmpty {
@@ -463,7 +455,7 @@ struct ReaderView: View {
                     }
                 case let .image(url):
                     OnlineIllustrationBlock(url: url, folded: foldIllustrations) {
-                        illustrationViewer = IllustrationViewerPresentation(urls: imageURLs, start: url)
+                        illustrationViewer = IllustrationViewerPresentation(urls: snapshot.imageURLs, start: url)
                     }
                 }
             }
@@ -493,36 +485,17 @@ struct ReaderView: View {
 
     /// 与当前显示模式/译源一致，字符偏移才能映射回正文。插图不进入正文偏移。
     private func displayedText(_ raw: NovelChapter) -> String {
-        scrollPieces(for: raw).flatMap(\.texts).joined(separator: "\n\n")
+        renderSnapshot(for: raw).joinedText
     }
 
-    private func scrollPieces(for raw: NovelChapter) -> [OnlineScrollPiece] {
-        // 插图标记在文字投影之前识别，避免简繁或标点处理改掉 `<图片>`。
-        let originals = raw.originalText.components(separatedBy: "\n\n")
-        let translations = raw.displayedTranslation(source: translationSource)
-        let count = mode == .original ? originals.count : max(originals.count, translations.count)
-        var pieces: [OnlineScrollPiece] = []
-        for index in 0..<count {
-            let original = originals.indices.contains(index) ? originals[index] : ""
-            if let url = ChapterIllustration.httpsURL(in: original) {
-                pieces.append(.image(url))
-                continue
-            }
-            let projectedOriginal = settings.projection.apply(original)
-            let projectedTranslation = settings.projection.apply(translations.indices.contains(index) ? translations[index] : "")
-            switch mode {
-            case .original:
-                pieces.append(.text(projectedOriginal, isOriginal: false))
-            case .translated:
-                pieces.append(.text(projectedTranslation, isOriginal: false))
-            case .bilingual:
-                let ordered = bilingualOrder.ordered(
-                    original: (text: projectedOriginal, isOriginal: true),
-                    translation: (text: projectedTranslation, isOriginal: false))
-                pieces.append(.bilingualPair(ordered))
-            }
-        }
-        return pieces
+    private func renderSnapshot(for raw: NovelChapter) -> OnlineScrollRenderSnapshot {
+        scrollRenderCache.snapshot(
+            for: raw,
+            mode: mode,
+            translationSource: translationSource,
+            bilingualOrder: bilingualOrder,
+            projection: settings.projection
+        )
     }
 
     private var speechHighlightRange: Range<Int>? {
@@ -533,25 +506,21 @@ struct ReaderView: View {
         // 自动跟读只在开关打开时滚动；「回到朗读处」按钮无视开关。
         if !force, !speech.settings.followsReadingPosition { return }
         guard let position = speechPosition, position.chapterIndex == chapterIndex else { return }
-        let text = displayedText(chapter)
-        let pieces = scrollPieces(for: chapter).flatMap(\.texts)
-        let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
-        guard let index = ranges.firstIndex(where: { $0?.contains(position.currentOffset) == true }),
-              let range = ranges[index] else { return }
-        let chunks = ReaderTextChunker.chunks(pieces[index], maximumCharacters: 200)
-        let localRanges = ReaderTextRanges.sourceRanges(of: chunks, in: pieces[index])
+        let snapshot = renderSnapshot(for: chapter)
+        guard let index = snapshot.ranges.firstIndex(where: { $0?.contains(position.currentOffset) == true }),
+              let range = snapshot.ranges[index] else { return }
+        let chunks = ReaderTextChunker.chunks(snapshot.texts[index], maximumCharacters: 200)
+        let localRanges = ReaderTextRanges.sourceRanges(of: chunks, in: snapshot.texts[index])
         guard let chunk = localRanges.compactMap({ $0 }).first(where: { $0.contains(position.currentOffset - range.lowerBound) }) else { return }
         proxy.scrollTo("text-offset-\(range.lowerBound + chunk.lowerBound)", anchor: .center)
     }
 
     private func scrollToFind(_ proxy: ScrollViewProxy, offset: Int) {
-        let text = displayedText(chapter)
-        let pieces = scrollPieces(for: chapter).flatMap(\.texts)
-        let ranges = ReaderTextRanges.sourceRanges(of: pieces, in: text)
-        guard let index = ranges.firstIndex(where: { $0?.contains(offset) == true }),
-              let range = ranges[index] else { return }
-        let chunks = ReaderTextChunker.chunks(pieces[index], maximumCharacters: 200)
-        let localRanges = ReaderTextRanges.sourceRanges(of: chunks, in: pieces[index])
+        let snapshot = renderSnapshot(for: chapter)
+        guard let index = snapshot.ranges.firstIndex(where: { $0?.contains(offset) == true }),
+              let range = snapshot.ranges[index] else { return }
+        let chunks = ReaderTextChunker.chunks(snapshot.texts[index], maximumCharacters: 200)
+        let localRanges = ReaderTextRanges.sourceRanges(of: chunks, in: snapshot.texts[index])
         guard let chunk = localRanges.compactMap({ $0 }).first(where: { $0.contains(offset - range.lowerBound) }) else { return }
         proxy.scrollTo("text-offset-\(range.lowerBound + chunk.lowerBound)", anchor: .center)
     }
@@ -778,6 +747,97 @@ private struct OnlineScrollLayout {
     }
 }
 
+private struct OnlineScrollRenderSnapshot {
+    let texts: [String]
+    let joinedText: String
+    let ranges: [Range<Int>?]
+    let imageURLs: [URL]
+    let layout: OnlineScrollLayout
+    let missingTranslation: Bool
+}
+
+/// 在线滚动阅读的派生快照缓存：避免朗读高亮、工具栏显隐或滚动更新时重复做整章投影、拆段与布局计算。
+@MainActor
+private final class OnlineScrollRenderCache: ObservableObject {
+    private struct Key: Equatable {
+        let chapter: NovelChapter
+        let mode: ReaderMode
+        let translationSource: NovelTranslationSource
+        let bilingualOrder: ReaderBilingualOrder
+        let projection: ReadingTextProjection
+    }
+
+    private var cachedKey: Key?
+    private var cachedSnapshot: OnlineScrollRenderSnapshot?
+
+    func snapshot(for raw: NovelChapter, mode: ReaderMode, translationSource: NovelTranslationSource,
+                  bilingualOrder: ReaderBilingualOrder, projection: ReadingTextProjection) -> OnlineScrollRenderSnapshot {
+        let key = Key(chapter: raw, mode: mode, translationSource: translationSource,
+                      bilingualOrder: bilingualOrder, projection: projection)
+        if cachedKey == key, let cachedSnapshot {
+            return cachedSnapshot
+        }
+        // 插图标记在文字投影之前识别，避免简繁或标点处理改掉 `<图片>`。
+        let originals = raw.originalText.components(separatedBy: "\n\n")
+        let translations = raw.displayedTranslation(source: translationSource)
+        let count = mode == .original ? originals.count : max(originals.count, translations.count)
+        var pieces: [OnlineScrollPiece] = []
+        pieces.reserveCapacity(count)
+        for index in 0..<count {
+            let original = originals.indices.contains(index) ? originals[index] : ""
+            if let url = ChapterIllustration.httpsURL(in: original) {
+                pieces.append(.image(url))
+                continue
+            }
+            let projectedOriginal = projection.apply(original)
+            let projectedTranslation = projection.apply(translations.indices.contains(index) ? translations[index] : "")
+            switch mode {
+            case .original:
+                pieces.append(.text(projectedOriginal, isOriginal: false))
+            case .translated:
+                pieces.append(.text(projectedTranslation, isOriginal: false))
+            case .bilingual:
+                let ordered = bilingualOrder.ordered(
+                    original: (text: projectedOriginal, isOriginal: true),
+                    translation: (text: projectedTranslation, isOriginal: false))
+                pieces.append(.bilingualPair(ordered))
+            }
+        }
+        let texts = pieces.flatMap(\.texts)
+        let joinedText = texts.joined(separator: "\n\n")
+        let ranges = ReaderTextRanges.sourceRanges(of: texts, in: joinedText)
+        let imageURLs = pieces.compactMap(\.imageURL)
+        let selectedEmpty = raw.selectedTranslation(source: translationSource)?.allSatisfy { projection.apply($0).isEmpty } == true
+        let missingTranslation = mode != .original && (texts.isEmpty || selectedEmpty) && imageURLs.isEmpty
+        let snapshot = OnlineScrollRenderSnapshot(
+            texts: texts,
+            joinedText: joinedText,
+            ranges: ranges,
+            imageURLs: imageURLs,
+            layout: OnlineScrollLayout(pieces: pieces, ranges: ranges),
+            missingTranslation: missingTranslation
+        )
+        cachedKey = key
+        cachedSnapshot = snapshot
+        return snapshot
+    }
+}
+
+/// 书签 JSON 解码缓存：避免视图每次重绘都在主线程重复解析 AppStorage 中的书签集合。
+@MainActor
+private final class OnlineBookmarkIDCache: ObservableObject {
+    private var lastJSON: String?
+    private var lastIDs: Set<String> = []
+
+    func ids(for json: String) -> Set<String> {
+        if lastJSON == json { return lastIDs }
+        let decoded = Set((try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? [])
+        lastJSON = json
+        lastIDs = decoded
+        return decoded
+    }
+}
+
 private struct OnlineIllustrationBlock: View {
     let url: URL
     let folded: Bool
@@ -986,6 +1046,7 @@ private struct OnlinePagedReader: View {
     @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
     @State private var lastRecordedChapter: Int?
+    @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
 
     init(novel: Novel, chapterIndex: Binding<Int>) {
         self.novel = novel
@@ -997,9 +1058,7 @@ private struct OnlinePagedReader: View {
     private var bilingualOrder: ReaderBilingualOrder { ReaderBilingualOrder(rawValue: bilingualOrderRaw) ?? .originalFirst }
     private var mode: ReaderMode { ReaderMode(rawValue: modeRaw) ?? .bilingual }
     private var translationSource: NovelTranslationSource { NovelTranslationSource(rawValue: translationSourceRaw) ?? .gpt }
-    private var bookmarkIDs: Set<String> {
-        Set((try? JSONDecoder().decode([String].self, from: Data(bookmarkIDsJSON.utf8))) ?? [])
-    }
+    private var bookmarkIDs: Set<String> { bookmarkCache.ids(for: bookmarkIDsJSON) }
     private var currentChapterID: String? {
         novel.chapters.indices.contains(chapterIndex) ? novel.chapters[chapterIndex].id : nil
     }

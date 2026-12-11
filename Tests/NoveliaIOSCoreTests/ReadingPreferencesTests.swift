@@ -385,9 +385,15 @@ final class OfflineChapterTests: XCTestCase {
         XCTAssertEqual(rebuiltIDs, ["c1", "c2"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: indexFile.path))
 
+        // 模拟索引文件损坏：写入无效 JSON 后，新实例应自动忽略坏索引并从单章文件重建。
+        try Data("not-json".utf8).write(to: indexFile, options: .atomic)
+        let recovered = OnlineChapterOfflineStore(directory: directory)
+        let recoveredIDs = await recovered.cachedChapterIDs(bookID: book.id, account: "alice")
+        XCTAssertEqual(recoveredIDs, ["c1", "c2"])
+
         // 清理后索引与磁盘同步移除。
-        try await reopened.remove(account: "alice", bookID: book.id)
-        let afterRemoveIDs = await reopened.cachedChapterIDs(bookID: book.id, account: "alice")
+        try await recovered.remove(account: "alice", bookID: book.id)
+        let afterRemoveIDs = await recovered.cachedChapterIDs(bookID: book.id, account: "alice")
         XCTAssertTrue(afterRemoveIDs.isEmpty)
         let reloadedAfterRemove = OnlineChapterOfflineStore(directory: directory)
         let persistedEntries = try await reloadedAfterRemove.entries(account: "alice")

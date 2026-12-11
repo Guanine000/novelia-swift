@@ -85,16 +85,23 @@ extension EPUBContainer {
         return entries
     }
 
+    private static let fallbackTOCHeadingRegex = try! NSRegularExpression(
+        pattern: "^(?:序章|序幕|プロローグ|Prologue|第\\s*[0-9０-９一二三四五六七八九十百]+\\s*(?:章|话|話|节|節|回|幕)|终章|終章|尾声|後日譚|后日谈|终幕|終幕|エピローグ|Epilogue)",
+        options: [.caseInsensitive])
+    private static let paragraphTextRegex = try! NSRegularExpression(
+        pattern: "<p\\b[^>]*>([\\s\\S]*?)</p>", options: [.caseInsensitive])
+    private static let navTOCAnchorRegex = try! NSRegularExpression(
+        pattern: "<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>")
+    private static let navTOCStructureTagRegex = try! NSRegularExpression(
+        pattern: "<(/?)(ol|ul|li)\\b[^>]*>", options: [.caseInsensitive])
+
     /// 备用目录候选：章节 XHTML 中形如「序章／第N章／终章／Epilogue」的段落标题，按出现顺序。
     /// 章节内可能出现类似后续标题的例子或链接，调用方每个章节只取第一个未用过的标题。
     /// YueduCoreText 与 Readium 阅读器共用此规则。
     static func fallbackTOCHeadings(inChapterHTML html: String) -> [String] {
-        guard let headingPattern = try? NSRegularExpression(
-            pattern: "^(?:序章|序幕|プロローグ|Prologue|第\\s*[0-9０-９一二三四五六七八九十百]+\\s*(?:章|话|話|节|節|回|幕)|终章|終章|尾声|後日譚|后日谈|终幕|終幕|エピローグ|Epilogue)",
-            options: [.caseInsensitive]) else { return [] }
         return paragraphTexts(in: html).compactMap { paragraph in
             let range = NSRange(paragraph.startIndex..., in: paragraph)
-            guard headingPattern.firstMatch(in: paragraph, range: range) != nil else { return nil }
+            guard fallbackTOCHeadingRegex.firstMatch(in: paragraph, range: range) != nil else { return nil }
             let title = paragraph
                 .replacingOccurrences(of: "[\\s　]+", with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,10 +110,8 @@ extension EPUBContainer {
     }
 
     private static func paragraphTexts(in html: String) -> [String] {
-        guard let regex = try? NSRegularExpression(
-            pattern: "<p\\b[^>]*>([\\s\\S]*?)</p>", options: [.caseInsensitive]) else { return [] }
         let ns = html as NSString
-        return regex.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+        return paragraphTextRegex.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { match in
             var text = ns.substring(with: match.range(at: 1))
                 .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
             text = XMLValueParser.decodeEntities(text)
@@ -157,20 +162,16 @@ extension EPUBContainer {
            let navEnd = html.range(of: "</nav>", range: navStart.upperBound..<html.endIndex) {
             block = String(html[navStart.lowerBound..<navEnd.upperBound])
         }
-        guard let anchorRegex = try? NSRegularExpression(
-            pattern: "<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>") else {
-            return []
-        }
         // 层级 = 包含该锚点的外层 <li> 中本身带链接的个数。只有标题文字、没有链接的
         // 分组（<li><span>第一卷</span><ol>…）不计层级，避免把其子项挂到前一个兄弟条目下。
-        let structureTags = (try? NSRegularExpression(pattern: "<(/?)(ol|ul|li)\\b[^>]*>", options: [.caseInsensitive]))?
-            .matches(in: block, range: NSRange(location: 0, length: (block as NSString).length)) ?? []
+        let structureTags = navTOCStructureTagRegex
+            .matches(in: block, range: NSRange(location: 0, length: (block as NSString).length))
         var result: [(String, String, Int)] = []
         let ns = block as NSString
         var tagCursor = 0
         var itemHasLink: [Bool] = []
         var listItemCounts: [Int] = []
-        for match in anchorRegex.matches(in: block, range: NSRange(location: 0, length: ns.length)) {
+        for match in navTOCAnchorRegex.matches(in: block, range: NSRange(location: 0, length: ns.length)) {
             while tagCursor < structureTags.count, structureTags[tagCursor].range.location < match.range.location {
                 let tag = structureTags[tagCursor]
                 let closing = tag.range(at: 1).length > 0
@@ -331,12 +332,13 @@ enum XMLValueParser {
         return result
     }
 
+    private static let attributeRegex = try! NSRegularExpression(
+        pattern: "([\\w:-]+)\\s*=\\s*[\"']([^\"']*)[\"']")
+
     private static func attributes(of tag: String) -> [String: String] {
-        guard let regex = try? NSRegularExpression(
-            pattern: "([\\w:-]+)\\s*=\\s*[\"']([^\"']*)[\"']") else { return [:] }
         let ns = tag as NSString
         var result: [String: String] = [:]
-        for match in regex.matches(in: tag, range: NSRange(location: 0, length: ns.length)) {
+        for match in attributeRegex.matches(in: tag, range: NSRange(location: 0, length: ns.length)) {
             let key = ns.substring(with: match.range(at: 1)).lowercased()
             result[key] = decodeEntities(ns.substring(with: match.range(at: 2)))
         }

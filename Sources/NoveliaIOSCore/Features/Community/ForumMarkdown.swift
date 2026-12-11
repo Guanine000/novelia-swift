@@ -27,9 +27,17 @@ func isLocalForumURL(_ url: URL, postID: Int64, configuration: APIConfiguration 
     return destination.postID == postID
 }
 
+private enum ForumMarkdownRegex {
+    static let spoilerLink = try! NSRegularExpression(pattern: "\\[((?:!!!!|!!))([^\\]]+?)\\1\\]\\(([^)]+)\\)")
+    static let inlineCode = try! NSRegularExpression(pattern: "(?<!`)(`+)(?!`)[\\s\\S]*?(?<!`)\\1(?!`)")
+    static let commentSpoiler = try! NSRegularExpression(pattern: "!!!!([\\s\\S]+?)!!!!")
+    static let strikethrough = try! NSRegularExpression(pattern: "~~([\\s\\S]+?)~~")
+    static let svgViewBox = try! NSRegularExpression(pattern: #"\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)')"#, options: .caseInsensitive)
+}
+
 func forumSpoilerMarkdown(_ markdown: String) -> String {
     // 链接文字被标为剧透时，将整个链接保留在可揭示的范围内。
-    guard let links = try? NSRegularExpression(pattern: "\\[((?:!!!!|!!))([^\\]]+?)\\1\\]\\(([^)]+)\\)") else { return markdown }
+    let links = ForumMarkdownRegex.spoilerLink
     let source = markdown as NSString
     let codeRanges = forumInlineCodeRanges(markdown)
     let result = NSMutableString(string: markdown)
@@ -44,8 +52,7 @@ func forumSpoilerMarkdown(_ markdown: String) -> String {
 }
 
 func forumInlineCodeRanges(_ markdown: String) -> [NSRange] {
-    let code = try? NSRegularExpression(pattern: "(?<!`)(`+)(?!`)[\\s\\S]*?(?<!`)\\1(?!`)")
-    return code?.matches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown)).map(\.range) ?? []
+    ForumMarkdownRegex.inlineCode.matches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown)).map(\.range)
 }
 
 func forumSpoilerMatches(_ markdown: String, pattern: NSRegularExpression) -> [NSTextCheckingResult] {
@@ -95,9 +102,8 @@ enum ForumMarkdownMode {
 }
 
 func forumCommentMarkdownForSubmission(_ markdown: String) -> String {
-    guard let regex = try? NSRegularExpression(pattern: "!!!!([\\s\\S]+?)!!!!") else { return markdown }
     let range = NSRange(markdown.startIndex..., in: markdown)
-    return regex.stringByReplacingMatches(in: markdown, range: range, withTemplate: "!!$1!!")
+    return ForumMarkdownRegex.commentSpoiler.stringByReplacingMatches(in: markdown, range: range, withTemplate: "!!$1!!")
 }
 
 enum ForumNoticeDestination: Hashable {
@@ -285,9 +291,7 @@ func forumInlineAttributes(_ input: String) throws -> AttributedString {
     // 为 Foundation 解析器保留完整的 Markdown 链接。
     let text = input.replacingOccurrences(of: "\\[~~([^\\]]+?)~~\\]\\(([^)]+)\\)", with: "~~[$1]($2)~~", options: .regularExpression)
         .replacingOccurrences(of: "</?(?:del|s|strike)>", with: "~~", options: [.regularExpression, .caseInsensitive])
-    guard let expression = try? NSRegularExpression(pattern: "~~([\\s\\S]+?)~~") else {
-        return try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-    }
+    let expression = ForumMarkdownRegex.strikethrough
     let source = text as NSString
     var result = AttributedString()
     var cursor = 0
@@ -741,9 +745,7 @@ private func forumSVGDimensionAttribute(_ name: String, in tag: String) -> CGFlo
 }
 
 private func forumSVGViewBoxSize(in tag: String) -> CGSize? {
-    let pattern = #"\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)') "#.trimmingCharacters(in: .whitespaces)
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-          let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
+    guard let match = ForumMarkdownRegex.svgViewBox.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
     let valueRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
     guard let range = Range(valueRange, in: tag) else { return nil }
     let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
