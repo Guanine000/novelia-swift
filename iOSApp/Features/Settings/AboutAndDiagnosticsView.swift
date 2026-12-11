@@ -327,81 +327,263 @@ private struct ThirdPartyLicensesView: View {
     ]
 
     var body: some View {
-        List {
-            Section("本应用") {
-                Text("本项目自有源代码和项目文档采用 GNU GPL-3.0-only。该许可允许用户复制、修改和再分发；本软件不提供任何担保。")
-                NavigationLink("GNU GPL-3.0-only 完整文本") {
-                    licenseText("GPL-3.0-only.txt", title: "GNU GPL-3.0-only")
-                }
-                Text("本项目是参考 GPL-3.0-only 安卓客户端 nobYoQ/novelia 制作的 Swift iOS 移植版本，包含 iOS 平台实现及后续修改。上游版权声明：Copyright (C) 2026 Novelia Android contributors. 本 iOS 移植及新增部分：Copyright (C) 2026 Novelia iOS contributors。修改版本日期：\(Self.modifiedDate)。")
-                Link("查看公开项目仓库", destination: URL(string: "https://github.com/Guanine000/novelia-swift")!)
-                Text("对应源码及第三方许可材料由分发者随本构建提供，或在配套源码说明中注明下载地址。公开项目仓库可能不包含私密测试构建，请按安装包版本和构建号获取配套材料。")
-            }
-            Section {
-                #if NOVELIA_READIUM_ONLY
-                Text("本应用使用的第三方软件、数据及其原始许可文本。此 iOS 15 版本使用 Readium 分页，不包含 YueduCoreText。简繁词表为 OpenCC 词典的修改版本。")
-                #else
-                Text("本应用使用的第三方软件、数据及其原始许可文本。YueduCoreText 的 NOTICE 包含 Unicode License v3；简繁词表为 OpenCC 词典的修改版本。")
-                #endif
-            }
-            Section("依赖") {
-                ForEach(packages, id: \.name) { package in
-                    NavigationLink {
-                        licenseText(package.file, title: package.name)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(package.name)
-                            Text("\(package.version) · \(package.license)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                appLicenseCard
+
+                MeSectionFooter(
+                    text: "对应源码及第三方许可材料由分发者随本构建提供，或在配套源码说明中注明下载地址。公开项目仓库可能不包含私密测试构建，请按安装包版本和构建号获取配套材料。"
+                )
+
+                MeCardSection(title: "第三方依赖（\(packages.count)）") {
+                    ForEach(Array(packages.enumerated()), id: \.element.name) { index, package in
+                        if index > 0 {
+                            licenseRowDivider
                         }
+                        NavigationLink {
+                            licenseText(package.file, title: package.name)
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(package.name)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(NoveliaStyle.ink)
+                                    Text("v\(package.version)")
+                                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                                        .foregroundStyle(NoveliaStyle.muted)
+                                }
+                                Spacer(minLength: 8)
+                                Text(package.license)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(NoveliaStyle.brandGreen)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(NoveliaStyle.brandGreen.opacity(0.11), in: Capsule())
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(NoveliaStyle.muted.opacity(0.45))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-            }
-            Section("附加声明") {
-                NavigationLink {
-                    licenseText("ECH-native.txt", title: "NoveliaECH 许可")
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("NoveliaECH 原生传输库许可")
-                        Text("移植自 Novelia 安卓版（nobYoQ/novelia）的 native/ech · GPL-3.0-only")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Link("查看安卓 ECH 源码（fa93eef）", destination: URL(string: "https://github.com/nobYoQ/novelia/tree/fa93eef2508cfc9830db76842c8db82af6908e68/native/ech")!)
-                NavigationLink("Zip 内嵌 MiniZip / Info-ZIP 许可") {
-                    licenseText("Zip-MiniZip-NOTICE.txt", title: "MiniZip / Info-ZIP")
-                }
-                #if !NOVELIA_READIUM_ONLY
-                NavigationLink("YueduCoreText NOTICE / Unicode License v3") {
-                    licenseText("YueduCoreText-NOTICE.txt", title: "附加声明")
-                }
-                Link("YueduCoreText 0.30.1 对应源码", destination: URL(string: "https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377")!)
+
+                #if NOVELIA_READIUM_ONLY
+                MeSectionFooter(text: "本应用使用的第三方软件、数据及其原始许可文本。此 iOS 15 版本使用 Readium 分页，不包含 YueduCoreText。简繁词表为 OpenCC 词典的修改版本。")
+                #else
+                MeSectionFooter(text: "本应用使用的第三方软件、数据及其原始许可文本。YueduCoreText 的 NOTICE 包含 Unicode License v3；简繁词表为 OpenCC 词典的修改版本。")
                 #endif
-                Text("CryptoSwift 许可要求的致谢")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("This product includes software developed by the \"Marcin Krzyzanowski\" (http://krzyzanowskim.com/).")
-                    .font(.footnote)
-            }
-            Section("Readium 随附字体与脚本") {
-                ForEach(readiumAssets, id: \.file) { asset in
-                    NavigationLink(asset.name) {
-                        licenseText(asset.file, title: asset.name)
+
+                MeCardSection(title: "附加声明") {
+                    NavigationLink {
+                        licenseText("ECH-native.txt", title: "NoveliaECH 许可")
+                    } label: {
+                        MeNavigationRow(
+                            title: "NoveliaECH 原生传输库许可",
+                            subtitle: "移植自 Novelia 安卓版（nobYoQ/novelia）的 native/ech · GPL-3.0-only",
+                            systemImage: "network.badge.shield.half.filled",
+                            iconTint: Color.teal
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    MeRowDivider()
+
+                    Link(destination: URL(string: "https://github.com/nobYoQ/novelia/tree/fa93eef2508cfc9830db76842c8db82af6908e68/native/ech")!) {
+                        externalLinkRow(
+                            title: "查看安卓 ECH 源码（fa93eef）",
+                            systemImage: "arrow.up.forward.app",
+                            iconTint: Color.indigo
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    MeRowDivider()
+
+                    NavigationLink {
+                        licenseText("Zip-MiniZip-NOTICE.txt", title: "MiniZip / Info-ZIP")
+                    } label: {
+                        MeNavigationRow(
+                            title: "Zip 内嵌 MiniZip / Info-ZIP 许可",
+                            systemImage: "doc.zipper",
+                            iconTint: Color.orange
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    #if !NOVELIA_READIUM_ONLY
+                    MeRowDivider()
+
+                    NavigationLink {
+                        licenseText("YueduCoreText-NOTICE.txt", title: "附加声明")
+                    } label: {
+                        MeNavigationRow(
+                            title: "YueduCoreText NOTICE / Unicode License v3",
+                            systemImage: "text.book.closed",
+                            iconTint: NoveliaStyle.brandGreen
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    MeRowDivider()
+
+                    Link(destination: URL(string: "https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377")!) {
+                        externalLinkRow(
+                            title: "YueduCoreText 0.30.1 对应源码",
+                            systemImage: "chevron.left.forwardslash.chevron.right",
+                            iconTint: Color.blue
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    #endif
+
+                    MeRowDivider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("CryptoSwift 许可要求的致谢")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.muted)
+                        Text("This product includes software developed by the \"Marcin Krzyzanowski\" (http://krzyzanowskim.com/).")
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(NoveliaStyle.ink.opacity(0.85))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(NoveliaStyle.paper.opacity(0.7), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                    }
+                    .padding(14)
+                }
+
+                MeCardSection(title: "Readium 随附字体与脚本") {
+                    ForEach(Array(readiumAssets.enumerated()), id: \.element.file) { index, asset in
+                        if index > 0 {
+                            licenseRowDivider
+                        }
+                        NavigationLink {
+                            licenseText(asset.file, title: asset.name)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(asset.name)
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(NoveliaStyle.muted.opacity(0.45))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("开源许可")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var appLicenseCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    MeIconBadge(systemImage: "checkmark.seal.fill", tint: NoveliaStyle.brandGreen)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("GNU GPL-3.0-only")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        Text("修改版本日期：\(Self.modifiedDate)")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                    Spacer()
+                }
+
+                Text("本项目自有源代码和项目文档采用 GNU GPL-3.0-only。该许可允许用户复制、修改和再分发；本软件不提供任何担保。")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(NoveliaStyle.ink)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("本项目是参考 GPL-3.0-only 安卓客户端 nobYoQ/novelia 制作的 Swift iOS 移植版本，包含 iOS 平台实现及后续修改。上游版权声明：Copyright (C) 2026 Novelia Android contributors. 本 iOS 移植及新增部分：Copyright (C) 2026 Novelia iOS contributors。修改版本日期：\(Self.modifiedDate)。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+
+            Rectangle()
+                .fill(NoveliaStyle.hairline)
+                .frame(height: 0.75)
+
+            NavigationLink {
+                licenseText("GPL-3.0-only.txt", title: "GNU GPL-3.0-only")
+            } label: {
+                MeNavigationRow(
+                    title: "GNU GPL-3.0-only 完整文本",
+                    systemImage: "doc.text",
+                    iconTint: NoveliaStyle.brandGreen
+                )
+            }
+            .buttonStyle(.plain)
+
+            MeRowDivider()
+
+            Link(destination: URL(string: "https://github.com/Guanine000/novelia-swift")!) {
+                externalLinkRow(
+                    title: "查看公开项目仓库",
+                    systemImage: "safari",
+                    iconTint: Color.blue
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+    }
+
+    private var licenseRowDivider: some View {
+        Rectangle()
+            .fill(NoveliaStyle.hairline)
+            .frame(height: 0.75)
+            .padding(.leading, 14)
+    }
+
+    private func externalLinkRow(title: String, systemImage: String, iconTint: Color) -> some View {
+        HStack(spacing: 12) {
+            MeIconBadge(systemImage: systemImage, tint: iconTint)
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(NoveliaStyle.ink)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(NoveliaStyle.muted.opacity(0.6))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private func licenseText(_ file: String, title: String) -> some View {
         let url = Bundle.main.url(forResource: file, withExtension: nil, subdirectory: "ThirdPartyLicenses")
         let content = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
         return LicenseTextView(text: content ?? "许可文件未找到：\(file)")
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -414,18 +596,20 @@ private struct LicenseTextView: UIViewRepresentable {
         view.isEditable = false
         view.isSelectable = true
         view.alwaysBounceVertical = true
-        view.backgroundColor = .systemBackground
-        view.textColor = .label
+        view.backgroundColor = UIColor(NoveliaStyle.paper)
+        view.textColor = UIColor(NoveliaStyle.ink)
         view.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
             for: .monospacedSystemFont(ofSize: 13, weight: .regular)
         )
         view.adjustsFontForContentSizeCategory = true
-        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         view.textContainer.lineFragmentPadding = 0
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        view.backgroundColor = UIColor(NoveliaStyle.paper)
+        view.textColor = UIColor(NoveliaStyle.ink)
         if view.text != text {
             view.text = text
             view.setContentOffset(.zero, animated: false)

@@ -268,90 +268,161 @@ struct SpeechControlView: View {
     }
 
     private var settingsContent: some View {
-        Form {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
                 if let onEngineChange {
-                    Section("朗读引擎") {
-                        Picker("切换引擎", selection: Binding(
-                            get: { controller.isCloud ? SpeechEngineKind.edge : .system },
-                            set: { kind in
-                                if kind == .edge && !controller.edgeConsentGranted { showsEdgeConsent = true }
-                                else { controller.changeEngine(to: kind); onEngineChange() }
-                            })) {
-                            Text("本地朗读").tag(SpeechEngineKind.system)
-                            Text("Edge 在线朗读").tag(SpeechEngineKind.edge)
+                    MeCardSection(title: "朗读引擎") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 10) {
+                                MeIconBadge(systemImage: controller.isCloud ? "cloud.fill" : "speaker.wave.2.fill", tint: NoveliaStyle.brandGreen)
+                                Text("引擎选择")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                Spacer(minLength: 8)
+                                Text(controller.engineTitle)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(NoveliaStyle.brandGreen)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
+                            }
+                            Picker("切换引擎", selection: Binding(
+                                get: { controller.isCloud ? SpeechEngineKind.edge : .system },
+                                set: { kind in
+                                    if kind == .edge && !controller.edgeConsentGranted { showsEdgeConsent = true }
+                                    else { controller.changeEngine(to: kind); onEngineChange() }
+                                })) {
+                                Text("本地朗读").tag(SpeechEngineKind.system)
+                                Text("Edge 在线朗读").tag(SpeechEngineKind.edge)
+                            }
+                            .pickerStyle(.segmented)
                         }
-                        Text("当前引擎：\(controller.engineTitle)").font(.caption).foregroundStyle(.secondary)
-                        Text("切换保留当前收听句；正在播放会接着听，暂停状态仍保持暂停。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        .padding(14)
                     }
+                    MeSectionFooter(text: "切换保留当前收听句；正在播放会接着听，暂停状态仍保持暂停。")
                 }
 
                 if controller.isCloud {
-                    Section("Edge 在线朗读") {
-                        Toggle("提前准备下一段", isOn: $controller.settings.edgePrefetchEnabled)
-                        Text("开启后会提前发送同章下一段正文给微软，减少段间等待。上一句／下一句按时间轴跳转；无时间轴时按段切换。音频只在本次会话内缓存，停止后清除。")
-                            .font(.caption).foregroundStyle(.secondary)
+                    MeCardSection(title: "Edge 在线朗读") {
+                        MeToggleRow(
+                            title: "提前准备下一段",
+                            subtitle: "减少段间等待；音频仅在本次会话内缓存，停止后清除。",
+                            systemImage: "bolt.fill",
+                            iconTint: Color.orange,
+                            isOn: $controller.settings.edgePrefetchEnabled
+                        )
                     }
+                    MeSectionFooter(text: "开启后会提前发送同章下一段正文给微软。上一句／下一句按时间轴跳转；无时间轴时按段切换。")
                 }
 
                 if controller.capabilities.contains(.readingFollow) {
-                    Section("跟读") {
-                        Toggle("高亮当前朗读句", isOn: $controller.settings.highlightsSpokenText)
-                        Toggle("自动翻到朗读位置", isOn: $controller.settings.followsReadingPosition)
+                    MeCardSection(title: "跟读") {
+                        MeToggleRow(
+                            title: "高亮当前朗读句",
+                            systemImage: "highlighter",
+                            iconTint: NoveliaStyle.brandGreen,
+                            isOn: $controller.settings.highlightsSpokenText
+                        )
+                        MeRowDivider()
+                        MeToggleRow(
+                            title: "自动翻到朗读位置",
+                            systemImage: "book.pages",
+                            iconTint: Color.teal,
+                            isOn: $controller.settings.followsReadingPosition
+                        )
                     }
                 }
 
                 if controller.capabilities.contains(.voiceSelection), !controller.availableVoices.isEmpty {
-                    Section(controller.isCloud ? "Edge 音色" : "设备语音") {
+                    MeCardSection(title: controller.isCloud ? "Edge 音色" : "设备语音") {
                         SpeechVoicePicker(voices: controller.availableVoices,
                                           selection: Binding(get: { controller.selectedVoiceIdentifier ?? "" },
                                                              set: { controller.selectVoice($0) }),
                                           isCloud: controller.isCloud, engineKind: controller.engineKind, rate: controller.settings.rate, volume: controller.settings.volume, pitch: controller.settings.pitch,
                                           previewController: controller)
                             .id(controller.engineKind)
+                            .padding(14)
                     }
                 }
 
                 if controller.capabilities.contains(.rateControl) {
-                    Section("语速") { SpeechRateControls(settings: $controller.settings, engineKind: controller.engineKind) }
+                    MeCardSection(title: "语速") {
+                        SpeechRateControls(settings: $controller.settings, engineKind: controller.engineKind)
+                            .padding(14)
+                    }
                 }
 
                 if controller.capabilities.contains(.volumeControl) || controller.capabilities.contains(.pitchControl) {
-                    Section("声音") {
+                    MeCardSection(title: "声音") {
                         SpeechSoundControls(settings: $controller.settings, cloud: controller.isCloud)
+                            .padding(14)
                     }
                 } else if controller.engineKind == .readium {
-                    Text("Readium 本地朗读暂不支持独立音量和音高；系统与 Edge 支持这两项。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section("定时停止") {
-                    Picker("定时停止", selection: $controller.settings.sleepTimerMinutes) {
-                        ForEach(SpeechSettings.sleepTimerOptions, id: \.self) { minutes in
-                            Text(SpeechSettings.sleepTimerTitle(minutes: minutes)).tag(minutes)
-                        }
-                    }
-                    if let remaining = session.remaining {
-                        Text("剩余 \(durationText(remaining))").font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("从起播开始按分钟计时，到时自动停止；暂停期间仍继续计时。设置会保存在本机。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    MeSectionFooter(text: "Readium 本地朗读暂不支持独立音量和音高；系统与 Edge 支持这两项。")
                 }
 
-                if controller.capabilities.contains(.backgroundAudio) {
-                    Section("后台播放") {
-                        Text("锁屏与耳机可播放／暂停、切换朗读片段；来电等音频中断会自动暂停，拔掉耳机也会暂停。退出阅读器后可通过迷你条继续听，明确停止或定时到期后结束。")
-                            .font(.caption).foregroundStyle(.secondary)
+                MeCardSection(title: "定时停止") {
+                    HStack(spacing: 12) {
+                        MeIconBadge(systemImage: "moon.zzz.fill", tint: Color.indigo)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("定时停止")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(NoveliaStyle.ink)
+                            if let remaining = session.remaining {
+                                Text("剩余 \(durationText(remaining))")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(NoveliaStyle.brandGreen)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Picker("定时停止", selection: $controller.settings.sleepTimerMinutes) {
+                            ForEach(SpeechSettings.sleepTimerOptions, id: \.self) { minutes in
+                                Text(SpeechSettings.sleepTimerTitle(minutes: minutes)).tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(NoveliaStyle.brandGreen)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+                MeSectionFooter(text: "从起播开始按分钟计时，到时自动停止；暂停期间仍继续计时。设置会保存在本机。")
+
+                if controller.capabilities.contains(.backgroundAudio) {
+                    HStack(alignment: .top, spacing: 12) {
+                        MeIconBadge(systemImage: "headphones", tint: Color.teal)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("后台播放已启用")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.ink)
+                            Text("锁屏与耳机可播放／暂停、切换朗读片段；来电等音频中断会自动暂停，拔掉耳机也会暂停。退出阅读器后可通过迷你条继续听，明确停止或定时到期后结束。")
+                                .font(NoveliaStyle.fontCaption)
+                                .foregroundStyle(NoveliaStyle.muted)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
                 }
 
                 if !controller.isAvailable {
-                    Section {
-                        Text("当前书籍暂不支持朗读，可改用其他阅读引擎。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    Text("当前书籍暂不支持朗读，可改用其他阅读引擎。")
+                        .font(NoveliaStyle.fontFootnote)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
                 }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
     }
 
     private func toggle() {
@@ -512,32 +583,94 @@ struct SpeechRateControls: View {
     @Binding var settings: SpeechSettings
     var engineKind: SpeechEngineKind?
     private let minimumRate = 0.0
+    private let presets: [(title: String, value: Double)] = [
+        ("慢速", 0.25),
+        ("标准", 0.5),
+        ("快速", 0.75)
+    ]
     private var rateTitle: String {
         if abs(settings.rate - 0.5) < 0.01 { return "标准语速" }
         return settings.rate < 0.5 ? "较慢 · 第 \(Int((settings.rate * 20).rounded()) + 1) 档" : "较快 · 第 \(Int((settings.rate * 20).rounded()) + 1) 档"
     }
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button { settings.rate = max(minimumRate, max(minimumRate, settings.rate) - 0.05) } label: { Image(systemName: "minus").frame(width: 44, height: 44) }
-                    .accessibilityLabel("降低朗读语速").disabled(settings.rate <= minimumRate)
-                Spacer()
-                Text(rateTitle).font(.subheadline).accessibilityIdentifier("tts-rate-value")
-                Spacer()
-                Button { settings.rate = min(1, max(minimumRate, settings.rate) + 0.05) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                    .accessibilityLabel("提高朗读语速").disabled(settings.rate >= 1)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    NoveliaHaptics.selection()
+                    settings.rate = max(minimumRate, max(minimumRate, settings.rate) - 0.05)
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(settings.rate <= minimumRate ? NoveliaStyle.muted.opacity(0.4) : NoveliaStyle.ink)
+                        .frame(width: 44, height: 44)
+                        .background(NoveliaStyle.paper.opacity(0.85), in: Circle())
+                        .overlay(Circle().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("降低朗读语速")
+                .disabled(settings.rate <= minimumRate)
+
+                Spacer(minLength: 4)
+
+                Text(rateTitle)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(NoveliaStyle.brandGreen.opacity(0.11), in: Capsule())
+                    .accessibilityIdentifier("tts-rate-value")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    NoveliaHaptics.selection()
+                    settings.rate = min(1, max(minimumRate, settings.rate) + 0.05)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(settings.rate >= 1 ? NoveliaStyle.muted.opacity(0.4) : NoveliaStyle.ink)
+                        .frame(width: 44, height: 44)
+                        .background(NoveliaStyle.paper.opacity(0.85), in: Circle())
+                        .overlay(Circle().stroke(NoveliaStyle.hairline, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("提高朗读语速")
+                .disabled(settings.rate >= 1)
             }
+
             Slider(value: Binding(get: { max(minimumRate, settings.rate) }, set: { settings.rate = $0 }), in: minimumRate...1, step: 0.05)
-                .accessibilityLabel("朗读语速").accessibilityValue(rateTitle)
-            HStack {
-                Button("慢速") { settings.rate = 0.25 }.frame(minHeight: 44)
-                Spacer()
-                Button("标准") { settings.rate = 0.5 }.frame(minHeight: 44)
-                Spacer()
-                Button("快速") { settings.rate = 0.75 }.frame(minHeight: 44)
+                .tint(NoveliaStyle.brandGreen)
+                .accessibilityLabel("朗读语速")
+                .accessibilityValue(rateTitle)
+
+            HStack(spacing: 8) {
+                ForEach(presets, id: \.title) { preset in
+                    let selected = abs(settings.rate - preset.value) < 0.03
+                    Button {
+                        NoveliaHaptics.selection()
+                        settings.rate = preset.value
+                    } label: {
+                        Text(preset.title)
+                            .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .white : NoveliaStyle.ink)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                selected ? NoveliaStyle.brandGreen : NoveliaStyle.paper.opacity(0.85),
+                                in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                                    .stroke(selected ? Color.clear : NoveliaStyle.hairline, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+
             Text(engineKind == .edge ? "使用相对速度档位，从下一段起生效。" : "使用设备语音的相对速度，从下一句起生效。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(NoveliaStyle.fontCaption)
+                .foregroundStyle(NoveliaStyle.muted)
         }
     }
 }
@@ -574,49 +707,115 @@ struct SpeechVoicePicker: View {
         } else { controls }
     }
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-        Picker(isCloud ? "Edge 音色" : "设备语音", selection: $selection) {
-            if !isCloud { Text("系统默认").tag("") }
-            ForEach(languages, id: \.self) { language in
-                Section(language) {
-                    ForEach(displayedVoices.filter { $0.language == language }, id: \.identifier) { voice in
-                        Text("\(voice.name) · \(voice.language)").tag(voice.identifier)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                MeIconBadge(systemImage: "waveform.and.mic", tint: NoveliaStyle.brandGreen)
+                Text(isCloud ? "Edge 音色" : "设备语音")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Spacer(minLength: 8)
+                Picker(isCloud ? "Edge 音色" : "设备语音", selection: $selection) {
+                    if !isCloud { Text("系统默认").tag("") }
+                    ForEach(languages, id: \.self) { language in
+                        Section(language) {
+                            ForEach(displayedVoices.filter { $0.language == language }, id: \.identifier) { voice in
+                                Text("\(voice.name) · \(voice.language)").tag(voice.identifier)
+                            }
+                        }
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(NoveliaStyle.brandGreen)
+            }
+
+            HStack(spacing: 10) {
+                if preview.isActive {
+                    Button {
+                        preview.complete()
+                    } label: {
+                        Label("结束试听并返回", systemImage: "stop.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(NoveliaStyle.brandGreen, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        if let token = previewToken, previewController?.ownsVoicePreview(token) != true { previewToken = nil }
+                        if previewToken == nil {
+                            previewToken = previewController?.beginVoicePreview(cancel: { [weak preview = preview] in
+                                preview?.stop(releaseAudioSession: false)
+                            })
+                        }
+                        beforePreview()
+                        preview.onFinished = {
+                            if let token = previewToken { previewController?.finishVoicePreview(token, restore: true) }
+                            previewToken = nil
+                        }
+                        preview.play(cloud: isCloud, voice: selection,
+                                     language: displayedVoices.first(where: { $0.identifier == selection })?.language ?? "zh-CN",
+                                     rate: rate, volume: volume, pitch: pitch, service: services.speech)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if preview.isPreparing {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(NoveliaStyle.brandGreen)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            Text(preview.isPreparing ? "正在准备试听…" : "试听当前音色")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(preview.isPreparing || previewController?.state == .preparing)
+                }
+
+                if usesEdgeCatalog {
+                    Button {
+                        preview.stop()
+                        showsCatalog = true
+                    } label: {
+                        Label("更多音色", systemImage: "list.bullet")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.ink)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(NoveliaStyle.paper.opacity(0.85), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                                    .stroke(NoveliaStyle.hairline, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("更多 Edge 音色")
+                    .sheet(isPresented: $showsCatalog, onDismiss: { dynamicVoices = SpeechSettingsStore().edgeVoices }) {
+                        SpeechVoiceCatalog(selection: $selection, voices: $dynamicVoices)
                     }
                 }
             }
-        }
-        if usesEdgeCatalog {
-            Button("更多 Edge 音色") { preview.stop(); showsCatalog = true }.frame(minHeight: 44)
-                .sheet(isPresented: $showsCatalog, onDismiss: { dynamicVoices = SpeechSettingsStore().edgeVoices }) {
-                    SpeechVoiceCatalog(selection: $selection, voices: $dynamicVoices)
-                }
-        }
-        Button(preview.isPreparing ? "正在准备试听…" : "试听当前音色") {
-            if let token = previewToken, previewController?.ownsVoicePreview(token) != true { previewToken = nil }
-            if previewToken == nil {
-                previewToken = previewController?.beginVoicePreview(cancel: { [weak preview = preview] in
-                    preview?.stop(releaseAudioSession: false)
-                })
+
+            if let message = preview.message {
+                Text(message)
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.warning)
             }
-            beforePreview()
-            preview.onFinished = {
-                if let token = previewToken { previewController?.finishVoicePreview(token, restore: true) }
-                previewToken = nil
-            }
-            preview.play(cloud: isCloud, voice: selection,
-                         language: displayedVoices.first(where: { $0.identifier == selection })?.language ?? "zh-CN",
-                         rate: rate, volume: volume, pitch: pitch, service: services.speech)
-        }.disabled(preview.isPreparing || previewController?.state == .preparing).frame(minHeight: 44)
-        if preview.isActive { Button("结束试听并返回") { preview.complete() }.frame(minHeight: 44) }
-        if let message = preview.message { Text(message).font(.caption).foregroundStyle(.secondary) }
-        Text("试听使用固定短句，暂停当前书籍；试听结束后恢复原播放状态。离开设置或停止书籍时取消自动恢复。")
-            .font(.caption).foregroundStyle(.secondary)
+            Text("试听使用固定短句，暂停当前书籍；试听结束后恢复原播放状态。离开设置或停止书籍时取消自动恢复。")
+                .font(NoveliaStyle.fontCaption)
+                .foregroundStyle(NoveliaStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
-            .onDisappear {
-                preview.stop()
-                if let token = previewToken { previewController?.finishVoicePreview(token, restore: false) }
-                previewToken = nil
-            }
+        .onDisappear {
+            preview.stop()
+            if let token = previewToken { previewController?.finishVoicePreview(token, restore: false) }
+            previewToken = nil
+        }
     }
 }
 
@@ -737,19 +936,76 @@ extension EnvironmentValues {
 struct SpeechSoundControls: View {
     @Binding var settings: SpeechSettings
     let cloud: Bool
+    private var pitchLabel: String {
+        abs(settings.pitch) < 0.01 ? "默认" : (settings.pitch < 0 ? "偏低" : "偏高")
+    }
+    private var isDefaultSound: Bool {
+        abs(settings.volume - 1) < 0.01 && abs(settings.pitch) < 0.01
+    }
     var body: some View {
-        VStack(alignment: .leading) {
-            Text("朗读音量 \(Int(settings.volume * 100))%")
-            Slider(value: $settings.volume, in: 0...1, step: 0.05).accessibilityLabel("朗读音量")
-            Group {
-                Text("音高：" + (abs(settings.pitch) < 0.01 ? "默认" : (settings.pitch < 0 ? "偏低" : "偏高")))
-                Slider(value: $settings.pitch, in: -1...1, step: 0.05).accessibilityLabel("朗读音高")
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("朗读音量", systemImage: "speaker.wave.2")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    Spacer()
+                    Text("\(Int(settings.volume * 100))%")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                }
+                Slider(value: $settings.volume, in: 0...1, step: 0.05)
+                    .tint(NoveliaStyle.brandGreen)
+                    .accessibilityLabel("朗读音量")
             }
-            Button("恢复声音默认值") { settings.volume = 1; settings.pitch = 0 }.frame(minHeight: 44)
+
+            Rectangle()
+                .fill(NoveliaStyle.hairline)
+                .frame(height: 0.75)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("音高", systemImage: "waveform")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    Spacer()
+                    Text(pitchLabel)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(abs(settings.pitch) < 0.01 ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
+                }
+                Slider(value: $settings.pitch, in: -1...1, step: 0.05)
+                    .tint(NoveliaStyle.brandGreen)
+                    .accessibilityLabel("朗读音高")
+            }
+
+            HStack(alignment: .center, spacing: 10) {
+                Text(cloud ? "音量立即生效；音高从下一段起生效，不改变语速。"
+                           : "系统朗读从下一句起生效；Readium 官方接口暂不提供这两项配置。")
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button {
+                    NoveliaHaptics.selection()
+                    settings.volume = 1
+                    settings.pitch = 0
+                } label: {
+                    Text("恢复声音默认值")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isDefaultSound ? NoveliaStyle.muted.opacity(0.55) : NoveliaStyle.ink)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(NoveliaStyle.paper.opacity(0.85), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                                .stroke(NoveliaStyle.hairline, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isDefaultSound)
+            }
         }
-        Text(cloud ? "音量立即生效；音高从下一段起生效，不改变语速。"
-                   : "系统朗读从下一句起生效；Readium 官方接口暂不提供这两项配置。")
-            .font(.caption).foregroundStyle(.secondary)
     }
 }
 
@@ -793,14 +1049,23 @@ private struct SpeechVoiceCatalog: View {
                     Button {
                         selection = voice.identifier; dismiss()
                     } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(voice.name)
-                                Text("\(voice.language) · \(voice.identifier)").font(.caption).foregroundStyle(.secondary)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                Text("\(voice.language) · \(voice.identifier)")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(NoveliaStyle.muted)
+                                    .lineLimit(1)
                             }
                             Spacer()
-                            if selection == voice.identifier { Image(systemName: "checkmark") }
+                            if selection == voice.identifier {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(NoveliaStyle.brandGreen)
+                            }
                         }
+                        .padding(.vertical, 2)
                     }.buttonStyle(.plain)
                 }
             }
