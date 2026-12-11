@@ -23,7 +23,9 @@ forum = (root / layout['ForumStore.swift']).read_text()
 code += '\n' + forum[forum.index('@MainActor\nfinal class ForumStore'):]
 wenku = (root / layout['WenkuStore.swift']).read_text()
 code += '\n' + wenku[wenku.index('@MainActor\nfinal class WenkuStore'):]
+code += '\n' + (core / 'Support/SettingsKeys.swift').read_text()
 code += '\n' + (core / 'Support/FileContentHash.swift').read_text()
+code += '\n' + (core / 'Features/Community/ReplyPaging.swift').read_text()
 code += '\n' + (core / 'Features/Reader/OnlineChapterOfflineStore.swift').read_text()
 
 # 未覆盖的协议方法生成为显式失败，而不是回退到生产实现。

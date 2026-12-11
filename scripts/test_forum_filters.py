@@ -5,7 +5,16 @@ import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
 view = (root/'iOSApp/Features/Community/ForumStore.swift').read_text()
-code = 'import Combine\n' + (root/'Sources/NoveliaIOSCore/Infrastructure/API/APIConfiguration.swift').read_text() + (root/'Sources/NoveliaIOSCore/Infrastructure/API/ForumAPIClient.swift').read_text()
+settings = (root/'Sources/NoveliaIOSCore/Support/SettingsKeys.swift').read_text()
+novel = (root/'Sources/NoveliaIOSCore/Domain/Novel.swift').read_text()
+code = (
+    'import Combine\n'
+    + settings[:settings.index('public enum WebNovelDownloadLanguage')] + '\n'
+    + novel[novel.index('public enum NovelCommentModeration'):] + '\n'
+    + (root/'Sources/NoveliaIOSCore/Infrastructure/API/APIConfiguration.swift').read_text() + '\n'
+    + (root/'Sources/NoveliaIOSCore/Infrastructure/API/ForumAPIClient.swift').read_text() + '\n'
+    + (root/'Sources/NoveliaIOSCore/Features/Community/ReplyPaging.swift').read_text() + '\n'
+)
 services = (root/'Sources/NoveliaIOSCore/Domain/APIServices.swift').read_text()
 code += services[services.index('public protocol ForumService'):services.index('@MainActor\nprotocol AccountSessionProviding')]
 code += '\nextension ForumAPIClient: ForumService {}\n'
