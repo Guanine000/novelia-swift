@@ -128,7 +128,7 @@ API 失败时尝试同一仓库的 `/releases/latest` 网页重定向，只从�
 
 共享封面组件位于 `iOSApp/Shared/CoverImage.swift`。日志、更新、设置键与通用哈希位于 Core 的 Support。不要因某文件被多个页面引用就把它的业务职责移动到 Shared 或 Support。
 
-在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效；同时在 `catalogs/` 子目录按账号保存轻量目录快照（旧版无快照时由已缓存章节兜底重建），支持作品详情页断网自动回退离线目录及在「离线章节」管理页直接打开目录阅读。`ReaderSettings.offlineChapterBatch` 在进程内持有一个串行的单书批次，继续通过同一缓存与 Domain 正文服务取章。详情页与全局离线章节管理观察同一进度；Root 在账号变化时取消旧批次，批次在每章之间也复核账号。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
+在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效；同时在 `meta/index.json` 维护单章轻量元数据索引（缺失或损坏时自动从单章文件重建，持久化失败时主动失效索引避免分叉），并在 `catalogs/` 子目录按账号保存轻量目录快照（旧版无快照时由已缓存章节兜底重建），支持作品详情页断网自动回退离线目录及在「离线章节」管理页直接打开目录阅读。`ReaderSettings.offlineChapterBatch` 在进程内持有一个串行的单书批次，继续通过同一缓存与 Domain 正文服务取章。详情页与全局离线章节管理观察同一进度；Root 在账号变化时取消旧批次，批次在每章之间也复核账号。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
 
 典型调用链如下：
 
@@ -688,7 +688,7 @@ xcodebuild -project NoveliaIOS.xcodeproj -scheme NoveliaLegacy \
 scripts/check_both_targets.sh
 ```
 
-脚本用 `generic/platform=iOS Simulator` 和 `CODE_SIGNING_ALLOWED=NO` 依次编译 `Novelia`、`NoveliaLegacy`。前一个失败就不再编下一个，并以非 0 退出。若本机已存在与 `Package.resolved` 版本完全匹配的 SwiftPM 缓存（仓库 `.build` 或环境变量 `NOVELIA_SOURCE_PACKAGES`），脚本会自动附加 `-clonedSourcePackagesDirPath` 与 `-disableAutomaticPackageResolution` 走离线解析，避免网络/TLS 抖动导致解析失败；也支持向脚本透传额外的 `xcodebuild` 参数（如 `-derivedDataPath`）。这是日常检查，不打包 IPA。
+脚本用 `generic/platform=iOS Simulator` 和 `CODE_SIGNING_ALLOWED=NO` 依次编译 `Novelia`、`NoveliaLegacy`。前一个失败就不再编下一个，并以非 0 退出。若通过环境变量 `NOVELIA_SOURCE_PACKAGES` 显式指定离线缓存目录，或本机仓库 `.build` 已存在与 `Package.resolved` 版本完全匹配的 SwiftPM 缓存，脚本会自动附加 `-clonedSourcePackagesDirPath` 与 `-disableAutomaticPackageResolution` 走离线解析，避免网络/TLS 抖动导致解析失败；也支持向脚本透传额外的 `xcodebuild` 参数（如 `-derivedDataPath`）。这是日常检查，不打包 IPA。
 
 公开候选版构建同时指定 `--public-release --public-release-tag`，确保配套源码说明指向精确候选标签；参数和分发材料见 [本机构建与分发](docs/BUILD.md)。
 

@@ -79,7 +79,7 @@ def checkouts_ready(directory, pin_file):
     for pin in json.loads(pin_file.read_text())["pins"]:
         name = pin["location"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
         checkout = directory / name
-        if not checkout.exists():
+        if not checkout.exists() or not (checkout / ".git").exists():
             ready = False
             continue
         if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=checkout).strip():

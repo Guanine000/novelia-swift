@@ -15,6 +15,60 @@ cache = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cache)
 
 
+def _matches_resolved_cache(cache_dir, pinned):
+    """检查 SwiftPM 离线缓存目录是否包含与 Package.resolved 完全一致的全部远程依赖。"""
+    state_file = cache_dir / 'workspace-state.json'
+    checkouts_dir = cache_dir / 'checkouts'
+    if not state_file.is_file() or not checkouts_dir.is_dir():
+        return False
+    try:
+        resolved = json.loads(pinned.read_text())
+        state = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        return False
+    by_id = {}
+    for dep in state.get('object', {}).get('dependencies', []):
+        ref = dep.get('packageRef', {})
+        if ref.get('kind') != 'remoteSourceControl':
+            continue
+        identity = str(ref.get('identity', '')).lower()
+        rev = dep.get('state', {}).get('checkoutState', {}).get('revision')
+        subpath = dep.get('subpath')
+        if identity and rev and subpath:
+            by_id[identity] = (rev, subpath)
+    for pin in resolved.get('pins', []):
+        if pin.get('kind') != 'remoteSourceControl':
+            continue
+        identity = str(pin.get('identity', '')).lower()
+        expected_rev = pin.get('state', {}).get('revision')
+        entry = by_id.get(identity)
+        if not entry or entry[0] != expected_rev:
+            return False
+        if not (checkouts_dir / entry[1]).is_dir():
+            return False
+    try:
+        return cache.checkouts_ready(checkouts_dir, pinned)
+    except RuntimeError:
+        return False
+
+
+def _auto_source_packages(root, pinned, arguments, fresh):
+    if fresh:
+        return None
+    if any(a == '-clonedSourcePackagesDirPath' or a.startswith('-clonedSourcePackagesDirPath=') for a in arguments):
+        return None
+    env_dir = os.environ.get('NOVELIA_SOURCE_PACKAGES', '').strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if not candidate.is_dir():
+            raise RuntimeError(f'NOVELIA_SOURCE_PACKAGES does not exist: {env_dir}')
+        return candidate
+    local_build = root / '.build'
+    if _matches_resolved_cache(local_build, pinned):
+        return local_build
+    return None
+
+
 def main():
     arguments = sys.argv[1:]
     force = '--force-checks' in arguments
@@ -48,6 +102,7 @@ def main():
         target = workspace / 'Package.resolved'
         if not target.exists() or target.read_bytes() != pinned.read_bytes():
             shutil.copyfile(pinned, target)
+        auto_packages = _auto_source_packages(ROOT, pinned, arguments, fresh)
         destination = f"platform=iOS Simulator,id={identity['udid']}"
         command = ['xcodebuild', 'test', '-scheme', 'NoveliaIOSPort', '-destination', destination,
                    '-derivedDataPath', str(directory / 'package-derived'), '-disableAutomaticPackageResolution',
@@ -55,6 +110,8 @@ def main():
         if '-derivedDataPath' in arguments:
             index = command.index('-derivedDataPath')
             del command[index:index + 2]
+        if auto_packages is not None:
+            command.extend(['-clonedSourcePackagesDirPath', str(auto_packages)])
         command.extend(arguments)
         # 显式请求独立结果文件时必须实际执行，不能只返回缓存日志。
         force = force or bool(os.environ.get('SCAN_EPUB')) or any(a in arguments for a in ['-resultBundlePath', '-resultStreamPath'])
@@ -63,7 +120,9 @@ def main():
             value = arguments[arguments.index('-derivedDataPath') + 1]
             selected_derived = (workspace / value).resolve()
         checkout_directory = selected_derived / 'SourcePackages/checkouts'
-        if '-clonedSourcePackagesDirPath' in arguments:
+        if auto_packages is not None:
+            checkout_directory = auto_packages / 'checkouts'
+        elif '-clonedSourcePackagesDirPath' in arguments:
             value = arguments[arguments.index('-clonedSourcePackagesDirPath') + 1]
             checkout_directory = (workspace / value).resolve() / 'checkouts'
         checks = cache.Checks(ROOT, directory / 'checks/package',
