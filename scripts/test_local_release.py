@@ -259,6 +259,17 @@ class ValidationCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'modified'):
             release.cache.checkouts_ready(directory,pinfile)
 
+    def test_corrupted_git_metadata_is_not_ready_and_discarded(self):
+        import json
+        source_packages = Path(self.temporary.name) / 'SourcePackages'
+        checkout = source_packages / 'checkouts' / 'example'
+        (checkout / '.git').mkdir(parents=True)
+        pinfile = Path(self.temporary.name) / 'pins-corrupt.json'
+        pinfile.write_text(json.dumps({'pins':[{'location':'https://example.test/example.git','state':{'revision':'abc123'}}]}))
+        self.assertFalse(release.cache.checkouts_ready(source_packages / 'checkouts', pinfile))
+        self.assertTrue(release.cache.discard_broken_source_packages(source_packages, pinfile))
+        self.assertFalse(source_packages.exists())
+
     def test_checkout_cache_is_stable_and_isolated(self):
         self.assertEqual(release.cache.cache_directory(self.root), release.cache.cache_directory(self.root))
         self.assertNotEqual(release.cache.cache_directory(self.root), release.cache.cache_directory(self.root / "other"))

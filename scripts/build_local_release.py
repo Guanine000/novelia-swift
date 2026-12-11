@@ -274,7 +274,7 @@ def perform_build(args, version, build, status, out, derived, directory, started
                               force=args.force_checks or args.fresh_build)
         for script in ["check_architecture_boundaries.py", "test_forum_filters.py", "test_unified_login.py", "test_auth_login_bridge.py", "test_library_store.py", "test_library_transactions.py", "test_reading_statistics_store.py", "test_service_consumers.py"]:
             checks.run(["python3", "-I", str(ROOT / "scripts" / script)], log=out / f"{script}.log")
-        cache.checkouts_ready(derived / "SourcePackages/checkouts", ROOT / PIN_FILE)
+        cache.discard_broken_source_packages(derived / "SourcePackages", ROOT / PIN_FILE)
         products = derived / "Build/Products/Release-iphoneos"
         # 两个 scheme 都必须成功。run 在非 0 退出时抛错，外层据此整次失败，不写 SUCCESS。
         for scheme, log_name in (("Novelia", "release-build.log"), ("NoveliaLegacy", "release-build-ios15.log")):

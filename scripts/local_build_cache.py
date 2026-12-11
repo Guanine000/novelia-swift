@@ -73,20 +73,53 @@ def simulator_identity(device):
     return {'udid': udid, 'runtime': runtime, 'version': info.get('version'), 'build': info.get('buildversion')}
 
 
+def valid_git_checkout(checkout):
+    """验证 checkout 本身是有效且含 HEAD 的 Git 仓库，返回提交哈希；损坏或缺失返回 None。"""
+    if not checkout.exists() or not (checkout / ".git").exists():
+        return None
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=checkout,
+                         capture_output=True, text=True)
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != checkout.resolve():
+        return None
+    head = subprocess.run(['git', 'rev-parse', '--verify', 'HEAD'], cwd=checkout,
+                          capture_output=True, text=True)
+    if head.returncode != 0:
+        return None
+    return head.stdout.strip()
+
+
 def checkouts_ready(directory, pin_file):
-    """缺失或旧版本交给 SwiftPM 更新；改脏的依赖拒绝复用/构建，不能用缓存掩盖本地修改。"""
+    """缺失、元数据损坏或旧版本交给 SwiftPM 更新；改脏的有效仓库拒绝复用/构建，不能用缓存掩盖本地修改。"""
     ready = True
     for pin in json.loads(pin_file.read_text())["pins"]:
         name = pin["location"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
         checkout = directory / name
-        if not checkout.exists() or not (checkout / ".git").exists():
+        head = valid_git_checkout(checkout)
+        if head is None:
             ready = False
             continue
         if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=checkout).strip():
             raise RuntimeError(f'Dependency checkout is modified: {name}; use --fresh-build or inspect it')
-        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout, text=True).strip()
         ready = ready and head == pin['state']['revision']
     return ready
+
+
+def discard_broken_source_packages(source_packages, pin_file):
+    """先拒绝改脏依赖；若已有检出目录的 .git 元数据损坏，则清理整个 SourcePackages 交由 SwiftPM 重建。"""
+    checkouts = source_packages / "checkouts"
+    if checkouts_ready(checkouts, pin_file):
+        return False
+    broken = False
+    for pin in json.loads(pin_file.read_text())["pins"]:
+        name = pin["location"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+        checkout = checkouts / name
+        if checkout.exists() and valid_git_checkout(checkout) is None:
+            broken = True
+            break
+    if broken and source_packages.exists():
+        shutil.rmtree(source_packages)
+        return True
+    return False
 
 
 class Checks:
