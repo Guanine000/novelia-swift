@@ -77,6 +77,22 @@ final class ArchitectureReplacementTests: XCTestCase {
         XCTAssertEqual(calls.count, 32, "Every replacement interface operation must be exercised")
     }
 
+    func testGeneratedEPUBUsesUpdatedSampleOnSecondRequest() async throws {
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let original = library.directory.appendingPathComponent("original.epub")
+        let updated = library.directory.appendingPathComponent("updated.epub")
+        try Data("old".utf8).write(to: original)
+        try Data("new".utf8).write(to: updated)
+        let backend = ArchitectureFixtureBackend(sampleFile: { original }, updatedSampleFile: { updated })
+        for name in ["old", "new"] {
+            let destination = library.directory.appendingPathComponent(name + ".epub")
+            try await backend.downloadWebNovelFile(to: destination, providerId: "fixture", novelId: "one",
+                title: "Book", japaneseTitle: nil, request: .legacy(mode: .translated, translationSource: .gpt))
+            XCTAssertEqual(try Data(contentsOf: destination), Data(name.utf8))
+        }
+    }
+
     func testCancelledDownloadDoesNotConsumeTheNextRequest() async throws {
         let library = try TemporaryLibrary()
         defer { library.cleanUp() }

@@ -30,7 +30,7 @@ parts = [
  'Sources/NoveliaIOSCore/Support/FileContentHash.swift',
  'Sources/NoveliaIOSCore/Support/DiagnosticContext.swift',
  'Sources/NoveliaIOSCore/Support/SerialAsyncGate.swift',
- 'Sources/NoveliaIOSCore/Features/Library/LocalLibraryIndexWriter.swift',
+ layout['LocalLibraryIndexWriter.swift'], layout['LibraryFileTransaction.swift'],
  'iOSApp/Features/Library/WenkuLocalLibraryStore.swift',
  'iOSApp/Features/Downloads/WebNovelDownloadStore.swift',
 ]
@@ -448,6 +448,31 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   }
   precondition(!skipped && intake.books.isEmpty && intake.errors[novel.id] == nil)
   precondition(staging.map { !fm.fileExists(atPath: $0.path) } == true)
+  // 索引尚未落盘时，原路径可能已经被另一份文件接管。失败不能按路径误删。
+  for replace in [false, true] {
+   let dir = root.appendingPathComponent("intake-failure-\(replace)")
+   let writer = FailingFileWriter(failWrites: [1], pauseOnWrite: 1)
+   let store = WebNovelDownloadStore(api: UpdatingAPI(), directory: dir, indexWriter: writer.makeWriter())
+   let task = Task { await store.download(novel, mode: .bilingual, translationSource: .sakura) { $0 } }
+   try await writer.gate.waitForEntry()
+   let replacement = Data("another transaction".utf8)
+   let installed: URL
+   do {
+    defer { writer.gate.release() }
+    let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+    precondition(files.count == 1)
+    installed = files[0]
+    if replace { try replacement.write(to: installed, options: .atomic) }
+   }
+   let success = await task.value
+   precondition(!success && store.books.isEmpty && store.progress.isEmpty)
+   if replace {
+    let retained = try? Data(contentsOf: installed)
+    precondition(retained == replacement, "rollback removed another transaction's file")
+   } else {
+    precondition(!fm.fileExists(atPath: installed.path))
+   }
+  }
   let repairedBytes = Data("repaired EPUB".utf8)
   let accepted = await intake.download(novel, mode: .bilingual, translationSource: .sakura) { file in
    staging = file.deletingLastPathComponent()

@@ -58,6 +58,7 @@
   "ReadingStatistics.swift": "Sources/NoveliaIOSCore/Features/Statistics/ReadingStatistics.swift",
   "ReadingStatisticsStore.swift": "Sources/NoveliaIOSCore/Features/Statistics/ReadingStatisticsStore.swift",
   "LibraryOrganizer.swift": "Sources/NoveliaIOSCore/Features/Library/LibraryOrganizer.swift",
+  "LibraryFileTransaction.swift": "Sources/NoveliaIOSCore/Features/Library/LibraryFileTransaction.swift",
   "LocalLibraryIndexWriter.swift": "Sources/NoveliaIOSCore/Features/Library/LocalLibraryIndexWriter.swift",
   "SyncMerge.swift": "Sources/NoveliaIOSCore/Features/Sync/SyncMerge.swift",
   "WebDAVManifest.swift": "Sources/NoveliaIOSCore/Features/Sync/WebDAVManifest.swift",

@@ -162,9 +162,7 @@ final class TapTests: XCTestCase {
  }
  func openDownloadedNetworkBook(readium: Bool, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false) -> XCUIApplication {
   let app = start(readium: readium, webUpdate: true, ambiguous: ambiguous, large: large, speechAudio: speechAudio, nativeCurl: nativeCurl)
-  app.buttons["发现"].firstMatch.tap()
-  let novel = app.staticTexts["架构验证小说"].firstMatch
-  XCTAssertTrue(novel.waitForExistence(timeout: 15)); novel.tap()
+  openNovel(app)
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -1078,6 +1076,11 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["重新获取并更新 EPUB"].waitForExistence(timeout: 10))
   zeroExternalRequests(app)
  }
+ func dismissSuccessfulBookUpdate(_ app: XCUIApplication) {
+  XCTAssertTrue(app.alerts["书籍更新"].waitForExistence(timeout: 30))
+  XCTAssertFalse(app.alerts["操作失败"].exists)
+  app.buttons["好"].tap()
+ }
  func testMenuUpdateInheritsConfirmedChapterLocally() {
   let app = openDownloadedNetworkBook(readium: false); defer { app.terminate() }
   openChapterUpdates(app)
@@ -1089,7 +1092,7 @@ final class TapTests: XCTestCase {
   app.buttons["同步与更新"].tap()
   app.buttons["更新到最新章节"].tap()
   let update = app.buttons["重新获取并更新 EPUB"]; XCTAssertTrue(update.waitForExistence(timeout: 10)); update.tap()
-  XCTAssertTrue(app.alerts["EPUB 更新"].waitForExistence(timeout: 30)); app.buttons["好"].tap()
+  dismissSuccessfulBookUpdate(app)
   more.tap(); app.buttons["阅读"].firstMatch.tap()
   openChapterUpdates(app)
   revealInfo(pending, app: app); XCTAssertEqual(pending.label, "待确认 1 章")
@@ -1113,9 +1116,7 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(update.waitForExistence(timeout: 10)); update.tap()
   let confirm = app.buttons["重新获取并更新 EPUB"]
   XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.tap()
-  XCTAssertTrue(app.alerts["书籍更新"].waitForExistence(timeout: 30))
-  XCTAssertFalse(app.alerts["操作失败"].exists)
-  app.buttons["好"].tap()
+  dismissSuccessfulBookUpdate(app)
   XCTAssertTrue(more.waitForExistence(timeout: 10))
   more.tap()
   app.buttons["同步与更新"].tap()

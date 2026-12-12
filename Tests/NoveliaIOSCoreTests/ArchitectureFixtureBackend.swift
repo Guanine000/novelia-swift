@@ -46,9 +46,9 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     }
     func failNext(_ name: String) { failure = name }
     func callCounts() -> [String: Int] { calls }
-    private func mark(_ name: String) throws {
+    private func mark(_ name: String, diagnostic: String? = nil) throws {
         calls[name, default: 0] += 1
-        onCall(name)
+        onCall(diagnostic ?? name)
         if failure == name { failure = nil; throw URLError(.notConnectedToInternet) }
     }
     private func decode<T: Decodable>(_ object: Any, as: T.Type) throws -> T {
@@ -125,17 +125,27 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func setReadingHistoryPaused(_ paused: Bool) async throws { try mark("setReadingHistoryPaused") }
     func clearReadingHistory() async throws { try mark("clearReadingHistory") }
     func deleteReadingHistory(providerId: String, novelId: String) async throws { try mark("deleteReadingHistory") }
+    // 详情页使用通用文件接口，历史记录也可走旧接口。两条 EPUB 路径共用版本序列，
+    // 避免更新测试反复拿到原书而只验证了哈希相同的分支。
+    private var epubRequests = 0
+    private func webSample(epub: Bool) async throws -> URL {
+        if epub {
+            epubRequests += 1
+            if epubRequests > 1, let updatedSampleFile { return try await updatedSampleFile() }
+        }
+        return try await sampleFile()
+    }
+
     func downloadWebNovelEPUB(to destinationURL: URL, providerId: String, novelId: String, title: String,
                              translationSource: NovelTranslationSource?, mode: WebNovelDownloadMode) async throws {
         try mark("downloadWebNovelEPUB")
-        let file: URL
-        if (calls["downloadWebNovelEPUB"] ?? 0) > 1, let updatedSampleFile { file = try await updatedSampleFile() }
-        else { file = try await sampleFile() }
+        let file = try await webSample(epub: true)
         try FileManager.default.copyItem(at: file, to: destinationURL)
     }
     func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
-        try mark("downloadWebNovelFile")
-        let file = try await sampleFile()
+        // 保留接口独立计数与失败注入，验证 App 的 EPUB 计数只接收实际的 EPUB 请求。
+        try mark("downloadWebNovelFile", diagnostic: request.fileType == .epub ? "downloadWebNovelEPUB" : nil)
+        let file = try await webSample(epub: request.fileType == .epub)
         try FileManager.default.copyItem(at: file, to: destinationURL)
     }
     func downloadWenkuEPUB(to destinationURL: URL, novelId: String, volumeId: String, mode: WenkuEPUBMode,

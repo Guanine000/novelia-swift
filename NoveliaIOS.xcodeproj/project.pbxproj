@@ -14,6 +14,7 @@
 		A10000000000000000000402 /* CLibMobi in Frameworks */ = {isa = PBXBuildFile; productRef = F31000000000000000000402 /* CLibMobi */; };
 		A10000000000000000000403 /* NoveliaECH in Frameworks */ = {isa = PBXBuildFile; productRef = F31000000000000000000403 /* NoveliaECH */; };
 		E40000000000000000000003 /* LocalLibraryIndexWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000004 /* LocalLibraryIndexWriter.swift */; };
+		B77AEBF1D4BE47D28A21F101 /* LibraryFileTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */; };
 		E40000000000000000000001 /* EPUBContentDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000002 /* EPUBContentDiagnostics.swift */; };
 		A10000000000000000000300 /* ReadiumEPUBReaderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000300 /* ReadiumEPUBReaderModel.swift */; };
 		A10000000000000000000310 /* ReadiumTextPublication.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000310 /* ReadiumTextPublication.swift */; };
@@ -213,6 +214,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F00000000000000000016 /* ShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* ShelfViews.swift */; };
 		A15F00000000000000000017 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* ReaderView.swift */; };
 		A15F00000000000000000018 /* LocalLibraryIndexWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000004 /* LocalLibraryIndexWriter.swift */; };
+		B77AEBF1D4BE47D28A21F103 /* LibraryFileTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */; };
 		A15F00000000000000000019 /* EPUBContentDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000002 /* EPUBContentDiagnostics.swift */; };
 		A15F0000000000000000001A /* Novel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* Novel.swift */; };
 		A15F0000000000000000001B /* DiscoverStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* DiscoverStore.swift */; };
@@ -416,6 +418,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 
 /* Begin PBXFileReference section */
 		E40000000000000000000004 /* LocalLibraryIndexWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LocalLibraryIndexWriter.swift; sourceTree = "<group>"; };
+		B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryFileTransaction.swift; sourceTree = "<group>"; };
 		E40000000000000000000002 /* EPUBContentDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/EPUBContentDiagnostics.swift; sourceTree = "<group>"; };
 		B10000000000000000000300 /* ReadiumEPUBReaderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadiumEPUBReaderModel.swift; sourceTree = "<group>"; };
 		B10000000000000000000310 /* ReadiumTextPublication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadiumTextPublication.swift; sourceTree = "<group>"; };
@@ -829,6 +832,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				F8B000000000000000000002 /* APIServices.swift */,
 				F8B000000000000000000001 /* APIConfiguration.swift */,
 				E40000000000000000000004 /* LocalLibraryIndexWriter.swift */,
+				B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */,
 				E40000000000000000000002 /* EPUBContentDiagnostics.swift */,
 				B10000000000000000000004 /* Novel.swift */,
 				B10000000000000000000008 /* NoveliaAPIClient.swift */,
@@ -1188,6 +1192,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				FA0000000000000000000001 /* ReaderTextHighlight.swift in Sources */,
 				FA0000000000000000000003 /* ReaderChromeSupport.swift in Sources */,
 				E40000000000000000000003 /* LocalLibraryIndexWriter.swift in Sources */,
+				B77AEBF1D4BE47D28A21F101 /* LibraryFileTransaction.swift in Sources */,
 				E40000000000000000000001 /* EPUBContentDiagnostics.swift in Sources */,
 				A10000000000000000000004 /* Novel.swift in Sources */,
 				A10000000000000000000006 /* DiscoverStore.swift in Sources */,
@@ -1402,6 +1407,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				FA0000000000000000000002 /* ReaderTextHighlight.swift in Sources */,
 				FA0000000000000000000004 /* ReaderChromeSupport.swift in Sources */,
 				A15F00000000000000000018 /* LocalLibraryIndexWriter.swift in Sources */,
+				B77AEBF1D4BE47D28A21F103 /* LibraryFileTransaction.swift in Sources */,
 				A15F00000000000000000019 /* EPUBContentDiagnostics.swift in Sources */,
 				A15F0000000000000000001A /* Novel.swift in Sources */,
 				A15F0000000000000000001B /* DiscoverStore.swift in Sources */,

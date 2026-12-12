@@ -387,7 +387,7 @@ Yuedu 路径有宿主级兼容处理：剥离脚本、按设备条件处理媒�
 
 ### 手动更新事务
 
-书库本机网络小说 EPUB 的菜单通过 `WebNovelDownloadStore.updateEPUB` 沿用旧记录的模式／译源重新请求整本文件；文件生成请求忽略本机 HTTP 缓存并要求重新验证。首次下载和更新使用任务独占的 UUID 暂存目录；更新在暂存路径比较哈希、验证新书后，在主执行器上连续选名和移动，仅回滚已成功移入的文件。相同字节保留原文件与时间，新内容在提交时比较原记录，避免删除／移动竞态导致复活；失败与取消清理新文件，成功才移除旧文件。更新不更改 WebDAV 协议和按需下载规则。
+书库本机网络小说 EPUB 的菜单通过 `WebNovelDownloadStore.updateEPUB` 沿用旧记录的模式／译源重新请求整本文件；文件生成请求忽略本机 HTTP 缓存并要求重新验证。首次下载和更新各自持有 Core 的 `LibraryFileTransaction`，使用任务独占的 UUID 暂存目录。更新在暂存路径比较哈希、验证新书。事务在主执行器上连续选名和移动，移动成功后才登记回滚。Store 在索引提交成功后立即调用 `markCommitted()`，并在 `defer` 中调用 `finish()` 清理。暂存文件与书库在同一卷，事务持有文件描述符，回滚前核对设备和 inode，保留后来占用同一路径的其他文件。相同字节保留原文件与时间，新内容在提交时比较原记录，避免删除／移动竞态导致复活；失败与取消清理新文件，成功才移除旧文件。更新不更改 WebDAV 协议和按需下载规则。
 
 App 在 Root 注入包含原下载记录的 `WebNovelEPUBUpdate.prepare`。先验证新容器和 spine，再按明确的小说身份及旧文件哈希迁移已确认章节状态，成功后 Store 才提交替换；旧文件损坏时允许更新有效新文件。迁移保留原时间和旧哈希记录，提交失败可能留下无文件引用的 ID 状态，不表示文件已替换。网站 `episodeN.xhtml` 是序号，不能作为稳定章节 ID，不再调用路径匹配推断身份。`EPUBUpdateState` 仅保留历史辅助测试，不是当前网络小说的更新迁移路径。
 
@@ -668,7 +668,7 @@ git diff --check
 
 `Tests/NoveliaIOSCoreTests/Fixtures/` 供 Swift Package 测试和离线脚本共用，由测试目标自动收录，脚本通过 `scripts/source_layout.json` 读取所需文件。不要把这些夹具加入 App 目标。`TemporaryLibrary` 和 `IsolatedDefaults` 由测试入口持有，使用 `defer` 或 `tearDown` 清理。`SyntheticBookFactory` 可构造同名不同 ID 的作品。并发测试每次使用独立的 `ControlledRequest`，服务调用 `hold()` 后，测试通过 `waitForRequest()` 确认进入，再执行竞争操作并放行或取消。超时仅用于报告缺失的信号。同步文件回调使用 `ControlledFileOperation`，只允许阻塞后台线程。需要在后台索引写入时暂停或模拟磁盘满时，向 `FailingFileWriter` 传入从 1 开始的写入序号。
 
-完整替代后台在 `Tests/NoveliaIOSCoreTests/ArchitectureFixtureBackend.swift`。新增协议操作时更新实现、状态/失败行为与相关替换测试，不以空结果或无操作掩盖缺失实现。独立验证组装位于 `App/Diagnostics/ArchitectureValidation.swift`，真实 App UI 脚本为 `scripts/test_api_architecture_ui.py`。
+完整替代后台在 `Tests/NoveliaIOSCoreTests/ArchitectureFixtureBackend.swift`。配置新版样本时，旧 EPUB 接口和通用文件接口的 EPUB 请求共用版本序列，首次取原书，后续取新版，TXT 不推进版本。新增协议操作时更新实现、状态/失败行为与相关替换测试，不以空结果或无操作掩盖缺失实现。独立验证组装位于 `App/Diagnostics/ArchitectureValidation.swift`，真实 App UI 脚本为 `scripts/test_api_architecture_ui.py`。
 
 普通 App 的模拟器编译方式：
 
