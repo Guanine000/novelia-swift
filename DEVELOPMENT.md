@@ -666,6 +666,8 @@ git diff --check
 
 排版问题可运行 `scripts/scan_epub_layout.sh '<本地 EPUB 路径>'` 扫描对齐和边距；使用本地书籍时不将用户内容复制入仓库。包内回归使用测试夹具，性能数据与测试数量不写成固定验收结论。阅读器改动按相关风险检查跨章、双页、旋转、选字、主题背景、长书首屏和进度恢复；模拟器逻辑测试不能代替真机交互验收。
 
+`Tests/NoveliaIOSCoreTests/Fixtures/` 供 Swift Package 测试和离线脚本共用，由测试目标自动收录，脚本通过 `scripts/source_layout.json` 读取所需文件。不要把这些夹具加入 App 目标。`TemporaryLibrary` 和 `IsolatedDefaults` 由测试入口持有，使用 `defer` 或 `tearDown` 清理。`SyntheticBookFactory` 可构造同名不同 ID 的作品。并发测试每次使用独立的 `ControlledRequest`，服务调用 `hold()` 后，测试通过 `waitForRequest()` 确认进入，再执行竞争操作并放行或取消。超时仅用于报告缺失的信号。同步文件回调使用 `ControlledFileOperation`，只允许阻塞后台线程。需要在后台索引写入时暂停或模拟磁盘满时，向 `FailingFileWriter` 传入从 1 开始的写入序号。
+
 完整替代后台在 `Tests/NoveliaIOSCoreTests/ArchitectureFixtureBackend.swift`。新增协议操作时更新实现、状态/失败行为与相关替换测试，不以空结果或无操作掩盖缺失实现。独立验证组装位于 `App/Diagnostics/ArchitectureValidation.swift`，真实 App UI 脚本为 `scripts/test_api_architecture_ui.py`。
 
 普通 App 的模拟器编译方式：

@@ -32,9 +32,9 @@ final class LocalLibraryIndexWriterTests: XCTestCase {
 
     @MainActor
     func testBackgroundCopyKeepsSourceAndDoesNotOverwriteDestination() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let directory = library.directory
         let source = directory.appendingPathComponent("source.epub")
         let destination = directory.appendingPathComponent("copied.epub")
         let content = Data(repeating: 42, count: 1024 * 1024)
@@ -60,28 +60,33 @@ final class LocalLibraryIndexWriterTests: XCTestCase {
 
     @MainActor
     func testRepositoryPublishesOnlyAfterSuccessfulWriteAndPreservesExistingDataOnFailure() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let directory = library.directory
         let url = directory.appendingPathComponent("library.json")
         try JSONEncoder().encode(["old"]).write(to: url)
-        let writer = LocalLibraryIndexWriter { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        let writer = FailingFileWriter(failWrites: [1]).makeWriter()
         let repository = LocalLibraryRepository<String>(url: url, writer: writer)
         var published: [String] = []
         try await repository.load { published = $0 }
         do {
             try await repository.update({ $0.append("new") }, publish: { published = $0 })
             XCTFail("expected write failure")
-        } catch {}
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
         XCTAssertEqual(published, ["old"])
         XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(contentsOf: url)), ["old"])
+        try await repository.update({ $0.append("retry") }, publish: { published = $0 })
+        XCTAssertEqual(published, ["old", "retry"])
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(contentsOf: url)), published)
     }
 
     @MainActor
     func testCorruptIndexIsRetainedAndCanBeRetriedAfterRepair() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let directory = library.directory
         let url = directory.appendingPathComponent("library.json")
         let damaged = Data("broken".utf8)
         try damaged.write(to: url)
@@ -97,14 +102,24 @@ final class LocalLibraryIndexWriterTests: XCTestCase {
 
     @MainActor
     func testConcurrentRepositoryChangesBuildOnTheLatestCommittedSnapshot() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let repository = LocalLibraryRepository<String>(url: url)
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let url = library.directory.appendingPathComponent("library.json")
+        let writer = FailingFileWriter(pauseOnWrite: 1)
+        let repository = LocalLibraryRepository<String>(url: url, writer: writer.makeWriter())
         var published: [String] = []
-        async let first: Void = repository.update({ $0.append("first") }, publish: { published = $0 })
-        async let second: Void = repository.update({ $0.append("second") }, publish: { published = $0 })
-        _ = try await (first, second)
-        XCTAssertEqual(Set(published), ["first", "second"])
+        // 与生产 Store 一样在主线程接收发布，第一份快照写入完成前不能对外可见。
+        let first = Task { @MainActor in
+            try await repository.update({ $0.append("first") }, publish: { published = $0 })
+        }
+        try await writer.gate.waitForEntry()
+        XCTAssertTrue(published.isEmpty)
+        let second = Task { @MainActor in
+            try await repository.update({ $0.append("second") }, publish: { published = $0 })
+        }
+        writer.gate.release()
+        _ = try await (first.value, second.value)
+        XCTAssertEqual(published, ["first", "second"])
         XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(contentsOf: url)), published)
     }
 

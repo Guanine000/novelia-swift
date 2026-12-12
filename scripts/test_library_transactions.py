@@ -20,7 +20,10 @@ parser.add_argument('--benchmark', action='store_true')
 parser.add_argument('--output', type=Path)
 parser.add_argument('--baseline-ref', help='Explicit pre-transaction commit to compare in isolated temporary directories')
 args = parser.parse_args()
+layout = json.loads((ROOT / 'scripts/source_layout.json').read_text())
 parts = [
+ layout['TestStorage.swift'], layout['ControlledRequest.swift'],
+ layout['FailingFileWriter.swift'], layout['SyntheticBookFactory.swift'],
  'Sources/NoveliaIOSCore/Domain/Novel.swift',
  'Sources/NoveliaIOSCore/Domain/LocalBookRecords.swift',
  'Sources/NoveliaIOSCore/Features/Library/LibraryOrganizer.swift',
@@ -87,23 +90,34 @@ struct FakeAPI: NovelDownloadService {
 actor UpdatingAPI: NovelDownloadService {
  var data = Data("new EPUB".utf8)
  var fails = false
- var waits = false
+ private var pending: ControlledRequest?
+ func blockNextDownload() -> ControlledRequest {
+  precondition(pending == nil)
+  let request = ControlledRequest()
+  pending = request
+  return request
+ }
+ private func beginDownload() async throws {
+  entered = true
+  let request = pending
+  pending = nil
+  try await request?.hold()
+ }
  var entered = false
  var receivedMode: WebNovelDownloadMode?
  var receivedSource: NovelTranslationSource?
- func configure(data: Data? = nil, fails: Bool = false, waits: Bool = false) {
-  if let data { self.data = data }; self.fails = fails; self.waits = waits
+ func configure(data: Data? = nil, fails: Bool = false) {
+  if let data { self.data = data }; self.fails = fails
  }
  func downloadWebNovelEPUB(to: URL, providerId: String, novelId: String, title: String,
                           translationSource: NovelTranslationSource?, mode: WebNovelDownloadMode) async throws {
-  receivedMode = mode; receivedSource = translationSource; entered = true
-  if waits { try await Task.sleep(nanoseconds: 30_000_000_000) }
+  receivedMode = mode; receivedSource = translationSource
+  try await beginDownload()
   if fails { throw CocoaError(.fileReadCorruptFile) }
   try data.write(to: to)
  }
  func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
-  entered = true
-  if waits { try await Task.sleep(nanoseconds: 30_000_000_000) }
+  try await beginDownload()
   if fails { throw CocoaError(.fileReadCorruptFile) }
   try data.write(to: destinationURL)
  }
@@ -112,31 +126,12 @@ actor UpdatingAPI: NovelDownloadService {
  var transfers: [(String, String)] = []
  func transfer(from: String, to: String) { transfers.append((from, to)) }
 }
-final class Faults: @unchecked Sendable {
- let lock = NSLock()
- var failWrites: Set<Int> = []
- var writes = 0
- var pauseOnWrite: Int?
- let entered = DispatchSemaphore(value: 0)
- let resume = DispatchSemaphore(value: 0)
- func persist(_ data: Data, _ url: URL) throws {
-  precondition(!Thread.isMainThread, "index write must leave the main thread")
-  lock.lock(); writes += 1; let current = writes
-  let fail = failWrites.contains(current); let pause = pauseOnWrite == current; lock.unlock()
-  if pause { entered.signal(); resume.wait() }
-  if fail { throw CocoaError(.fileWriteOutOfSpace) }
-  try data.write(to: url, options: .atomic)
- }
-}
 @MainActor func waitUntil(_ predicate: () -> Bool) async throws {
  for _ in 0..<10000 {
   if predicate() { return }
   try await Task.sleep(nanoseconds: 1_000_000)
  }
  throw CocoaError(.fileReadUnknown)
-}
-@MainActor func waitEntered(_ signal: DispatchSemaphore) async throws {
- try await waitUntil { signal.wait(timeout: .now()) == .success }
 }
 func createBook(_ directory: URL, title: String = "Old", count: Int = 1) throws -> [LocalWenkuEPUB] {
  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -158,22 +153,19 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try oldBytes.write(to: dir.appendingPathComponent(book.fileFilename))
   let index = dir.appendingPathComponent("library.json")
   try JSONEncoder().encode([book]).write(to: index)
-  let faults = Faults()
-  faults.pauseOnWrite = 1
-  if phase == "out-of-space" { faults.failWrites = [1] }
+  let faults = FailingFileWriter(failWrites: phase == "out-of-space" ? [1] : [], pauseOnWrite: 1)
   let store = WebNovelDownloadStore(api: UpdatingAPI(), directory: dir,
-      indexWriter: LocalLibraryIndexWriter(persist: { try faults.persist($0, $1) }))
+      indexWriter: faults.makeWriter())
   try await store.loadIfNeeded()
   // 另一书占用写入队列时，新文件已安装但尚可取消。写入已开始则以实际落盘结果为准。
   var blocker: Task<Bool, Never>?
   let updating: Task<Bool, Error>
   do {
-   defer { faults.resume.signal() }
+   defer { faults.gate.release() }
    if phase == "queued" {
-    let other = Novel(id: "remote/site/other", title: "Other", author: "", summary: "", genres: [],
-                      chapters: [], accent: .plum, providerId: "site", novelId: "other")
+    let other = SyntheticBookFactory.remote("other", title: "Other")
     blocker = Task { await store.download(other, mode: .bilingual, translationSource: .sakura) { $0 } }
-    try await waitEntered(faults.entered)
+    try await faults.gate.waitForEntry()
     let duplicate = await store.download(other, mode: .bilingual, translationSource: .sakura) { _ in
      preconditionFailure("duplicate download reached preparation")
     }
@@ -183,7 +175,7 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
    if phase == "queued" {
     try await waitUntil { (try? fm.contentsOfDirectory(atPath: dir.path).count) == 4 }
    } else {
-    try await waitEntered(faults.entered)
+    try await faults.gate.waitForEntry()
    }
    let prior = try JSONDecoder().decode([DownloadedWebNovel].self, from: Data(contentsOf: index))
    let installed = try fm.contentsOfDirectory(atPath: dir.path)
@@ -214,9 +206,9 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
 @main struct Checks {
  @MainActor static func main() async throws {
   let fm = FileManager.default
-  let root = fm.temporaryDirectory.appendingPathComponent("NoveliaTransactions-\(UUID())")
-  try fm.createDirectory(at: root, withIntermediateDirectories: true)
-  defer { try? fm.removeItem(at: root) }
+  let library = try TemporaryLibrary()
+  defer { library.cleanUp() }
+  let root = library.directory
   if CommandLine.arguments.contains("--benchmark") { try await benchmark(root); return }
   // 旧版可选字段仍可解码；初始化时不提前读写索引。
   let legacyDir = root.appendingPathComponent("legacy")
@@ -253,8 +245,8 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try await corrupt.loadIfNeeded(); precondition(corrupt.books.count == 1 && corrupt.storageError == nil && corrupt.isReady)
   // 编辑／删除失败时不发布状态也不删除文件；重试后能成功持久化。
   let editDir = root.appendingPathComponent("edit"); let original = try createBook(editDir)[0]
-  let faults = Faults(); faults.failWrites = [1, 2]
-  let edits = WenkuLocalLibraryStore(directory: editDir, indexWriter: LocalLibraryIndexWriter(persist: { try faults.persist($0, $1) }))
+  let faults = FailingFileWriter(failWrites: [1, 2])
+  let edits = WenkuLocalLibraryStore(directory: editDir, indexWriter: faults.makeWriter())
   try await edits.loadIfNeeded()
   do { try await edits.updateMetadata(id: original.id, title: "New", author: nil, description: nil, cover: .replace(UIImage())); preconditionFailure("must fail edit") } catch {}
   precondition(edits.books == [original]); let savedBefore = try disk(editDir); precondition(savedBefore == [original])
@@ -266,8 +258,8 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   // 关联与解除只改元数据；失败不发布，也不改文件、身份或原有阅读信息。
   let linkDir = root.appendingPathComponent("wenku-link")
   let linkOriginal = try createBook(linkDir)[0]
-  let linkFaults = Faults(); linkFaults.failWrites = [1]
-  let links = WenkuLocalLibraryStore(directory: linkDir, indexWriter: LocalLibraryIndexWriter(persist: { try linkFaults.persist($0, $1) }))
+  let linkFaults = FailingFileWriter(failWrites: [1])
+  let links = WenkuLocalLibraryStore(directory: linkDir, indexWriter: linkFaults.makeWriter())
   try await links.loadIfNeeded()
   let linkBytes = try Data(contentsOf: links.fileURL(for: linkOriginal))
   do { try await links.updateWenkuAssociation(id: linkOriginal.id, parentID: "work", parentTitle: "作品", volumeID: "卷一"); preconditionFailure("must fail association write") } catch {}
@@ -325,9 +317,9 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let metadataDir = root.appendingPathComponent("metadata")
   var incomplete = try createBook(metadataDir)[0]; incomplete.metadataLoaded = nil
   try JSONEncoder().encode([incomplete]).write(to: metadataDir.appendingPathComponent("library.json"))
-  let metadataFault = Faults(); metadataFault.failWrites = [1]
+  let metadataFault = FailingFileWriter(failWrites: [1])
   let metadataStore = WenkuLocalLibraryStore(directory: metadataDir,
-      indexWriter: LocalLibraryIndexWriter(persist: { try metadataFault.persist($0, $1) }))
+      indexWriter: metadataFault.makeWriter())
   await metadataStore.refreshMissingMetadata()
   precondition(metadataStore.storageError != nil && metadataStore.books == [incomplete])
   await metadataStore.refreshMissingMetadata()
@@ -351,8 +343,8 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   precondition(fm.fileExists(atPath: duplicateStore.fileURL(for: duplicateStore.books[0]).path))
   // 源端提交失败时回滚目标端；原书仍可读取。
   let sourceDir = root.appendingPathComponent("source"); let sourceBook = try createBook(sourceDir)[0]
-  let sourceFaults = Faults(); sourceFaults.failWrites = [1]
-  let source = WenkuLocalLibraryStore(directory: sourceDir, indexWriter: LocalLibraryIndexWriter(persist: { try sourceFaults.persist($0, $1) }))
+  let sourceFaults = FailingFileWriter(failWrites: [1])
+  let source = WenkuLocalLibraryStore(directory: sourceDir, indexWriter: sourceFaults.makeWriter())
   let targetDir = root.appendingPathComponent("target")
   let target = WebNovelDownloadStore(api: FakeAPI(), directory: targetDir)
   let state = LibraryStateStore()
@@ -372,10 +364,10 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   precondition(target.books == [existingTarget] && targetFilesBefore == targetFilesAfter)
   // 目标端回滚失败会明确报告；源数据与进度都不丢弃。
   let rollbackDir = root.appendingPathComponent("rollback-source"); let rollbackBook = try createBook(rollbackDir)[0]
-  let sourceFail = Faults(); sourceFail.failWrites = [1]
-  let targetFail = Faults(); targetFail.failWrites = [2]
-  let rs = WenkuLocalLibraryStore(directory: rollbackDir, indexWriter: LocalLibraryIndexWriter(persist: { try sourceFail.persist($0, $1) }))
-  let rt = WebNovelDownloadStore(api: FakeAPI(), directory: root.appendingPathComponent("rollback-target"), indexWriter: LocalLibraryIndexWriter(persist: { try targetFail.persist($0, $1) }))
+  let sourceFail = FailingFileWriter(failWrites: [1])
+  let targetFail = FailingFileWriter(failWrites: [2])
+  let rs = WenkuLocalLibraryStore(directory: rollbackDir, indexWriter: sourceFail.makeWriter())
+  let rt = WebNovelDownloadStore(api: FakeAPI(), directory: root.appendingPathComponent("rollback-target"), indexWriter: targetFail.makeWriter())
   let rstate = LibraryStateStore()
   do { try await LibraryMover.moveToNetwork(rollbackBook, web: rt, wenku: rs, state: rstate); preconditionFailure("must surface rollback failure") }
   catch { precondition(error.localizedDescription.contains("副本清理失败")) }
@@ -385,56 +377,57 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try fm.createDirectory(at: protectedSourceDir, withIntermediateDirectories: true)
   try Data("original".utf8).write(to: protectedSourceDir.appendingPathComponent(legacyWeb.fileFilename))
   try JSONEncoder().encode([legacyWeb]).write(to: protectedSourceDir.appendingPathComponent("library.json"))
-  let protectedFault = Faults(); protectedFault.failWrites = [1]; protectedFault.pauseOnWrite = 1
+  let protectedFault = FailingFileWriter(failWrites: [1], pauseOnWrite: 1)
   let protectedSource = WebNovelDownloadStore(api: FakeAPI(), directory: protectedSourceDir,
-      indexWriter: LocalLibraryIndexWriter(persist: { try protectedFault.persist($0, $1) }))
+      indexWriter: protectedFault.makeWriter())
   let protectedTarget = WenkuLocalLibraryStore(directory: root.appendingPathComponent("protected-wenku"))
   let protectedState = LibraryStateStore()
   let protectedMove = Task { try await LibraryMover.moveToWenku(legacyWeb, web: protectedSource, wenku: protectedTarget, state: protectedState) }
-  try await waitEntered(protectedFault.entered)
+  try await protectedFault.gate.waitForEntry()
   let createdTarget = protectedTarget.books[0]
   try await protectedTarget.updateMetadata(id: createdTarget.id, title: "Edited destination", author: nil, description: nil, cover: .keep)
-  protectedFault.resume.signal()
+  protectedFault.gate.release()
   do { try await protectedMove.value; preconditionFailure("must preserve a modified destination") }
   catch { precondition(error.localizedDescription.contains("副本清理失败")) }
   precondition(protectedSource.books == [legacyWeb] && protectedTarget.books.first?.title == "Edited destination" && protectedState.transfers.isEmpty)
   // 索引写入进行中时仍显示旧快照；随后的插入基于已提交的编辑。
   let concurrentDir = root.appendingPathComponent("concurrent"); let base = try createBook(concurrentDir)[0]
-  let delayed = Faults(); delayed.pauseOnWrite = 1
-  let concurrent = WenkuLocalLibraryStore(directory: concurrentDir, indexWriter: LocalLibraryIndexWriter(persist: { try delayed.persist($0, $1) }))
+  let delayed = FailingFileWriter(pauseOnWrite: 1)
+  let concurrent = WenkuLocalLibraryStore(directory: concurrentDir, indexWriter: delayed.makeWriter())
   try await concurrent.loadIfNeeded()
   let edit = Task { try await concurrent.updateMetadata(id: base.id, title: "Edited", author: "Author", description: nil, cover: .keep) }
-  try await waitEntered(delayed.entered)
+  try await delayed.gate.waitForEntry()
   precondition(concurrent.books[0].title == base.title, "no optimistic publication before disk commit")
   let incoming = LocalWenkuEPUB(id: UUID(), title: "Incoming", filename: "incoming.txt", addedAt: Date(), metadataLoaded: true, fileFormat: .txt)
   let incomingFile = root.appendingPathComponent("incoming.txt"); try Data("new content".utf8).write(to: incomingFile)
   let insert = Task { try await concurrent.restoreFromSync(incoming, files: [incoming.filename: incomingFile]) }
-  delayed.resume.signal(); try await edit.value; try await insert.value
+  delayed.gate.release(); try await edit.value; try await insert.value
   precondition(concurrent.books.count == 2 && concurrent.books.contains { $0.title == "Edited" })
   let savedConcurrent = try disk(concurrentDir); precondition(savedConcurrent == concurrent.books)
   // 目标端写入开始后取消，仍会发布已提交的状态，再由不受取消影响的清理任务回滚。
   let cancelDir = root.appendingPathComponent("cancel-source"); let cancelBook = try createBook(cancelDir)[0]
   let cs = WenkuLocalLibraryStore(directory: cancelDir)
-  let paused = Faults(); paused.pauseOnWrite = 1
-  let ct = WebNovelDownloadStore(api: FakeAPI(), directory: root.appendingPathComponent("cancel-target"), indexWriter: LocalLibraryIndexWriter(persist: { try paused.persist($0, $1) }))
+  let paused = FailingFileWriter(pauseOnWrite: 1)
+  let ct = WebNovelDownloadStore(api: FakeAPI(), directory: root.appendingPathComponent("cancel-target"), indexWriter: paused.makeWriter())
   let cancelState = LibraryStateStore()
   let moving = Task { try await LibraryMover.moveToNetwork(cancelBook, web: ct, wenku: cs, state: cancelState) }
-  try await waitEntered(paused.entered); moving.cancel(); paused.resume.signal()
+  try await paused.gate.waitForEntry(); moving.cancel(); paused.gate.release()
   do { try await moving.value; preconditionFailure("cancelled move must fail") } catch {}
   precondition(cs.books.count == 1 && ct.books.isEmpty && cancelState.transfers.isEmpty)
   precondition(fm.fileExists(atPath: cs.fileURL(for: cancelBook).path))
   // 删除后才完成的替换副本不能让旧书复活。
   let raceDir = root.appendingPathComponent("race"); let raceBook = try createBook(raceDir)[0]
-  let copyEntered = DispatchSemaphore(value: 0); let copyResume = DispatchSemaphore(value: 0)
+  let copyGate = ControlledFileOperation()
   let copier = LocalLibraryFileCopier { input, output in
-   copyEntered.signal(); copyResume.wait(); try FileManager.default.copyItem(at: input, to: output)
+   copyGate.hold()
+   try FileManager.default.copyItem(at: input, to: output)
   }
   let race = WenkuLocalLibraryStore(directory: raceDir, fileCopier: copier)
   try await race.loadIfNeeded()
   let replacement = Task { try await race.replaceFromSync(raceBook, files: [raceBook.filename: incomingFile]) }
-  try await waitEntered(copyEntered)
+  try await copyGate.waitForEntry()
   let removing = Task { try await race.remove(raceBook) }
-  try await waitUntil { race.books.isEmpty }; copyResume.signal()
+  try await waitUntil { race.books.isEmpty }; copyGate.release()
   try await removing.value
   do { try await replacement.value; preconditionFailure("deleted book must not be restored by an old copy") } catch {}
   precondition(race.books.isEmpty)
@@ -443,8 +436,7 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   // 真实下载 Store 的手动 EPUB 更新：保留译源/模式、同内容不替换、失败不损坏旧文件。
   let updateDir = root.appendingPathComponent("epub-update")
   try fm.createDirectory(at: updateDir, withIntermediateDirectories: true)
-  let novel = Novel(id: "remote/site/one", title: "Update", author: "", summary: "", genres: [], chapters: [], accent: .plum,
-                    providerId: "site", novelId: "one")
+  let novel = SyntheticBookFactory.remote("one", title: "Update")
   // 首次下载在确认前不发布记录，跳过清理暂存，修复副本沿用原书身份和下载配置。
   let intakeDir = root.appendingPathComponent("epub-intake")
   let intake = WebNovelDownloadStore(api: UpdatingAPI(), directory: intakeDir)
@@ -481,12 +473,10 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try await updating.loadIfNeeded()
   // A 暂停在下载中，B 以相同文件名完成首次下载，随后取消 A。
   do {
-   let other = Novel(id: "remote/site/two", title: novel.title, author: "", summary: "", genres: [],
-                     chapters: [], accent: .plum, providerId: "site", novelId: "two")
-   await updateAPI.configure(waits: true)
+   let other = SyntheticBookFactory.remote("two", title: novel.title)
+   let held = await updateAPI.blockNextDownload()
    let waiting = Task { try await updating.updateEPUB(updateBook) }
-   while !(await updateAPI.entered) { await Task.yield() }
-   await updateAPI.configure(waits: false)
+   try await held.waitForRequest()
    let done = await updating.download(other, mode: .bilingual, translationSource: .sakura) { $0 }
    precondition(done)
    let saved = updating.books.first { $0.id == other.id }!
@@ -515,9 +505,9 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   await updateAPI.configure(fails: true)
   do { _ = try await updating.updateEPUB(updatedRecord); preconditionFailure("download must fail") } catch {}
   precondition(updating.books == [updatedRecord] && fm.fileExists(atPath: updatedURL.path))
-  let failUpdate = Faults(); failUpdate.failWrites = [1]
+  let failUpdate = FailingFileWriter(failWrites: [1])
   let updateWriterFailure = WebNovelDownloadStore(api: FakeAPI(), directory: updateDir,
-      indexWriter: LocalLibraryIndexWriter(persist: { try failUpdate.persist($0, $1) }))
+      indexWriter: failUpdate.makeWriter())
   try await updateWriterFailure.loadIfNeeded()
   do { _ = try await updateWriterFailure.updateEPUB(updatedRecord); preconditionFailure("commit must fail") } catch {}
   precondition(updateWriterFailure.books == [updatedRecord] && fm.fileExists(atPath: updatedURL.path))
@@ -561,11 +551,12 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try await validationFailure.loadIfNeeded()
   do { _ = try await validationFailure.updateEPUB(updatedRecord); preconditionFailure("validation must fail") } catch {}
   precondition(validationFailure.books == [updatedRecord] && fm.fileExists(atPath: updatedURL.path))
-  let cancelAPI = UpdatingAPI(); await cancelAPI.configure(waits: true)
+  let cancelAPI = UpdatingAPI()
+  let held = await cancelAPI.blockNextDownload()
   let cancelledUpdate = WebNovelDownloadStore(api: cancelAPI, directory: updateDir)
   try await cancelledUpdate.loadIfNeeded()
   let cancelTask = Task { try await cancelledUpdate.updateEPUB(updatedRecord) }
-  while !(await cancelAPI.entered) { try await Task.sleep(nanoseconds: 1_000_000) }
+  try await held.waitForRequest()
   cancelTask.cancel()
   do { _ = try await cancelTask.value; preconditionFailure("cancel must fail") } catch is CancellationError {}
   precondition(cancelledUpdate.books == [updatedRecord] && fm.fileExists(atPath: updatedURL.path))
@@ -632,8 +623,8 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   try await cloudValidation.loadIfNeeded()
   do { try await cloudValidation.replaceFromSync(cloudRecord, files: [cloudRecord.fileFilename: cloudFile]); preconditionFailure("invalid replacement must fail") } catch {}
   precondition(cloudValidation.books == [keptCloud] && fm.fileExists(atPath: keptCloudURL.path))
-  let cloudFaults = Faults(); cloudFaults.failWrites = [1]
-  let cloudCommit = WebNovelDownloadStore(api: FakeAPI(), directory: cloudDir, indexWriter: LocalLibraryIndexWriter(persist: { try cloudFaults.persist($0, $1) }))
+  let cloudFaults = FailingFileWriter(failWrites: [1])
+  let cloudCommit = WebNovelDownloadStore(api: FakeAPI(), directory: cloudDir, indexWriter: cloudFaults.makeWriter())
   try await cloudCommit.loadIfNeeded()
   do { try await cloudCommit.replaceFromSync(cloudRecord, files: [cloudRecord.fileFilename: cloudFile]); preconditionFailure("cloud commit must fail") } catch {}
   precondition(cloudCommit.books == [keptCloud] && fm.fileExists(atPath: keptCloudURL.path))

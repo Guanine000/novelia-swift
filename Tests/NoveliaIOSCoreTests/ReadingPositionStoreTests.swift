@@ -4,15 +4,12 @@ import XCTest
 
 @MainActor
 final class ReadingPositionStoreTests: XCTestCase {
-    private var suites: [String] = []
-    private func preferences() -> UserDefaults {
-        let suite = "reading-position-boundary-" + UUID().uuidString
-        suites.append(suite)
-        return UserDefaults(suiteName: suite)!
-    }
+    private let isolated = IsolatedDefaults()
+    private func preferences() -> UserDefaults { isolated.make() }
+
     override func tearDown() {
-        for suite in suites { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        suites.removeAll()
+        isolated.cleanUp()
+        super.tearDown()
     }
 
     func testPositionsPersistWithExistingKeysAndFormats() throws {

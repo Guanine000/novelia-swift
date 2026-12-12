@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """用隔离的偏好与文件测试生产统计 Store；不使用用户数据，也不访问网络。"""
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+layout = json.loads((root / 'scripts/source_layout.json').read_text())
+storage = root / layout['TestStorage.swift']
 source = (root / 'Sources/NoveliaIOSCore/Features/Statistics/ReadingStatisticsStore.swift').read_text()
 contracts = (root/'Sources/NoveliaIOSCore/Domain/LocalServiceContracts.swift').read_text()
 contracts = contracts[contracts.index('@MainActor\nprotocol ReadingTimeRecording'):]
@@ -26,18 +29,15 @@ final class MemoryDeviceIDs: ReadingDeviceIDStoring {
 @MainActor
 struct StatisticsStoreCheck {
     static func main() throws {
-        var suites: [String] = []
-        defer { for suite in suites { UserDefaults(suiteName: suite)!.removePersistentDomain(forName: suite) } }
-        func prefs() -> UserDefaults {
-            let suite = "StatisticsStoreCheck.\(UUID())"
-            suites.append(suite)
-            return UserDefaults(suiteName: suite)!
-        }
+        let preferences = IsolatedDefaults()
+        defer { preferences.cleanUp() }
+        let prefs = preferences.make
         // 每份偏好对应一个临时统计目录，模拟同一安装的偏好与 Application Support。
         final class Folders { var byDefaults: [ObjectIdentifier: URL] = [:] }
         let folders = Folders()
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("StatisticsStoreCheck-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: base) }
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let base = library.directory
         func folder(_ defaults: UserDefaults) -> URL {
             if let url = folders.byDefaults[ObjectIdentifier(defaults)] { return url }
             let url = base.appendingPathComponent(UUID().uuidString)
@@ -188,6 +188,6 @@ with tempfile.TemporaryDirectory(prefix='novelia-statistics-store-') as folder:
     fixture = folder / 'StoreCheck.swift'
     fixture.write_text(harness)
     binary = folder / 'store-check'
-    subprocess.run(['swiftc', '-parse-as-library', '-module-cache-path', str(folder / 'ModuleCache'),
+    subprocess.run(['swiftc', '-parse-as-library', str(storage), '-module-cache-path', str(folder / 'ModuleCache'),
                     str(root / 'Sources/NoveliaIOSCore/Domain/ReadingActivity.swift'), str(root / 'Sources/NoveliaIOSCore/Features/Statistics/ReadingStatistics.swift'), str(fixture), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

@@ -4,9 +4,9 @@ import XCTest
 
 final class ArchitectureReplacementTests: XCTestCase {
     func testCompleteReplacementCollectionAndStateTransitions() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let directory = library.directory
         let sample = directory.appendingPathComponent("sample.epub")
         let bytes = Data("Synthetic download payload".utf8)
         try bytes.write(to: sample)
@@ -75,6 +75,36 @@ final class ArchitectureReplacementTests: XCTestCase {
         _ = try await api.forum.replies(postID: 42, rootID: comment.id, page: 0, pageSize: 20)
         let calls = await backend.callCounts()
         XCTAssertEqual(calls.count, 32, "Every replacement interface operation must be exercised")
+    }
+
+    func testCancelledDownloadDoesNotConsumeTheNextRequest() async throws {
+        let library = try TemporaryLibrary()
+        defer { library.cleanUp() }
+        let source = library.directory.appendingPathComponent("source.epub")
+        let destination = library.directory.appendingPathComponent("result.epub")
+        let bytes = Data("retry".utf8)
+        try bytes.write(to: source)
+        let gate = ControlledRequest()
+        let backend = ArchitectureFixtureBackend(sampleFile: {
+            try await gate.hold()
+            return source
+        }, updatedSampleFile: { source })
+        let api = backend.services()
+        let novel = SyntheticBookFactory.remote("one", title: "Book", provider: "fixture")
+        let download = Task {
+            try await api.downloads.downloadWebNovelEPUB(to: destination, providerId: "fixture", novelId: "one",
+                                                         title: novel.title, translationSource: .gpt, mode: .translated)
+        }
+        try await gate.waitForRequest()
+        download.cancel()
+        do {
+            try await download.value
+            XCTFail("取消后不能安装文件")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try await api.downloads.downloadWebNovelEPUB(to: destination, providerId: "fixture", novelId: "one",
+                                                     title: novel.title, translationSource: .gpt, mode: .translated)
+        XCTAssertEqual(try Data(contentsOf: destination), bytes)
     }
 
     func testReplacementFailurePropagatesAndRetryUsesSameService() async throws {
