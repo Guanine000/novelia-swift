@@ -417,6 +417,28 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let updateAPI = UpdatingAPI()
   let updating = WebNovelDownloadStore(api: updateAPI, directory: updateDir)
   try await updating.loadIfNeeded()
+  // A 暂停在下载中，B 以相同文件名完成首次下载，随后取消 A。
+  do {
+   let other = Novel(id: "remote/site/two", title: novel.title, author: "", summary: "", genres: [],
+                     chapters: [], accent: .plum, providerId: "site", novelId: "two")
+   await updateAPI.configure(waits: true)
+   let waiting = Task { try await updating.updateEPUB(updateBook) }
+   while !(await updateAPI.entered) { await Task.yield() }
+   await updateAPI.configure(waits: false)
+   let done = await updating.download(other, mode: .bilingual, translationSource: .sakura) { $0 }
+   precondition(done)
+   let saved = updating.books.first { $0.id == other.id }!
+   let target = updating.fileURL(for: saved)
+   let before = try Data(contentsOf: target)
+   waiting.cancel()
+   do { _ = try await waiting.value; preconditionFailure("update must cancel") } catch is CancellationError {}
+   let reopened = WebNovelDownloadStore(api: updateAPI, directory: updateDir)
+   try await reopened.loadIfNeeded()
+   let after = try Data(contentsOf: target)
+   let original = try Data(contentsOf: updating.fileURL(for: updateBook))
+   precondition(before == after && original == oldBytes && reopened.books == [saved, updateBook])
+   try await updating.remove(saved)
+  }
   let updated = try await updating.updateEPUB(updateBook)
   precondition(updated && updating.books.count == 1 && updating.books[0].id == updateBook.id)
   precondition(updating.books[0].downloadedAt > updateBook.downloadedAt)

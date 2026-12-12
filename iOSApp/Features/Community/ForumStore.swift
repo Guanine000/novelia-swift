@@ -25,8 +25,17 @@ final class ForumStore: ObservableObject {
             .sorted { $0.sortOrder < $1.sortOrder } ?? []
     }
     @Published var sort: ForumSort = .active
-    @Published var source: ForumFeedSource = .all
+    @Published private(set) var source: ForumFeedSource = .all
 
+    // 同一次查询的翻页或刷新失败可保留原页，筛选条件改变后不能再展示原结果。
+    private struct Feed: Equatable {
+        let source: ForumFeedSource
+        let category: String
+        let query: String
+        let sort: ForumSort
+        let tagID: Int64?
+    }
+    private var displayedFeed: Feed?
     private let pageSize = 20
     var pageCount: Int { max(1, Int((total + Int64(pageSize) - 1) / Int64(pageSize))) }
     var hasNextPage: Bool { Int64((page + 1) * pageSize) < total }
@@ -64,6 +73,9 @@ final class ForumStore: ObservableObject {
         let generation = requestGeneration
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         activeServerQuery = source == .all ? normalizedQuery : ""
+        let tagID = filterTags.contains(where: { $0.id == selectedTagID }) ? selectedTagID : nil
+        let feed = Feed(source: source, category: selectedCategory, query: activeServerQuery, sort: sort, tagID: tagID)
+        if displayedFeed != feed { clearResults() }
         isLoadingPosts = true
         errorMessage = nil
         defer { if generation == requestGeneration { isLoadingPosts = false } }
@@ -74,10 +86,11 @@ final class ForumStore: ObservableObject {
                 category: selectedCategory,
                 query: normalizedQuery,
                 sort: sort,
-                tagID: filterTags.contains(where: { $0.id == selectedTagID }) ? selectedTagID : nil,
+                tagID: tagID,
                 source: source
             )
             guard generation == requestGeneration else { return }
+            displayedFeed = feed
             posts = result.items
             total = result.total
             page = requestedPage
@@ -108,6 +121,24 @@ final class ForumStore: ObservableObject {
 
     func clearError() {
         errorMessage = nil
+    }
+
+    private func clearResults() {
+        displayedFeed = nil
+        posts = []
+        total = 0
+        page = 0
+    }
+
+    func accountDidChange() {
+        requestGeneration += 1
+        isLoadingPosts = false
+        errorMessage = nil
+        source = .all
+        selectedTagID = nil
+        query = ""
+        activeServerQuery = ""
+        clearResults()
     }
 
     func selectSource(_ value: ForumFeedSource) async {

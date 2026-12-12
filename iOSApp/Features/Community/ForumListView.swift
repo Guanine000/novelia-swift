@@ -194,7 +194,8 @@ private struct ForumContentView: View {
                 ForumPostDetailView(postID: postID)
             }
             .navigationTitle("社区")
-            .navigationBarTitleDisplayMode(isSearching ? .inline : .large)
+            // 搜索时切换大标题会让导航栏保留原触控高度，遮住搜索框和清除按钮。
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .compatTopBarLeading) {
                     Menu {
@@ -260,11 +261,14 @@ private struct ForumContentView: View {
             .confirmationDialog("退出登录？", isPresented: $isConfirmingLogout, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {
                     auth.logout()
-                    Task { await store.selectSource(.all) }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("小说与论坛使用同一账号，会一起退出。")
+            }
+            .onValueChange(of: auth.username) { _, _ in
+                store.accountDidChange()
+                Task { await store.loadPosts() }
             }
             .onValueChange(of: store.query) { _, newValue in
                 guard newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

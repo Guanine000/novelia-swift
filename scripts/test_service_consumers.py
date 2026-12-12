@@ -36,6 +36,7 @@ custom = {'searchNovels', 'siteRankedNovels', 'chapter', 'searchWenku',
           'cloudFavoriteFolders', 'cloudWenkuFavoriteFolders', 'cloudFavorites',
           'cloudWenkuFavorites', 'cloudReadingHistory', 'readingHistoryPaused',
           'updateWebReadingHistory', 'novelForContinuation', 'categories', 'posts',
+          'setReadingHistoryPaused', 'clearReadingHistory', 'deleteReadingHistory',
           'addCloudFavorite', 'removeCloudFavorite'}
 unused = ''
 for signature in methods:
@@ -61,11 +62,36 @@ func book(_ name: String = "book") -> Novel {
 actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     FavoritesService, ReadingHistoryService, NovelDownloadService, BookCommentsService, ForumService {
     var calls: [String: Int] = [:]
-    var slowHistory = false
+    private var blockedCall: String?
+    private var suspended: CheckedContinuation<Void, Never>?
+    private var paused = false
+    private var fullPage = false
+    private var pauseUnavailable = false
+    func configureHistory(full: Bool = false, unavailable: Bool = false) {
+        fullPage = full
+        pauseUnavailable = unavailable
+    }
+    // 只阻塞下一次指定的调用，由测试在编辑完成后明确放行。
+    func block(_ call: String) { blockedCall = call }
+    func hold(_ call: String) async {
+        guard blockedCall == call else { return }
+        blockedCall = nil
+        await withCheckedContinuation { suspended = $0 }
+    }
+    func waitForRequest() async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while suspended == nil {
+            precondition(ContinuousClock.now < deadline, "Expected request did not arrive")
+            await Task.yield()
+        }
+    }
+    func release() {
+        suspended?.resume()
+        suspended = nil
+    }
     var lastFilter: NovelCatalogFilter?
     func count(_ name: String) -> Int { calls[name, default: 0] }
     func mark(_ name: String) { calls[name, default: 0] += 1 }
-    func configureSlowHistory() { slowHistory = true }
     func searchNovels(query: String, page: Int, exactTag: Bool,
                       filter: NovelCatalogFilter) async throws -> NoveliaRankPage {
         mark("search")
@@ -107,11 +133,26 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     func removeCloudFavorite(providerId: String, novelId: String, folderId: String) async throws { mark("remove") }
     func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem] {
         mark("history")
-        if slowHistory { try await Task.sleep(for: .milliseconds(100)) }
+        await hold("history")
+        if fullPage {
+            return (0..<20).map { NoveliaCloudReadingHistoryItem(novel: book("page-\(page)-\($0)"), lastReadAt: 1) }
+        }
         return [NoveliaCloudReadingHistoryItem(novel: book(), lastReadAt: 1)]
     }
-    func readingHistoryPaused() async throws -> Bool { mark("historyPaused"); return false }
-    func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws { mark("record") }
+    func setReadingHistoryPaused(_ value: Bool) async throws { paused = value }
+    func clearReadingHistory() async throws { mark("clear") }
+    func deleteReadingHistory(providerId: String, novelId: String) async throws { mark("delete") }
+    func readingHistoryPaused() async throws -> Bool {
+        mark("historyPaused")
+        if pauseUnavailable { throw TestError.unexpectedCall("offline") }
+        let result = paused
+        await hold("pause")
+        return result
+    }
+    func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws {
+        mark("record")
+        await hold("record")
+    }
     func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail {
         mark("continuation"); return NoveliaCloudNovelDetail(novel: book(novelId), lastReadChapterID: "one")
     }
@@ -121,6 +162,12 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     }
     func posts(page: Int, pageSize: Int, category: String, query: String, sort: ForumSort,
                tagID: Int64?, source: ForumFeedSource) async throws -> ForumPage<ForumPost> {
+        await hold("posts")
+        if query == "offline" { throw TestError.unexpectedCall("offline") }
+        if source == .favorites {
+            let item = try JSONDecoder().decode(ForumPost.self, from: Data(#"{"id":42,"categoryId":1,"title":"old"}"#.utf8))
+            return ForumPage(total: 41, items: [item])
+        }
         mark("posts"); return ForumPage(total: 0, items: [])
     }
 ''' + unused + r'''
@@ -199,12 +246,89 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         await history.recordRead(novel: book(), chapterId: "one", account: "alice")
         let records = await backend.count("record")
         precondition(records == 1)
-        await backend.configureSlowHistory()
+        func cachedHistory() throws -> [NoveliaCloudReadingHistoryItem] {
+            try JSONDecoder().decode([NoveliaCloudReadingHistoryItem].self,
+                                     from: defaults.data(forKey: "cloudReadingHistory.v1.alice")!)
+        }
+        await backend.block("pause")
+        let stalePause = Task { await history.refresh(account: "alice") }
+        await backend.waitForRequest()
+        try await history.setPaused(true, account: "alice")
+        await backend.release()
+        await stalePause.value
+        await history.recordRead(novel: book("second"), chapterId: "one", account: "alice")
+        let pausedCount = await backend.count("record")
+        let pausedCache = try cachedHistory()
+        precondition(history.isPaused && pausedCount == records && history.items.count == 1 && pausedCache.count == 1)
+        try await history.setPaused(false, account: "alice")
+
+        await backend.block("record")
+        let lateRecord = Task { await history.recordRead(novel: book("late"), chapterId: "one", account: "alice") }
+        await backend.waitForRequest()
+        try await history.setPaused(true, account: "alice")
+        try await history.setPaused(false, account: "alice")
+        await backend.release()
+        await lateRecord.value
+        let unchanged = try cachedHistory()
+        precondition(history.items.count == 1 && unchanged.count == 1)
+
+        await backend.block("history")
+        let oldList = Task { await history.refresh(account: "alice") }
+        await backend.waitForRequest()
+        await history.recordRead(novel: book("recent"), chapterId: "one", account: "alice")
+        await backend.release()
+        await oldList.value
+        let recent = try cachedHistory()
+        precondition(history.items.first?.novel.id == "recent" && recent.first?.novel.id == "recent")
+
+        await backend.block("record")
+        let clearedRecord = Task { await history.recordRead(novel: book("late"), chapterId: "one", account: "alice") }
+        await backend.waitForRequest()
+        try await history.clear(account: "alice")
+        await backend.release()
+        await clearedRecord.value
+        let cleared = try cachedHistory()
+        precondition(history.items.isEmpty && cleared.isEmpty)
+
+        for operation in ["delete", "clear", "page"] {
+            await backend.configureHistory(full: operation == "page")
+            await history.refresh(account: "alice")
+            await backend.block("history")
+            let stale = Task {
+                if operation == "page" { await history.loadMore(account: "alice") }
+                else { await history.refresh(account: "alice") }
+            }
+            await backend.waitForRequest()
+            if operation == "delete" { try await history.delete(history.items[0], account: "alice") }
+            else { try await history.clear(account: "alice") }
+            precondition(!history.isLoading && !history.isLoadingMore && !history.canLoadMore)
+            await backend.release()
+            await stale.value
+            let cache = try cachedHistory()
+            precondition(history.items.isEmpty && cache.isEmpty && history.errorMessage == nil)
+        }
+        await backend.configureHistory()
+        await backend.block("history")
         let pending = Task { await history.refresh(account: "alice") }
-        try await Task.sleep(for: .milliseconds(20))
+        await backend.waitForRequest()
         session.logout(); await history.refresh(account: nil)
+        await backend.release()
         await pending.value
         precondition(history.items.isEmpty, "Logged-out history must not be restored by an old response")
+
+        session.username = "bob"
+        let beforeBob = await backend.count("record")
+        await backend.configureHistory(unavailable: true)
+        await history.recordRead(novel: book(), chapterId: "one", account: "bob")
+        await backend.configureHistory()
+        try await backend.setReadingHistoryPaused(true)
+        await history.recordRead(novel: book(), chapterId: "one", account: "bob")
+        let afterBob = await backend.count("record")
+        precondition(history.isPaused && beforeBob == afterBob && history.items.isEmpty)
+        try await history.setPaused(false, account: "bob")
+        await history.recordRead(novel: book("new"), chapterId: "one", account: "bob")
+        let resumed = await backend.count("record")
+        precondition(resumed == beforeBob + 1 && history.items.map { $0.novel.id } == ["new"])
 
         let wenku = WenkuStore(api: backend, favorites: backend)
         await wenku.search("test")
@@ -214,6 +338,25 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         let forum = ForumStore(api: backend)
         await forum.loadCategories(); await forum.selectCategory("novel")
         precondition(forum.categories.count == 1 && forum.posts.isEmpty)
+
+        await forum.selectSource(.favorites)
+        await forum.loadPosts(page: 1)
+        forum.query = "offline"
+        await forum.loadPosts(page: 2)
+        precondition(forum.errorMessage != nil && forum.page == 1 && forum.total == 41 && forum.posts.count == 1)
+        await forum.selectSource(.all)
+        precondition(forum.errorMessage != nil)
+        forum.clearError()
+        precondition(forum.source == .all && forum.page == 0 && forum.total == 0 && forum.posts.isEmpty)
+        forum.query = ""
+        await forum.selectSource(.favorites)
+        await backend.block("posts")
+        let privatePage = Task { await forum.loadPosts(page: 1) }
+        await backend.waitForRequest()
+        forum.accountDidChange()
+        await backend.release()
+        await privatePage.value
+        precondition(forum.source == .all && forum.posts.isEmpty && forum.total == 0 && !forum.isLoadingPosts)
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

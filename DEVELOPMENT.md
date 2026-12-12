@@ -128,6 +128,10 @@ API 失败时尝试同一仓库的 `/releases/latest` 网页重定向，只从�
 
 共享封面组件位于 `iOSApp/Shared/CoverImage.swift`。日志、更新、设置键与通用哈希位于 Core 的 Support。不要因某文件被多个页面引用就把它的业务职责移动到 Shared 或 Support。
 
+Root 随账号切换调用 `ReadingHistoryStore.syncAccount`。历史列表按账号和请求代次接收结果，清空或删除成功后使在途读取和上报失效，重置加载标记。暂停状态单独校验，未确认时先查询，查询失败跳过本次上报；暂停前已发出的请求无法撤回，迟到响应不更新缓存。恢复记录只处理新阅读，本机进度独立保存。
+
+`ForumStore` 按来源、分类、服务端关键词、排序和标签判断是否还能显示上一页。账号变化时页面同步清除结果并使在途请求失效，再加载全部帖子；本地浏览记录仍由独立 Store 管理。
+
 在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效；同时在 `meta/index.json` 维护单章轻量元数据索引（缺失或损坏时自动从单章文件重建，持久化失败时主动失效索引避免分叉），并在 `catalogs/` 子目录按账号保存轻量目录快照（旧版无快照时由已缓存章节兜底重建），支持作品详情页断网自动回退离线目录及在「离线章节」管理页直接打开目录阅读。`ReaderSettings.offlineChapterBatch` 在进程内持有一个串行的单书批次，继续通过同一缓存与 Domain 正文服务取章。详情页与全局离线章节管理观察同一进度；Root 在账号变化时取消旧批次，批次在每章之间也复核账号。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
 
 典型调用链如下：
@@ -383,7 +387,7 @@ Yuedu 路径有宿主级兼容处理：剥离脚本、按设备条件处理媒�
 
 ### 手动更新事务
 
-书库本机网络小说 EPUB 的菜单通过 `WebNovelDownloadStore.updateEPUB` 沿用旧记录的模式／译源重新请求整本文件；文件生成请求忽略本机 HTTP 缓存并要求重新验证。相同字节保留原文件与时间，新内容在提交时比较原记录，避免删除／移动竞态导致复活；失败与取消清理新文件，成功才移除旧文件。更新不更改 WebDAV 协议和按需下载规则。
+书库本机网络小说 EPUB 的菜单通过 `WebNovelDownloadStore.updateEPUB` 沿用旧记录的模式／译源重新请求整本文件；文件生成请求忽略本机 HTTP 缓存并要求重新验证。首次下载和更新使用任务独占的 UUID 暂存目录；更新在暂存路径比较哈希、验证新书后，在主执行器上连续选名和移动，仅回滚已成功移入的文件。相同字节保留原文件与时间，新内容在提交时比较原记录，避免删除／移动竞态导致复活；失败与取消清理新文件，成功才移除旧文件。更新不更改 WebDAV 协议和按需下载规则。
 
 App 在 Root 注入包含原下载记录的 `WebNovelEPUBUpdate.prepare`。先验证新容器和 spine，再按明确的小说身份及旧文件哈希迁移已确认章节状态，成功后 Store 才提交替换；旧文件损坏时允许更新有效新文件。迁移保留原时间和旧哈希记录，提交失败可能留下无文件引用的 ID 状态，不表示文件已替换。网站 `episodeN.xhtml` 是序号，不能作为稳定章节 ID，不再调用路径匹配推断身份。`EPUBUpdateState` 仅保留历史辅助测试，不是当前网络小说的更新迁移路径。
 
@@ -644,7 +648,7 @@ python3 scripts/check_architecture_boundaries.py
 git diff --check
 ```
 
-其他离线回归脚本也通过 `python3 scripts/<脚本名>.py` 执行；先读取脚本参数与前置条件。`scripts/build_local_release.py` 发布前要求架构依赖检查和以下七项离线回归通过，另以 `test_local_release.py` 每次检查打包与缓存关卡。`local_build_cache.py` 按工作区隔离固定缓存，`run_package_tests.py` 是独立测试和发布共用入口；相同完整源码、命令、环境、工具链和模拟器运行时的成功检查可在 24 小时内复用，日志摘要损坏/缺失、源码变化、失败或依赖检出修改不允许复用，筛选测试不能满足完整测试。编译与检查加文件锁；Release 始终调用 Xcode 增量构建，许可、生产排除和最终 IPA 检查每次执行。强制检查、全新构建及耗时记录见 [本机构建与分发](docs/BUILD.md#缓存复验与耗时)。
+其他离线回归脚本也通过 `python3 scripts/<脚本名>.py` 执行；先读取脚本参数与前置条件。`scripts/build_local_release.py` 发布前要求架构依赖检查和以下九项离线回归通过，另以 `test_local_release.py` 每次检查打包与缓存关卡。`local_build_cache.py` 按工作区隔离固定缓存，`run_package_tests.py` 是独立测试和发布共用入口；相同完整源码、命令、环境、工具链和模拟器运行时的成功检查可在 24 小时内复用，日志摘要损坏/缺失、源码变化、失败或依赖检出修改不允许复用，筛选测试不能满足完整测试。编译与检查加文件锁；Release 始终调用 Xcode 增量构建，许可、生产排除和最终 IPA 检查每次执行。强制检查、全新构建及耗时记录见 [本机构建与分发](docs/BUILD.md#缓存复验与耗时)。
 
 | 脚本 | 覆盖范围 |
 |---|---|
@@ -654,7 +658,9 @@ git diff --check
 | `test_library_store.py` | 书库展示分组、清理与后台哈希（隔离文件） |
 | `test_library_transactions.py` | 真实书库 Store 的旧格式、损坏索引、失败提交、移动回滚、取消与并发文件操作（平台服务为本地适配） |
 | `test_reading_statistics_store.py` | 阅读统计存储（隔离偏好） |
-| `test_service_consumers.py` | 功能 Store 与章节缓存通过注入服务工作 |
+| `test_service_consumers.py` | 服务注入、历史清空／暂停与在途读写、论坛切换失败和章节缓存 |
+| `test_auth_refresh_queue.py` | 会话续期排队、合并和退出失效 |
+| `test_speech_playback.py` | 朗读生命周期、控制与移交，日志写入临时目录 |
 
 涉及文件注册、服务组装或 SwiftUI 页面时，必须确认 App 目标编译，Package 测试不能替代 App 编译。
 

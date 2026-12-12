@@ -65,7 +65,7 @@ Release 编译每次仍调用 Xcode，由其做增量构建；生产验证排除
 
 ### 脚本做了什么
 
-脚本运行 Swift 包逻辑／排版测试（不运行模拟器 UI 测试）、架构依赖检查与七项离线回归、两个 scheme 的 Release 真机构建（`Novelia` 与 `NoveliaLegacy`）、架构验证代码排除检查、原始依赖许可与包内资源核对、IPA 隐私检查，生成两个未签名 IPA、完整对应源码、锁定依赖完整源码／许可（含 Readium 阅读器脚本所用 npm 包的原始发布包，按锁定文件 SHA-512 校验，并补充两项发布包缺失的 TypeScript 原始源码及构建配置）、BUILD.json 和 SHA256SUMS。
+脚本运行 Swift 包逻辑／排版测试（不运行模拟器 UI 测试）、架构依赖检查与九项离线回归（含认证续期队列与朗读生命周期）、两个 scheme 的 Release 真机构建（`Novelia` 与 `NoveliaLegacy`）、架构验证代码排除检查、原始依赖许可与包内资源核对、IPA 隐私检查，生成两个未签名 IPA、完整对应源码、锁定依赖完整源码／许可（含 Readium 阅读器脚本所用 npm 包的原始发布包，按锁定文件 SHA-512 校验，并补充两项发布包缺失的 TypeScript 原始源码及构建配置）、BUILD.json 和 SHA256SUMS。
 
 ### 注意事项
 

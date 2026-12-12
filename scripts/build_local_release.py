@@ -272,7 +272,12 @@ def perform_build(args, version, build, status, out, derived, directory, started
         run(package_command, log=out / "package-tests.log")
         checks = cache.Checks(ROOT, directory / "checks/offline", {"toolchain": cache.toolchain_identity()},
                               force=args.force_checks or args.fresh_build)
-        for script in ["check_architecture_boundaries.py", "test_forum_filters.py", "test_unified_login.py", "test_auth_login_bridge.py", "test_library_store.py", "test_library_transactions.py", "test_reading_statistics_store.py", "test_service_consumers.py"]:
+        for script in [
+            "check_architecture_boundaries.py", "test_forum_filters.py", "test_unified_login.py",
+            "test_auth_login_bridge.py", "test_auth_refresh_queue.py", "test_library_store.py",
+            "test_library_transactions.py", "test_reading_statistics_store.py",
+            "test_service_consumers.py", "test_speech_playback.py",
+        ]:
             checks.run(["python3", "-I", str(ROOT / "scripts" / script)], log=out / f"{script}.log")
         cache.discard_broken_source_packages(derived / "SourcePackages", ROOT / PIN_FILE)
         products = derived / "Build/Products/Release-iphoneos"

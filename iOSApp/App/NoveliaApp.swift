@@ -511,6 +511,7 @@ struct RootView: View {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
+            readingHistory.syncAccount(auth.username)
             favorites.syncAccount(auth.username)
             wenkuStore.syncFavoriteAccount(auth.username)
         }

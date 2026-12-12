@@ -80,7 +80,8 @@ final class TapTests: XCTestCase {
  }
  func openNovel(_ app: XCUIApplication) {
   app.buttons["\u{53d1}\u{73b0}"].firstMatch.tap()
-  let book = app.staticTexts["\u{67b6}\u{6784}\u{9a8c}\u{8bc1}\u{5c0f}\u{8bf4}"].firstMatch
+  // “继续阅读”可能显示同名书，点击那里会直接进入阅读器。
+  let book = app.buttons["discover-card-remote/fixture/one"].firstMatch
   XCTAssertTrue(book.waitForExistence(timeout: 15)); book.tap()
   XCTAssertTrue(app.navigationBars["\u{4f5c}\u{54c1}\u{8be6}\u{60c5}"].waitForExistence(timeout: 10))
  }
@@ -142,9 +143,7 @@ final class TapTests: XCTestCase {
  func testDownloadEPUBIntakeSkipAndOriginal() {
   // 网络小说夹具使用非标准 OPF 路径，轻量体检会提供三个可选动作。
   let app = start(webUpdate: true); defer { app.terminate() }
-  app.buttons["发现"].firstMatch.tap()
-  let novel = app.staticTexts["架构验证小说"].firstMatch
-  XCTAssertTrue(novel.waitForExistence(timeout: 15)); novel.tap()
+  openNovel(app)
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -1099,9 +1098,7 @@ final class TapTests: XCTestCase {
  }
  func testManualWebNovelEPUBUpdate() {
   let app = start(); defer { app.terminate() }
-  app.buttons["发现"].firstMatch.tap()
-  let novel = app.staticTexts["架构验证小说"].firstMatch
-  XCTAssertTrue(novel.waitForExistence(timeout: 15)); novel.tap()
+  openNovel(app)
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -1111,15 +1108,17 @@ final class TapTests: XCTestCase {
   app.buttons["书库"].firstMatch.tap()
   let more = app.buttons["更多操作：架构验证小说"]
   XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+  app.buttons["同步与更新"].tap()
   let update = app.buttons["更新到最新章节"]
   XCTAssertTrue(update.waitForExistence(timeout: 10)); update.tap()
   let confirm = app.buttons["重新获取并更新 EPUB"]
   XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.tap()
-  XCTAssertTrue(app.alerts["EPUB 更新"].waitForExistence(timeout: 30))
+  XCTAssertTrue(app.alerts["书籍更新"].waitForExistence(timeout: 30))
   XCTAssertFalse(app.alerts["操作失败"].exists)
   app.buttons["好"].tap()
   XCTAssertTrue(more.waitForExistence(timeout: 10))
   more.tap()
+  app.buttons["同步与更新"].tap()
   let cloud = app.buttons["从 WebDAV 获取新版 EPUB"]
   XCTAssertTrue(cloud.waitForExistence(timeout: 10)); cloud.tap()
   let fetch = app.buttons["取回云端 EPUB 并合并进度、书签"]
@@ -1729,7 +1728,9 @@ final class TapTests: XCTestCase {
   field.typeText("\u{4e0d}\u{5b58}\u{5728}\u{7684}\u{5173}\u{952e}\u{8bcd}\n")
   XCTAssertTrue(app.staticTexts["\u{6ca1}\u{6709}\u{627e}\u{5230}\u{5339}\u{914d}\u{7684}\u{5e16}\u{5b50}"].firstMatch.waitForExistence(timeout: 10))
   let clear = app.buttons["\u{6e05}\u{9664}\u{641c}\u{7d22}"].firstMatch
-  XCTAssertTrue(clear.waitForExistence(timeout: 5)); clear.tap()
+  XCTAssertTrue(clear.waitForExistence(timeout: 5))
+  XCTAssertTrue(clear.isHittable)
+  clear.tap()
   XCTAssertTrue(app.staticTexts["\u{67b6}\u{6784}\u{9a8c}\u{8bc1}\u{5e16}\u{5b50}"].firstMatch.waitForExistence(timeout: 10))
   field.tap()
   field.typeText("\u{9a8c}\u{8bc1}\n")

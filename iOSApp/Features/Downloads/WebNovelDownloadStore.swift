@@ -120,9 +120,7 @@ final class WebNovelDownloadStore: ObservableObject {
             let filename = file == nil
                 ? Self.websiteDownloadFilename(title: novel.title, mode: mode, translationSource: effectiveSource)
                 : request.filename(chineseTitle: novel.title, japaneseTitle: novel.originalTitle)
-            let staging = fileManager.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+            let staging = try createStagingDirectory()
             defer { try? fileManager.removeItem(at: staging) }
             let downloaded = staging.appendingPathComponent(filename)
             try await NovelFileTransferObservation.observe({ self.progress[novel.id] = $0 }) {
@@ -150,9 +148,7 @@ final class WebNovelDownloadStore: ObservableObject {
 
             guard let prepared = try await prepareForIntake(downloaded) else { return false }
             try Task.checkCancellation()
-            let dataURL = uniqueDestination(for: filename)
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            try fileManager.moveItem(at: prepared, to: dataURL)
+            let dataURL = try install(prepared, as: filename)
 
             let record = DownloadedWebNovel(
                 novel: novel,
@@ -206,18 +202,18 @@ final class WebNovelDownloadStore: ObservableObject {
         let generated = book.generatedFileDownload
         let filename = generated?.filename(chineseTitle: book.novel.title, japaneseTitle: book.novel.originalTitle)
             ?? Self.websiteDownloadFilename(title: book.novel.title, mode: selected.mode, translationSource: source)
-        let destination = uniqueDestination(for: filename)
-        var committed = false
-        defer { if !committed { try? fileManager.removeItem(at: destination) } }
         do {
             try Task.checkCancellation()
+            let staging = try createStagingDirectory()
+            defer { try? fileManager.removeItem(at: staging) }
+            let downloaded = staging.appendingPathComponent(filename)
             try await NovelFileTransferObservation.observe({ self.progress[book.id] = $0 }) {
                 if let generated {
-                    try await api.downloadWebNovelFile(to: destination, providerId: provider, novelId: novel,
+                    try await api.downloadWebNovelFile(to: downloaded, providerId: provider, novelId: novel,
                                                         title: book.novel.title, japaneseTitle: book.novel.originalTitle,
                                                         request: generated)
                 } else {
-                    try await api.downloadWebNovelEPUB(to: destination, providerId: provider, novelId: novel,
+                    try await api.downloadWebNovelEPUB(to: downloaded, providerId: provider, novelId: novel,
                                                      title: book.novel.title, translationSource: source, mode: selected.mode)
                 }
             }
@@ -225,7 +221,7 @@ final class WebNovelDownloadStore: ObservableObject {
             try Task.checkCancellation()
             let oldURL = fileURL(for: book)
             let same = try await Task.detached(priority: .utility) {
-                try FileContentHash.sha256(oldURL) == FileContentHash.sha256(destination)
+                try FileContentHash.sha256(oldURL) == FileContentHash.sha256(downloaded)
             }.value
             guard books.first(where: { $0.id == book.id }) == book else { throw WebNovelEPUBUpdateError.changed }
             try Task.checkCancellation()
@@ -242,9 +238,12 @@ final class WebNovelDownloadStore: ObservableObject {
                 return false
             }
             if generated?.fileType != .txt {
-                try await prepareEPUBUpdate(book, oldURL, destination)
+                try await prepareEPUBUpdate(book, oldURL, downloaded)
             }
             try Task.checkCancellation()
+            let destination = try install(downloaded, as: filename)
+            var committed = false
+            defer { if !committed { try? fileManager.removeItem(at: destination) } }
             let updated = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
                                             downloadedAt: Date(), translationSource: source,
                                             downloadMode: selected.mode, fileFormat: generated?.fileType == .txt ? .txt : .epub,
@@ -368,7 +367,15 @@ final class WebNovelDownloadStore: ObservableObject {
         await syncFileCopier.remove([fileURL(for: old)])
     }
 
-    private func uniqueDestination(for filename: String) -> URL {
+    private func createStagingDirectory() throws -> URL {
+        let staging = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+        return staging
+    }
+
+    // 在主执行器上连续选名和移动。只有移动成功才把路径交给调用方用于提交或回滚。
+    private func install(_ prepared: URL, as filename: String) throws -> URL {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let base = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
         let ext = URL(fileURLWithPath: filename).pathExtension
         var candidate = directory.appendingPathComponent(filename)
@@ -377,6 +384,7 @@ final class WebNovelDownloadStore: ObservableObject {
             candidate = directory.appendingPathComponent("\(base)-\(suffix).\(ext)")
             suffix += 1
         }
+        try fileManager.moveItem(at: prepared, to: candidate)
         return candidate
     }
 
