@@ -140,7 +140,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         return [NoveliaCloudReadingHistoryItem(novel: book(), lastReadAt: 1)]
     }
     func setReadingHistoryPaused(_ value: Bool) async throws { paused = value }
-    func clearReadingHistory() async throws { mark("clear") }
+    func clearReadingHistory() async throws { mark("clear"); await hold("clear") }
     func deleteReadingHistory(providerId: String, novelId: String) async throws { mark("delete") }
     func readingHistoryPaused() async throws -> Bool {
         mark("historyPaused")
@@ -306,6 +306,30 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
             await stale.value
             let cache = try cachedHistory()
             precondition(history.items.isEmpty && cache.isEmpty && history.errorMessage == nil)
+        }
+        // 同名账号重登后，旧会话的写入和清空响应都不能改动新会话的缓存。
+        for call in ["record", "clear"] {
+            await backend.block(call)
+            let oldSession = Task {
+                if call == "record" {
+                    await history.recordRead(novel: book("stale"), chapterId: "one", account: "alice")
+                } else {
+                    try await history.clear(account: "alice")
+                }
+            }
+            await backend.waitForRequest()
+            session.logout()
+            history.syncAccount(nil)
+            session.username = "alice"
+            history.syncAccount("alice")
+            let fresh = "fresh-" + call
+            await history.recordRead(novel: book(fresh), chapterId: "one", account: "alice")
+            let expected = history.items.map { $0.novel.id }
+            precondition(expected.first == fresh)
+            await backend.release()
+            try await oldSession.value
+            let cache = try cachedHistory()
+            precondition(history.items.map { $0.novel.id } == expected && cache.map { $0.novel.id } == expected)
         }
         await backend.configureHistory()
         await backend.block("history")

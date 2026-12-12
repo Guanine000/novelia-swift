@@ -82,6 +82,22 @@ final class ReadingPositionStoreTests: XCTestCase {
     }
 
     /// 打开在线小说只是恢复时不写入，保留原时间戳，同步时不会盖过其他设备较新的进度。
+    func testChapterSwitchSurvivesReopenAndLateSyncAcknowledgement() throws {
+        let defaults = preferences()
+        let store = ReadingPositionStore(defaults: defaults)
+        let sent = Date(timeIntervalSince1970: 10)
+        store.mergePosition(key: "web:novel", position: .init(chapterIndex: 1, fraction: nil, updatedAt: sent),
+                            replacingEqualTimestamp: false)
+        XCTAssertEqual(try XCTUnwrap(store.all()["web:novel"]).chapterIndex, 1)
+        store.recordWeb(id: "novel", chapterIndex: 4)
+        store.markPositionsSynced(["web:novel": sent])
+        let reopened = ReadingPositionStore(defaults: defaults)
+        let settings = ReaderSettings(defaults: defaults, positions: reopened)
+        XCTAssertTrue(settings.isRestoringWebPosition(id: "novel", chapterIndex: 4))
+        XCTAssertFalse(settings.isRestoringWebPosition(id: "novel", chapterIndex: 1))
+        XCTAssertTrue(reopened.dirtyPositionKeys.contains("web:novel"))
+    }
+
     func testOpeningWebNovelAtRestoredChapterIsNotARecord() {
         let defaults = preferences()
         let positions = ReadingPositionStore(defaults: defaults)

@@ -849,6 +849,8 @@ let speechHarnessDefaults = UserDefaults(suiteName: speechHarnessSuite)!
         await wait { controllerPending.waiters[0] != nil }
         controllerPending.resolve(0, "重播。"); await wait { controller.state.isPlaying }
         check(controllerSynth.spoken.last?.text == "重播。", "自然结束后真实锁屏 playCommand 重新起播")
+        let previousCallback = controlled.onStateChange
+        let previousState = controller.state
         let count = controllerSynth.spoken.count
         MPRemoteCommandCenter.shared().playCommand.fire(); await drain()
         check(controllerSynth.spoken.count == count, "播放中的锁屏播放命令不重启")
@@ -864,6 +866,19 @@ let speechHarnessDefaults = UserDefaults(suiteName: speechHarnessSuite)!
               "停止后注销远程命令与锁屏信息")
         controller.skipForward(); controller.skipBackward(); await drain()
         check(controller.state == .idle && controllerSynth.spoken.count == count, "停止后上一句下一句均不隐式起播")
+        // 模拟退出前已排队的旧引擎回调，在新引擎切章后才送达。
+        let replacement = SystemSpeechEngine(chapterCount: 2) { _ in "新章节。" }
+        controller.bookKey = "online:engine-switch"
+        controller.attach(replacement)
+        controller.start(from: secondAnchor)
+        await wait { controller.state.isPlaying }
+        check(previousCallback != nil && previousState.utterance?.chapterIndex == 0, "旧引擎已产生第一章回调")
+        withExtendedLifetime(controlled) { previousCallback?(previousState) }
+        controller.flushResumePoint()
+        let resumed = SpeechResumeStore().load(bookKey: "online:engine-switch")
+        check(controller.state.utterance?.chapterIndex == 1 && resumed?.chapterIndex == 1,
+              "旧引擎回调不能回退当前章节和持久化续听位置")
+        controller.stop()
         print("Speech playback regression tests passed")
     }
 }

@@ -150,6 +150,67 @@ func createBook(_ directory: URL, title: String = "Old", count: Int = 1) throws 
 func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
  try JSONDecoder().decode([LocalWenkuEPUB].self, from: Data(contentsOf: directory.appendingPathComponent("library.json")))
 }
+@MainActor func checkInstalledUpdate(_ root: URL, _ book: DownloadedWebNovel, _ oldBytes: Data) async throws {
+ let fm = FileManager.default
+ for phase in ["queued", "writing", "out-of-space"] {
+  let dir = root.appendingPathComponent(phase)
+  try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+  try oldBytes.write(to: dir.appendingPathComponent(book.fileFilename))
+  let index = dir.appendingPathComponent("library.json")
+  try JSONEncoder().encode([book]).write(to: index)
+  let faults = Faults()
+  faults.pauseOnWrite = 1
+  if phase == "out-of-space" { faults.failWrites = [1] }
+  let store = WebNovelDownloadStore(api: UpdatingAPI(), directory: dir,
+      indexWriter: LocalLibraryIndexWriter(persist: { try faults.persist($0, $1) }))
+  try await store.loadIfNeeded()
+  // 另一书占用写入队列时，新文件已安装但尚可取消。写入已开始则以实际落盘结果为准。
+  var blocker: Task<Bool, Never>?
+  let updating: Task<Bool, Error>
+  do {
+   defer { faults.resume.signal() }
+   if phase == "queued" {
+    let other = Novel(id: "remote/site/other", title: "Other", author: "", summary: "", genres: [],
+                      chapters: [], accent: .plum, providerId: "site", novelId: "other")
+    blocker = Task { await store.download(other, mode: .bilingual, translationSource: .sakura) { $0 } }
+    try await waitEntered(faults.entered)
+    let duplicate = await store.download(other, mode: .bilingual, translationSource: .sakura) { _ in
+     preconditionFailure("duplicate download reached preparation")
+    }
+    precondition(!duplicate)
+   }
+   updating = Task { try await store.updateEPUB(book) }
+   if phase == "queued" {
+    try await waitUntil { (try? fm.contentsOfDirectory(atPath: dir.path).count) == 4 }
+   } else {
+    try await waitEntered(faults.entered)
+   }
+   let prior = try JSONDecoder().decode([DownloadedWebNovel].self, from: Data(contentsOf: index))
+   let installed = try fm.contentsOfDirectory(atPath: dir.path)
+   precondition(prior == [book] && installed.count == (phase == "queued" ? 4 : 3))
+   updating.cancel()
+  }
+  if let blocker {
+   let completed = await blocker.value
+   precondition(completed)
+  }
+  do {
+   let changed = try await updating.value
+   precondition(changed && phase == "writing")
+  } catch is CancellationError { precondition(phase != "writing") }
+  let reopened = WebNovelDownloadStore(api: UpdatingAPI(), directory: dir)
+  try await reopened.loadIfNeeded()
+  precondition(store.progress.isEmpty && reopened.books == store.books && reopened.books.count == (phase == "queued" ? 2 : 1))
+  let files = try fm.contentsOfDirectory(atPath: dir.path)
+  precondition(Set(files) == Set(["library.json"] + reopened.books.map { $0.fileFilename }))
+  for saved in reopened.books {
+   let bytes = try Data(contentsOf: reopened.fileURL(for: saved))
+   if saved.id == book.id && phase != "writing" { precondition(saved == book && bytes == oldBytes) }
+   else { precondition(bytes == Data("new EPUB".utf8)) }
+  }
+ }
+}
+
 @main struct Checks {
  @MainActor static func main() async throws {
   let fm = FileManager.default
@@ -412,6 +473,7 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let updateBook = DownloadedWebNovel(novel: novel, fileFilename: "old.epub", downloadedAt: Date(timeIntervalSince1970: 1),
                                     translationSource: .sakura, downloadMode: .bilingual, fileFormat: .epub)
   let oldBytes = Data("old EPUB".utf8)
+  try await checkInstalledUpdate(root, updateBook, oldBytes)
   try oldBytes.write(to: updateDir.appendingPathComponent(updateBook.fileFilename))
   try JSONEncoder().encode([updateBook]).write(to: updateDir.appendingPathComponent("library.json"))
   let updateAPI = UpdatingAPI()
@@ -526,6 +588,34 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
                                     translationSource: .sakura, downloadMode: .bilingual, fileFormat: .epub)
   let cloudFile = root.appendingPathComponent("cloud-source.epub"), cloudBytes = Data("exact WebDAV bytes".utf8)
   try cloudBytes.write(to: cloudFile)
+  // 移出再移回会复用业务 ID。迟到的同步替换只能清理它自己的候选文件。
+  do {
+   let dir = root.appendingPathComponent("round-trip")
+   try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+   try oldBytes.write(to: dir.appendingPathComponent(updateBook.fileFilename))
+   try JSONEncoder().encode([updateBook]).write(to: dir.appendingPathComponent("library.json"))
+   let local = WenkuLocalLibraryStore(directory: root.appendingPathComponent("round-trip-local"))
+   let state = LibraryStateStore()
+   var web: WebNovelDownloadStore!
+   defer { web = nil }
+   web = WebNovelDownloadStore(api: FakeAPI(), directory: dir, prepareEPUBUpdate: { original, _, _ in
+    try await LibraryMover.moveToWenku(original, web: web, wenku: local, state: state)
+    try await LibraryMover.moveToNetwork(local.books[0], web: web, wenku: local, state: state)
+   })
+   try await web.loadIfNeeded()
+   do {
+    try await web.replaceFromSync(cloudRecord, files: [cloudRecord.fileFilename: cloudFile])
+    preconditionFailure("stale replacement overwrote reimport")
+   } catch let error as CocoaError { precondition(error.code == .fileWriteUnknown) }
+   let reopened = WebNovelDownloadStore(api: FakeAPI(), directory: dir)
+   try await reopened.loadIfNeeded()
+   precondition(local.books.isEmpty && reopened.books == web.books && reopened.books.count == 1)
+   let returned = reopened.books[0]
+   precondition(returned.id == updateBook.id && returned.fileFilename != updateBook.fileFilename)
+   let bytes = try Data(contentsOf: reopened.fileURL(for: returned))
+   let files = try fm.contentsOfDirectory(atPath: dir.path)
+   precondition(bytes == oldBytes && Set(files) == ["library.json", returned.fileFilename])
+  }
   var preparedCloud = false
   let cloudStore = WebNovelDownloadStore(api: FakeAPI(), directory: cloudDir, prepareEPUBUpdate: { originalRecord, oldURL, newURL in
    precondition(originalRecord == updateBook)

@@ -96,6 +96,47 @@ final class TXTChapterAdjustmentTests: XCTestCase {
         XCTAssertEqual(after?.revision, revision)
     }
 
+    func testShiftedBoundaryWithSameUnitCountRestoresOriginalParagraph() async throws {
+        let body = String(repeating: "一段正文\n", count: 4000)
+        var book = try document(body + "旧界线\n中间若干段\n新界线\n定位段落😀\n" + body)
+        let text = book.text as NSString
+        try book.setTitle(selection: text.range(of: "旧界线"))
+        let before = try TXTAdjustmentCoordinates(text: book.text, chapters: book.chapters(), projection: .init())
+        let raw = text.range(of: "定位段落😀").location
+        let old = try XCTUnwrap(before.location(rawOffset: raw))
+        let anchor = try XCTUnwrap(before.rawOffset(unit: old.unit, offset: old.offset))
+        XCTAssertEqual(anchor, raw)
+
+        try book.removeChapter(1)
+        try book.setTitle(selection: text.range(of: "新界线"))
+        let after = try TXTAdjustmentCoordinates(text: book.text, chapters: book.chapters(),
+                                                 projection: .init(), boundaries: book.boundaries)
+        let target = try XCTUnwrap(after.location(rawOffset: anchor))
+        XCTAssertGreaterThan(before.units.count, 2)
+        XCTAssertEqual(before.units.count, after.units.count)
+        XCTAssertEqual(old.unit, target.unit)
+        XCTAssertEqual(before.units[old.unit].chapter, after.units[target.unit].chapter)
+        // 章节和单元序号都未变化，沿用旧偏移仍会读到别处。
+        XCTAssertNotEqual(after.rawOffset(unit: old.unit, offset: old.offset), raw)
+
+        var position = SyncedReadingPosition(chapterIndex: after.units[target.unit].chapter, fraction: nil, updatedAt: Date())
+        position.unit = target.unit
+        position.unitCount = after.units.count
+        position.chapterOffset = target.offset
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hash = String(repeating: "a", count: 64)
+        _ = try await TXTChapterAdjustmentStore(directory: directory).save(
+            book, hash: hash, expectedRevision: nil, position: position, bookmarks: [:])
+        let snapshot = try await TXTChapterAdjustmentStore(directory: directory).snapshot(hash: hash)
+        let saved = try XCTUnwrap(snapshot?.position)
+        let reopened = try TXTAdjustmentDocument(text: book.text, boundaries: XCTUnwrap(snapshot?.boundaries))
+        let map = try TXTAdjustmentCoordinates(text: reopened.text, chapters: reopened.chapters(),
+                                               projection: .init(), boundaries: reopened.boundaries)
+        XCTAssertEqual(saved.unitCount, map.units.count)
+        XCTAssertEqual(map.rawOffset(unit: try XCTUnwrap(saved.unit), offset: try XCTUnwrap(saved.chapterOffset)), raw)
+    }
+
     func testCoordinateRebaseAfterInsertionAndDeletion() throws {
         var book = try document("开头正文\n新标题\n😀这是需要保留的位置\n结尾")
         let before = try TXTAdjustmentCoordinates(text: book.text, chapters: book.chapters(), projection: .init(), boundaries: book.boundaries)

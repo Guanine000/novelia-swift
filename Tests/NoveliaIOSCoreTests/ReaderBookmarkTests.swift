@@ -35,6 +35,20 @@ final class ReaderBookmarkTests: XCTestCase {
         XCTAssertTrue(ReaderBookmarkStore().records.isEmpty, "without a directory nothing is persisted")
     }
 
+    func testReopenedDeletionSurvivesMergeWithOlderBackup() throws {
+        let store = ReaderBookmarkStore(directory: directory)
+        let now = Date(timeIntervalSince1970: 100)
+        let mark = try store.add(bookKey: "txt:a", chapterIndex: 1, progression: 0.3,
+                                 chapterTitle: nil, snippet: "原书签", now: now)
+        let backup = store.records
+        try store.remove(mark.id, now: now.addingTimeInterval(1))
+        let reopened = ReaderBookmarkStore(directory: directory)
+        try reopened.applySynced(backup)
+        let restored = ReaderBookmarkStore(directory: directory)
+        XCTAssertTrue(restored.bookmarks(for: "txt:a").isEmpty)
+        XCTAssertEqual(restored.records[mark.id.uuidString]?.isDeleted, true)
+    }
+
     func testFailedAddDoesNotPublishAndCanBeRetried() throws {
         // 用普通文件占住目录，确定性制造写盘失败，不依赖权限或磁盘剩余空间。
         try Data("not a directory".utf8).write(to: directory)
