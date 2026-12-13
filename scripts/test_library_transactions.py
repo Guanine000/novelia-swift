@@ -30,7 +30,7 @@ parts = [
  'Sources/NoveliaIOSCore/Support/FileContentHash.swift',
  'Sources/NoveliaIOSCore/Support/DiagnosticContext.swift',
  'Sources/NoveliaIOSCore/Support/SerialAsyncGate.swift',
- layout['LocalLibraryIndexWriter.swift'], layout['LibraryFileTransaction.swift'],
+ layout['LocalLibraryIndexWriter.swift'], layout['LibraryFileTransaction.swift'], layout['UpdateWebNovel.swift'],
  'iOSApp/Features/Library/WenkuLocalLibraryStore.swift',
  'iOSApp/Features/Downloads/WebNovelDownloadStore.swift',
 ]
@@ -104,6 +104,7 @@ actor UpdatingAPI: NovelDownloadService {
   try await request?.hold()
  }
  var entered = false
+ var receivedFile: WebNovelFileDownload?
  var receivedMode: WebNovelDownloadMode?
  var receivedSource: NovelTranslationSource?
  func configure(data: Data? = nil, fails: Bool = false) {
@@ -117,6 +118,7 @@ actor UpdatingAPI: NovelDownloadService {
   try data.write(to: to)
  }
  func downloadWebNovelFile(to destinationURL: URL, providerId: String, novelId: String, title: String, japaneseTitle: String?, request: WebNovelFileDownload) async throws {
+  receivedFile = request
   try await beginDownload()
   if fails { throw CocoaError(.fileReadCorruptFile) }
   try data.write(to: destinationURL)
@@ -145,6 +147,45 @@ func createBook(_ directory: URL, title: String = "Old", count: Int = 1) throws 
 func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
  try JSONDecoder().decode([LocalWenkuEPUB].self, from: Data(contentsOf: directory.appendingPathComponent("library.json")))
 }
+// 通用生成接口必须保留多译源、文件名与双语顺序，只有 EPUB 走章节校验。
+@MainActor func checkGeneratedUpdate(_ root: URL, novel: Novel) async throws {
+ for kind in [WebNovelGeneratedFileKind.epub, .txt] {
+  let dir = root.appendingPathComponent("generated-\(kind.rawValue)")
+  let api = UpdatingAPI()
+  let request = WebNovelFileDownload(mode: .bilingual, translations: [.gpt, .sakura],
+      translationsMode: .parallel, bilingualOrder: .chineseThenJapanese, fileType: kind, filenameLanguage: .japanese)
+  var validations = 0
+  let store = WebNovelDownloadStore(api: api, directory: dir, prepareEPUBUpdate: { _, old, new in
+   let original = try Data(contentsOf: old), replacement = try Data(contentsOf: new)
+   precondition(original != replacement)
+   validations += 1
+  })
+  let accepted = await store.download(novel, mode: request.mode, translationSource: .gpt, file: request) { $0 }
+  precondition(accepted)
+  let old = store.books[0]
+  await api.configure(data: Data("changed".utf8))
+  let gate = await api.blockNextDownload()
+  let task = Task { try await store.updateEPUB(old) }
+  try await gate.waitForRequest()
+  precondition(store.progress[old.id] == .waiting && store.books == [old])
+  do { _ = try await store.updateEPUB(old); preconditionFailure("duplicate update") }
+  catch WebNovelEPUBUpdateError.busy {}
+  gate.release()
+  let changed = try await task.value
+  let received = await api.receivedFile, legacyMode = await api.receivedMode
+  precondition(changed && received == request && legacyMode == nil)
+  precondition(store.progress.isEmpty && store.errors.isEmpty && validations == (kind == .epub ? 1 : 0))
+  let reopened = WebNovelDownloadStore(api: api, directory: dir)
+  try await reopened.loadIfNeeded()
+  let saved = reopened.books[0]
+  let contents = try Data(contentsOf: reopened.fileURL(for: saved))
+  precondition(saved.generatedFileDownload == request && saved == store.books[0])
+  precondition(contents == Data("changed".utf8) && !FileManager.default.fileExists(atPath: store.fileURL(for: old).path))
+  let same = try await store.updateEPUB(saved)
+  precondition(!same && store.books == [saved] && validations == (kind == .epub ? 1 : 0))
+ }
+}
+
 @MainActor func checkInstalledUpdate(_ root: URL, _ book: DownloadedWebNovel, _ oldBytes: Data) async throws {
  let fm = FileManager.default
  for phase in ["queued", "writing", "out-of-space"] {
@@ -490,6 +531,7 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let updateBook = DownloadedWebNovel(novel: novel, fileFilename: "old.epub", downloadedAt: Date(timeIntervalSince1970: 1),
                                     translationSource: .sakura, downloadMode: .bilingual, fileFormat: .epub)
   let oldBytes = Data("old EPUB".utf8)
+  try await checkGeneratedUpdate(root, novel: novel)
   try await checkInstalledUpdate(root, updateBook, oldBytes)
   try oldBytes.write(to: updateDir.appendingPathComponent(updateBook.fileFilename))
   try JSONEncoder().encode([updateBook]).write(to: updateDir.appendingPathComponent("library.json"))

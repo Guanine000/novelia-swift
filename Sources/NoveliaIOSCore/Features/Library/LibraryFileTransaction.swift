@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// 一次下载或更新持有一个事务。调用方在 defer 中 finish，索引提交成功后立即 markCommitted。
-/// 仅管理暂存目录和新文件，原版本的移除时机由持有书库索引的 Store 决定。
+/// 仅管理暂存目录和新文件，调用方在索引提交成功后负责移除原版本。
 @MainActor
 final class LibraryFileTransaction {
     let downloadURL: URL
