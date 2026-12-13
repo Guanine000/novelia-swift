@@ -292,7 +292,7 @@ Readium 阅读器的朗读实现在 `iOSApp/Features/Reader/Speech/ReadiumSpeech
 朗读偏好由 Core 的 `SpeechSettingsStore` 持久化到 `SettingsKey.Speech`：语音标识、归一化语速、跟读两个开关、引擎选择、Edge 独立音色和定时停止分钟数。键名已上设备，不可更改，`SettingsKeysTests` 会锁定。读取先取 `SpeechSettings.default` 再逐项覆盖，缺键、类型错误、无法识别的引擎 rawValue、NaN 与越界数值都安全回落；`SpeechSettings.clamped()` 同时把语速收敛到 0–1、把定时分钟数收敛到固定档位。`SpeechSleepTimer` 只做截止时间与剩余时间的纯计算。这些设置只存本机，不参与 WebDAV 同步；与设置页既有的 `@AppStorage` 简单偏好同一口径，`SpeechSettingsStore` 只是无状态的读写器，不新建共享对象、不恢复全局单例。云端引擎的凭据与音频缓存仍属于 Core 的 Infrastructure/API。`SpeechPlaybackController` 打开时加载、每次 `settings` 变化立即写回，并按书持有 `SpeechRemoteSession`，不设全局单例。
 
 后台与锁屏控制在 `iOSApp/Features/Reader/Speech/SpeechRemoteSession.swift`：两份 Info.plist 都开启 `UIBackgroundModes = audio`；会话注册 `MPRemoteCommandCenter` 的播放／暂停／切换与上一句／下一句、发布 `MPNowPlayingInfoCenter` 的书名与当前句，监听 `AVAudioSession` 的中断通知（`.began` 暂停、`.shouldResume` 继续）与路线变化（拔掉耳机暂停），并用主线程 `Timer` 驱动定时停止。回调只通过闭包接到控制器，引擎不认识该类；`stop()`、跨页移交回收与阅读器 `onDisappear` 会注销命令、观察者与锁屏信息，避免残留无效控件。“我的 → 阅读体验 → 朗读”（`SpeechSettingsView`）与朗读面板共用同一 `SpeechSettingsStore`；关闭面板只收起界面、朗读继续，正在播放时重新打开面板不重建引擎。停止不再绑定阅读器宿主退出（改为按引擎能力移交），也不能绑定会随顶栏隐藏而移除的入口。控制器持有并取消起播任务，控制器与引擎用会话代次丢弃迟到结果；系统合成回调另核对当前 utterance 身份，防止停止／跳句后旧回调继续推进队列。Readium 异步取得起播 Locator 后同样检查代次。远程“播放”在暂停时恢复，结束／失败时从上次起播位置重播，准备／播放中不重复起播；已注销会话的排队命令不再执行。
-`NoveliaLegacy` 定义 `NOVELIA_READIUM_ONLY`。它不编译 `EPUBLayoutCoordinator.swift`、`EPUBPageBook.swift`、`EPUBPagerView.swift`、`EPUBReaderModel.swift`、`EPUBReaderNavigationSupport.swift`，阅读入口只创建 Readium 阅读器，设置里没有切回原生分页的开关。字体注册与 `EPUBReaderStyle` 在 `EPUBSharedTypes.swift`，两个目标都编译。iOS 16/17 才有的 SwiftUI 调用集中在 `iOSApp/Shared/IOS15Compat.swift`：iOS 17 走原来的系统控件，更低版本走降级实现。该目标也不编译 Kindle 转换源文件，因为 `Vendor/CLibMobi` 的平台声明仍是 iOS 17。
+`NoveliaLegacy` 定义 `NOVELIA_READIUM_ONLY`。它不编译 `EPUBLayoutCoordinator.swift`、`EPUBPageBook.swift`、`EPUBPagerView.swift`、`EPUBReaderModel.swift`、`EPUBReaderNavigationSupport.swift`、`EPUBReaderPageRendering.swift`，阅读入口只创建 Readium 阅读器，设置里没有切回原生分页的开关。字体注册与 `EPUBReaderStyle` 在 `EPUBSharedTypes.swift`，两个目标都编译。iOS 16/17 才有的 SwiftUI 调用集中在 `iOSApp/Shared/IOS15Compat.swift`：iOS 17 走原来的系统控件，更低版本走降级实现。两个目标都编译 Kindle 转换和整库备份源文件，`Vendor/CLibMobi` 的最低系统为 iOS 15。
 
 Readium 深浅色切换通过同一导航器的 `submitPreferences` 更新，不为主题重建导航器；默认文字色沿用 Readium，避免静态 RS 文字色导致切回浅色仍沿用深色默认值。主题变化后重用外层背景缓存。原书双向切换点按回归及 `testReadiumThemeSwitchPreservesCenterTap` 验证控件可隐藏/恢复；模拟器证据不代替真机验收。
 
@@ -714,7 +714,7 @@ scripts/check_both_targets.sh
 
 公开候选版构建同时指定 `--public-release --public-release-tag`，确保配套源码说明指向精确候选标签；参数和分发材料见 [本机构建与分发](docs/BUILD.md)。
 
-发布用 `scripts/build_local_release.py`。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动触发的 `.github/workflows/build-ipa.yml` 同样先编译这两个 scheme，任一失败则该次工作流失败；随后分别打包和校验两个 IPA，全部成功后一起上传；复用本地发布脚本的版本、最低系统、签名与许可资源检查，同时运行两个可执行文件的 Release 排除和两个 IPA 的隐私检查。工作流产物只用于构建验证，分发仍使用本地发布脚本生成完整源码和依赖附件。
+先用 `python3 -I scripts/test_local_release.py` 验证打包规则，再用 `scripts/build_local_release.py` 做本地发布构建。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动触发的 `.github/workflows/build-ipa.yml` 同样先编译这两个 scheme，任一失败则该次工作流失败；随后分别打包和校验两个 IPA，全部成功后一起上传；复用本地发布脚本的版本、最低系统、签名与许可资源检查，同时运行两个可执行文件的 Release 排除和两个 IPA 的隐私检查。工作流产物只用于构建验证，分发仍使用本地发布脚本生成完整源码和依赖附件。
 
 使用替代后台操作真实页面时，先构建独立验证 App，再执行 UI 脚本：
 

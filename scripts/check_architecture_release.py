@@ -7,7 +7,7 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('executable', type=Path)
 parser.add_argument('--readium-only', action='store_true',
-                    help='Also reject YueduCoreText and libmobi symbols (iOS 15 NoveliaLegacy)')
+                    help='Reject native pagination symbols (NoveliaLegacy still supports Kindle import)')
 args = parser.parse_args()
 data = args.executable.read_bytes()
 for marker in [b'-architectureKeyboardUIHooks', b'keyboard-action-', b'keyboard-input-target', b'keyboard-validation-scope', b'keyboard-validation-focused', b'-architectureValidation', b'-architectureBrowseResize', b'-resetArchitectureValidation', b'-architectureReadium', b'-architecturePagination',
@@ -21,9 +21,9 @@ for marker in ['KeyboardActionValidationBar', 'KeyboardValidationIndicator', 'Ke
 # 即使 #if DEBUG 移除了全部声明，编译器的源文件表仍可能保留
 # ArchitectureFixtureBackend.swift。因此检查符号与数据，而非文件名。
 if args.readium_only:
-    for marker in ['YueduCoreText', 'mobi_init', 'mobi_load_filename']:
-        if marker in symbols:
-            raise SystemExit('Legacy binary still links a removed library: ' + marker)
-    print('Release excludes validation backend and does not link YueduCoreText or libmobi')
+    # Readium-only 只限制分页。两个目标都用静态 libmobi 导入书籍，链接关系由工程检查核对。
+    if 'YueduCoreText' in symbols:
+        raise SystemExit('Unexpected native pagination symbol in Legacy: YueduCoreText')
+    print('Release excludes validation backend; no exported YueduCoreText symbols in Legacy')
 else:
     print('Release excludes validation backend, in-memory credentials, network trap and launch argument')

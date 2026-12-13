@@ -70,7 +70,7 @@ def production_scripts(lockfile: Path) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-packages", type=Path, help="SwiftPM checkouts after Xcode build")
-    parser.add_argument("--legacy-executable", type=Path, help="NoveliaLegacy executable; must not link YueduCoreText or libmobi")
+    parser.add_argument("--legacy-executable", type=Path, help="NoveliaLegacy executable; must not link YueduCoreText")
     args = parser.parse_args()
 
     pins = {pin["identity"]: pin for pin in json.loads(RESOLVED.read_text())["pins"]}

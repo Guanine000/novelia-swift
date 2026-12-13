@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """离线检查本地发布脚本的安全关卡。"""
 import importlib.util
+import runpy
 from pathlib import Path
 import sys
 import unittest
@@ -14,6 +15,43 @@ spec.loader.exec_module(release)
 
 
 class LocalReleaseTests(unittest.TestCase):
+    def test_release_pagination_and_validation_symbols(self):
+        script = Path(__file__).with_name("check_architecture_release.py")
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "App"
+            binary.write_bytes(b"")
+            # 优化后的可执行文件可能不导出静态库符号，分别覆盖可见和已剥离两种情况。
+            def check(symbols, legacy):
+                args = [str(script), str(binary)] + (["--readium-only"] if legacy else [])
+                with mock.patch.object(sys, "argv", args), mock.patch.object(subprocess, "check_output", return_value=symbols):
+                    runpy.run_path(str(script), run_name="__main__")
+
+            for legacy in (False, True):
+                check("", legacy)
+                check("_mobi_init\n_mobi_load_filename", legacy)
+                with self.assertRaisesRegex(SystemExit, "validation"):
+                    check("ArchitectureFixtureBackend", legacy)
+            check("YueduCoreText", False)
+            with self.assertRaisesRegex(SystemExit, "YueduCoreText"):
+                check("YueduCoreText", True)
+            binary.write_bytes(b"-architectureValidation")
+            with self.assertRaisesRegex(SystemExit, "validation"):
+                check("", True)
+
+    def test_target_dependencies_are_not_just_relative(self):
+        rules = runpy.run_path(str(Path(__file__).with_name("check_architecture_boundaries.py")))
+        project = Path("NoveliaIOS.xcodeproj/project.pbxproj")
+        text = (release.ROOT / project).read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / project).parent.mkdir()
+            for name in ("CLibMobi in Frameworks", "KindleEPUBConverter.swift in Sources",
+                         "LocalLibraryBackup.swift in Sources"):
+                with self.subTest(name=name):
+                    (root / project).write_text(text.replace(name, "Missing"))
+                    errors = list(rules["target_membership_violations"](root))
+                    self.assertTrue(any(name in error for error in errors), errors)
+
     def test_stage_timing_recognizes_cache_hit_after_toolchain_banner(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'stage.log'
@@ -59,6 +97,8 @@ class LocalReleaseTests(unittest.TestCase):
                                           "dependencies.tar.gz", "legacy.ipa", "v1.3.0-rc.3")
         self.assertIn("releases/tag/v1.3.0-rc.3\n", note)
         self.assertIn("main.ipa\nlegacy.ipa", note)
+        self.assertIn("两个安装包均链接 libmobi", note)
+        self.assertNotIn("不包含 YueduCoreText 与 libmobi", note)
         for tag in ("v1.2.0-rc.3", "v1.3.0/../../main", "v1.3.0-rc.3?token=secret"):
             with self.assertRaises(ValueError):
                 release.public_source_note("1.3.0", "129", "a", "s", "d", release_tag=tag)
@@ -119,6 +159,33 @@ packages:
         import tempfile
         release.check_derived_data(Path(tempfile.gettempdir()).resolve())
 
+    def test_kindle_registration_requires_both_viewer_and_extensions(self):
+        import plistlib
+        for filename in ("Info.plist", "Info-Legacy.plist"):
+            info = plistlib.loads((release.ROOT / "iOSApp" / filename).read_bytes())
+            release.validate_kindle_types(info)
+            for key in ("CFBundleDocumentTypes", "UTImportedTypeDeclarations"):
+                with self.subTest(filename=filename, key=key), self.assertRaisesRegex(RuntimeError, "Kindle"):
+                    release.validate_kindle_types({**info, key: []})
+            mobi = next(t for t in info["UTImportedTypeDeclarations"] if t["UTTypeIdentifier"] == "com.amazon.mobi")
+            mobi["UTTypeTagSpecification"]["public.filename-extension"].remove("prc")
+            with self.assertRaisesRegex(RuntimeError, "com.amazon.mobi"):
+                release.validate_kindle_types(info)
+
+    def test_swapped_bundle_ids_rejected(self):
+        import plistlib
+        import zipfile
+        with tempfile.TemporaryDirectory() as directory:
+            ipa = Path(directory) / "test.ipa"
+            for app, minimum, wrong in (("Novelia", "17.0", "cc.novelia.ios.port.ios15"),
+                                        ("NoveliaLegacy", "15.0", "cc.novelia.ios.port")):
+                with zipfile.ZipFile(ipa, "w") as archive:
+                    archive.writestr(f"Payload/{app}.app/Info.plist", plistlib.dumps({
+                        "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+                        "MinimumOSVersion": minimum, "CFBundleIdentifier": wrong}))
+                with self.assertRaisesRegex(RuntimeError, "bundle identifier"):
+                    release.validate_ipa(ipa, "1.0", "1", app, minimum)
+
     def test_missing_notice_or_wrong_version_rejected(self):
         import plistlib
         import tempfile
@@ -126,7 +193,9 @@ packages:
         with tempfile.TemporaryDirectory() as directory:
             ipa = Path(directory) / "test.ipa"
             with zipfile.ZipFile(ipa, "w") as archive:
+                info = plistlib.loads((release.ROOT / "iOSApp/Info.plist").read_bytes())
                 archive.writestr("Payload/Novelia.app/Info.plist", plistlib.dumps({
+                    **info, "CFBundleIdentifier": "cc.novelia.ios.port",
                     "CFBundleShortVersionString": "0.11.3", "CFBundleVersion": "49", "MinimumOSVersion": "17.0"}))
             with self.assertRaisesRegex(RuntimeError, "notice"):
                 release.validate_ipa(ipa, "0.11.3", "49")

@@ -25,7 +25,7 @@ Go 下载传输的本机回归运行 `scripts/test_ech_downloads.sh`，通过回
 
 ## 手动 Actions 构建验证
 
-手动触发 `Build iOS IPA` 会依次编译两个 scheme，并校验两个 IPA 的版本、最低系统、未签名状态、许可资源、隐私及 Release 验证代码排除。全部成功后，在同一个 `Novelia-unsigned-ipas` artifact 中提供 `Novelia-unsigned.ipa` 与 `NoveliaLegacy-unsigned.ipa`。该工作流不生成完整对应源码和依赖源码附件，不直接作为分发流程；实际分发使用下述本地发布脚本。
+手动触发 `Build iOS IPA` 会先检查架构边界和打包规则，再依次编译两个 scheme，并校验两个 IPA 的应用标识、版本、最低系统、未签名状态、许可资源、隐私及 Release 验证代码排除。全部成功后，在同一个 `Novelia-unsigned-ipas` artifact 中提供 `Novelia-unsigned.ipa` 与 `NoveliaLegacy-unsigned.ipa`。该工作流不生成完整对应源码和依赖源码附件，不直接作为分发流程；实际分发使用下述本地发布脚本。
 
 ## 本机构建 Release
 
@@ -60,6 +60,8 @@ python3 -I scripts/build_local_release.py --fresh-build --simulator '<模拟器 
 ```
 
 两种方式仍要求新的输出目录；不会覆盖已发布版本。独立包测试也支持在模拟器参数后添加 `--force-checks` 或 `--fresh-build`。发生同名模拟器歧义时使用 UDID。
+
+`--readium-only` 只限制 Legacy 分页引擎。两个目标都必须链接 CLibMobi，编入 Kindle 转换和整库备份入口。静态库符号在优化后可能不可见，工程检查核对目标成员，两个 IPA 均检查 Kindle 文档打开角色和扩展名声明，Release 检查另行排查 Legacy 可执行文件中的原生分页符号。
 
 Release 编译每次仍调用 Xcode，由其做增量构建；生产验证排除、许可、IPA 版本/完整性/隐私检查及源码配套打包每次实际执行。`BUILD.json` 记录检查是否复用；本机 `TIMINGS.json` 记录阶段耗时，不作为发布附件。复用记录不会替代已构建 App 的检查，也不会复用旧 IPA。
 

@@ -31,7 +31,7 @@ def violations(root=ROOT):
 
 
 def target_membership_violations(root=ROOT):
-    """主目标保持 iOS 17 与 YueduCoreText；iOS 15 目标不编译原生分页，也不链接 Yuedu / libmobi。"""
+    """两目标均支持 Kindle 导入和整库备份，只有 iOS 17 主目标链接原生分页。"""
     text = (root / "NoveliaIOS.xcodeproj/project.pbxproj").read_text()
     def phase(identifier):
         match = re.search(rf"(?m)^\t\t{identifier} /\* [^*]+ \*/ = \{{.*?\n\t\t\}};", text, re.S)
@@ -70,6 +70,15 @@ def target_membership_violations(root=ROOT):
         yield "NoveliaLegacy sources not in Novelia: " + ", ".join(only_legacy)
     main_fw = set(listed(main_frameworks))
     legacy_fw = set(listed(legacy_frameworks))
+    # 只比较差集会漏掉两端同时丢失的依赖，也无法发现 Legacy 误加了原生引擎。
+    for target, frameworks, sources in (("Novelia", main_fw, main_names), ("NoveliaLegacy", legacy_fw, legacy_names)):
+        if "CLibMobi in Frameworks" not in frameworks:
+            yield f"{target} missing CLibMobi in Frameworks"
+        for name in ("KindleEPUBConverter.swift in Sources", "LocalLibraryBackup.swift in Sources"):
+            if name not in sources:
+                yield f"{target} missing {name}"
+    if "YueduCoreText in Frameworks" in legacy_fw:
+        yield "NoveliaLegacy must not link YueduCoreText"
     if main_fw != legacy_fw | {"YueduCoreText in Frameworks"}:
         yield f"Frameworks diverged: main-only {sorted(main_fw - legacy_fw)}, legacy-only {sorted(legacy_fw - main_fw)}"
     main_resources = phase("A20000000000000000000002")

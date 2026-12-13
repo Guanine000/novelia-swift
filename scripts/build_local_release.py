@@ -65,8 +65,8 @@ def public_source_note(version, build, ipa_name, source_name, dependencies_name,
     variant = ""
     if legacy_ipa_name:
         variant = (
-            "文件名含 ios15 的安装包面向 iOS 15，只使用 Readium，不包含 YueduCoreText 与 libmobi。\n"
-            "另一个安装包面向 iOS 17，保留原生分页。\n\n"
+            "文件名含 ios15 的安装包面向 iOS 15，分页只使用 Readium，不包含 YueduCoreText。\n"
+            "另一个安装包面向 iOS 17，保留原生分页。两个安装包均链接 libmobi，支持 AZW3／MOBI 导入。\n\n"
         )
     return (
         f"Novelia {version}（构建 {build}）源码与许可说明\n\n"
@@ -187,6 +187,18 @@ def check_derived_data(path):
     return path
 
 
+def validate_kindle_types(info):
+    # 导入类型让系统识别扩展名，文档角色让“打开方式”能找到应用，两项缺一不可。
+    viewers = {uti for item in info.get("CFBundleDocumentTypes", []) if item.get("CFBundleTypeRole") == "Viewer"
+               for uti in item.get("LSItemContentTypes", [])}
+    imported = {item["UTTypeIdentifier"]: item["UTTypeTagSpecification"]
+                for item in info.get("UTImportedTypeDeclarations", [])}
+    for uti, expected in (("com.amazon.azw3", {"azw3"}), ("com.amazon.mobi", {"mobi", "azw", "prc"})):
+        extensions = imported.get(uti, {}).get("public.filename-extension", [])
+        if uti not in viewers or not expected.issubset(extensions):
+            raise RuntimeError(f"Missing Kindle document registration: {uti}")
+
+
 def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="17.0"):
     with zipfile.ZipFile(ipa) as archive:
         if archive.testzip() is not None:
@@ -197,10 +209,13 @@ def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="17.0"):
             raise RuntimeError("Built IPA version does not match project")
         if info["MinimumOSVersion"] != minimum_os:
             raise RuntimeError("Unexpected minimum iOS version")
-        if app_name == "NoveliaLegacy" and info.get("CFBundleIdentifier") != "cc.novelia.ios.port.ios15":
-            raise RuntimeError("Unexpected legacy bundle identifier")
+        # 两个软件源条目对应不同的数据容器，两个方向的标识误配都应拦截。
+        bundle_ids = {"Novelia": "cc.novelia.ios.port", "NoveliaLegacy": "cc.novelia.ios.port.ios15"}
+        if info.get("CFBundleIdentifier") != bundle_ids[app_name]:
+            raise RuntimeError(f"Unexpected {app_name} bundle identifier")
         if any("/_CodeSignature/" in name or name.endswith("embedded.mobileprovision") for name in names):
             raise RuntimeError("Expected an unsigned IPA")
+        validate_kindle_types(info)
         for file in (ROOT / NOTICES).iterdir():
             if not file.is_file():
                 continue
