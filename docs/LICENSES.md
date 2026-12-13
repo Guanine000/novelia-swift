@@ -4,7 +4,7 @@
 
 ## 本项目许可
 
-本仓库中由项目维护者拥有授权权利的 App 源代码和项目文档采用 **GNU GPL-3.0-only**（SPDX：`GPL-3.0-only`），完整条款见根目录 [LICENSE](../LICENSE)。本 iOS 项目是参考 [GPL-3.0-only 安卓客户端](https://github.com/nobYoQ/novelia) 制作的 Swift 移植版本，包含平台适配和后续修改；上游版权声明 `Copyright (C) 2026 Novelia Android contributors.` 予以保留。本 iOS 移植及新增部分版权声明为 `Copyright (C) 2026 Novelia iOS contributors.`，修改版本日期为 2026-11-15。
+本仓库中由项目维护者拥有授权权利的 App 源代码和项目文档采用 **GNU GPL-3.0-only**（SPDX：`GPL-3.0-only`），完整条款见根目录 [LICENSE](../LICENSE)。本 iOS 项目是参考 [GPL-3.0-only 安卓客户端](https://github.com/nobYoQ/novelia) 制作的 Swift 移植版本，包含平台适配和后续修改；上游版权声明 `Copyright (C) 2026 Novelia Android contributors.` 予以保留。本 iOS 移植及新增部分版权声明为 `Copyright (C) 2026 Novelia iOS contributors.`，修改版本日期为 2026-12-13。
 
 WebDAV 强版本读取、坚果云条件头兼容和首次创建流程参考并以 Swift 适配自安卓端 `WebDavClient.kt`，固定来源提交为 [44be26d](https://github.com/nobYoQ/novelia/blob/44be26d51e2a38e98aea74dc31aca1bb0a0261fe/app/src/main/java/cc/novelia/app/data/webdav/WebDavClient.kt)。保留上述安卓贡献者版权和 GPL-3.0-only 许可；适配部分见本仓库 `WebDAVRemote.swift`。未引入 Anx Reader、Joplin 或 restic 的代码与依赖。
 
@@ -12,7 +12,7 @@ WebDAV 强版本读取、坚果云条件头兼容和首次创建流程参考并�
 
 ## 第三方软件
 
-App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完整依赖清单](../iOSApp/Resources/ThirdPartyLicenses/INDEX.md)列出 9 个远程 Swift Package 和本地修改版 YueduCoreText 的版本、来源及许可文件，以及 Readium EPUB 阅读器随附的字体与脚本声明。繁体转换使用随包派生的 OpenCC 词组修正表（Apache-2.0，`ver.1.4.2`），只包含需要修正的词条并统一异体字，属于 OpenCC 词典的修改版本，未包含 OpenCC 代码；许可原文见清单中的 `OpenCC-LICENSE.txt`。IPA 随附 Zip 内嵌 MiniZip / Info-ZIP 的独立版权与完整许可，以及这些原始许可文本、YueduCoreText 的 MPL-2.0 许可和包含 Unicode License v3 的 NOTICE。YueduCoreText 对应源码为[精确锁定的提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377)，本项目没有修改该依赖的上游源码。ruby注音转换在宿主阅读器中使用现有SwiftSoup（MIT）解析并改写为「底文（读音）」文本，不修改原书或Yuedu依赖。用户自行导入的字体保存在本机 App 文档目录，不随本项目 IPA 分发；字体文件仍受其自身许可约束。
+App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完整依赖清单](../iOSApp/Resources/ThirdPartyLicenses/INDEX.md)列出 9 个远程 Swift Package 和本地修改版 YueduCoreText 的版本、来源及许可文件，以及 Readium EPUB 阅读器随附的字体与脚本声明。繁体转换使用随包派生的 OpenCC 词组修正表（Apache-2.0，`ver.1.4.2`），只包含需要修正的词条并统一异体字，属于 OpenCC 词典的修改版本，未包含 OpenCC 代码；许可原文见清单中的 `OpenCC-LICENSE.txt`。IPA 随附 Zip 内嵌 MiniZip / Info-ZIP 的独立版权与完整许可，以及这些原始许可文本、YueduCoreText 的 MPL-2.0 许可和包含 Unicode License v3 的 NOTICE。YueduCoreText 基于上游 0.30.1 [精确锁定的提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377)做了 iOS 15 兼容与排版取消锁修改（详见 [`Vendor/YueduCoreText/README.md`](../Vendor/YueduCoreText/README.md)），修改后的 MPL-2.0 源码保存在 [`Vendor/YueduCoreText/`](../Vendor/YueduCoreText/) 并随项目对应源码归档提供。ruby注音转换在宿主阅读器中使用现有SwiftSoup（MIT）解析并改写为「底文（读音）」文本，不修改原书或Yuedu依赖。用户自行导入的字体保存在本机 App 文档目录，不随本项目 IPA 分发；字体文件仍受其自身许可约束。
 
 阅读器依赖的版本、用途与代码分类见[阅读器依赖](../iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)。
 

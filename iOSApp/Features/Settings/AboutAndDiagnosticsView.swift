@@ -295,7 +295,7 @@ private struct ThirdPartyLicensesView: View {
     private var packages: [(name: String, version: String, license: String, file: String)] {
         let all: [(name: String, version: String, license: String, file: String)] = [
             ("SwiftSoup", "2.13.7", "MIT", "SwiftSoup-LICENSE.txt"),
-            ("YueduCoreText", "0.30.1", "MPL-2.0", "YueduCoreText-LICENSE.txt"),
+            ("YueduCoreText", "0.30.1（本地兼容修改版）", "MPL-2.0", "YueduCoreText-LICENSE.txt"),
             ("ZIPFoundation", "3.0.1", "MIT", "ZIPFoundation-LICENSE.txt"),
             ("Readium swift-toolkit", "3.11.0", "BSD-3-Clause", "swift-toolkit-LICENSE.txt"),
             ("CryptoSwift", "1.10.0", "CryptoSwift License", "CryptoSwift-LICENSE.txt"),
@@ -370,7 +370,7 @@ private struct ThirdPartyLicensesView: View {
                 #if NOVELIA_READIUM_ONLY
                 MeSectionFooter(text: "本应用使用的第三方软件、数据及其原始许可文本。此 iOS 15 版本使用 Readium 分页，不包含 YueduCoreText。简繁词表为 OpenCC 词典的修改版本。")
                 #else
-                MeSectionFooter(text: "本应用使用的第三方软件、数据及其原始许可文本。YueduCoreText 的 NOTICE 包含 Unicode License v3；简繁词表为 OpenCC 词典的修改版本。")
+                MeSectionFooter(text: "本应用使用的第三方软件、数据及其原始许可文本。YueduCoreText 为基于上游 0.30.1 的本地兼容修改版（修改后的 MPL-2.0 源码位于配套源码包的 Vendor/YueduCoreText/），其 NOTICE 包含 Unicode License v3；简繁词表为 OpenCC 词典的修改版本。")
                 #endif
 
                 MeCardSection(title: "附加声明") {
@@ -428,7 +428,7 @@ private struct ThirdPartyLicensesView: View {
 
                     Link(destination: URL(string: "https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377")!) {
                         externalLinkRow(
-                            title: "YueduCoreText 0.30.1 对应源码",
+                            title: "YueduCoreText 0.30.1 上游基线源码",
                             systemImage: "chevron.left.forwardslash.chevron.right",
                             iconTint: Color.blue
                         )
