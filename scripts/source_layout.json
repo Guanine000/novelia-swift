@@ -74,6 +74,7 @@
   "ReleaseUpdates.swift": "Sources/NoveliaIOSCore/Support/ReleaseUpdates.swift",
   "DiagnosticContext.swift": "Sources/NoveliaIOSCore/Support/DiagnosticContext.swift",
   "ShareableLogPolicy.swift": "Sources/NoveliaIOSCore/Support/ShareableLogPolicy.swift",
+  "RequestGeneration.swift": "Sources/NoveliaIOSCore/Support/RequestGeneration.swift",
   "SerialAsyncGate.swift": "Sources/NoveliaIOSCore/Support/SerialAsyncGate.swift",
   "ReadiumLocatorKeys.swift": "Sources/NoveliaIOSCore/Features/Reader/ReadiumLocatorKeys.swift",
   "ReplyPaging.swift": "Sources/NoveliaIOSCore/Features/Community/ReplyPaging.swift",

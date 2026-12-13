@@ -23,7 +23,7 @@ final class DiscoverStore: ObservableObject {
     private var activeQuery: String?
     private var activeExactTag = false
     private var activeFilter = NovelCatalogFilter.standard
-    private var requestGeneration = 0
+    private var requests = RequestGeneration()
     /// 最近一次成功加载的查询；从详情页返回时 `.task` 会重新触发，命中则不清空列表，保留滚动位置。
     private var loadedKey: String?
 
@@ -50,8 +50,7 @@ final class DiscoverStore: ObservableObject {
 
     private func load(query: String, exactTag: Bool, page target: Int,
                       filter: NovelCatalogFilter) async {
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = requests.begin()
         // 只有输入搜索词时防抖；翻页和切换筛选立即请求。
         let debounce = query != activeQuery || exactTag != activeExactTag
         loadedKey = nil
@@ -65,7 +64,7 @@ final class DiscoverStore: ObservableObject {
         isLoading = true
         errorMessage = nil
         defer {
-            if generation == requestGeneration { isLoading = false }
+            if requests.isCurrent(generation) { isLoading = false }
         }
 
         do {
@@ -73,24 +72,27 @@ final class DiscoverStore: ObservableObject {
                 try await Task.sleep(nanoseconds: 350_000_000)
                 try Task.checkCancellation()
             }
+            guard requests.isCurrent(generation) else { return }
             let result = try await api.searchNovels(query: query, page: page, exactTag: exactTag, filter: filter)
             try Task.checkCancellation()
-            guard generation == requestGeneration else { return }
+            guard requests.isCurrent(generation) else { return }
             novels = result.novels
             pageCount = max(1, result.pageCount)
-            loadedKey = Self.key(query, exactTag, filter)
             if page == 1, result.novels.isEmpty,
                !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // 网络小说书源只按片段匹配标题/关键词，整本书名或中文译名常常搜不到；
                 // 此时再查一次文库（中文译本）作为兜底，用户可以从文库详情页跳回网络小说。
                 let wenkuPage = try? await wenku.searchWenku(query: query, page: 0, pageSize: 12, level: 0)
-                guard generation == requestGeneration else { return }
+                try Task.checkCancellation()
+                guard requests.isCurrent(generation) else { return }
                 wenkuNovels = wenkuPage?.novels ?? []
             }
+            // 文库补查也是首次加载的一部分。中途取消后，返回页面仍需重新查询。
+            loadedKey = Self.key(query, exactTag, filter)
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, generation == requestGeneration else { return }
+            guard !Task.isCancelled, requests.isCurrent(generation) else { return }
             novels = []
             errorMessage = error.localizedDescription
         }
@@ -107,7 +109,7 @@ final class RankingStore: ObservableObject {
     private let api: any NovelCatalogService
 
     init(api: any NovelCatalogService) { self.api = api }
-    private var requestGeneration = 0
+    private var requests = RequestGeneration()
     private var loadedPage: Int?
 
     /// 供 `.task` 调用：从详情页返回时不重新加载已显示的同一页。
@@ -117,24 +119,26 @@ final class RankingStore: ObservableObject {
     }
 
     func load(page: Int) async {
-        requestGeneration += 1
+        let generation = requests.begin()
         loadedPage = nil
-        let generation = requestGeneration
         isLoading = true
         errorMessage = nil
         novels = []
         defer {
-            if generation == requestGeneration { isLoading = false }
+            if requests.isCurrent(generation) { isLoading = false }
         }
 
         do {
             let result = try await api.siteRankedNovels(page: page)
-            guard generation == requestGeneration else { return }
+            try Task.checkCancellation()
+            guard requests.isCurrent(generation) else { return }
             novels = result.novels
             pageCount = result.pageCount
             loadedPage = page
+        } catch is CancellationError {
+            return
         } catch {
-            guard generation == requestGeneration else { return }
+            guard !Task.isCancelled, requests.isCurrent(generation) else { return }
             errorMessage = error.localizedDescription
         }
     }

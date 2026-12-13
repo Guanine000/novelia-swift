@@ -19,7 +19,7 @@ code = '\n'.join((root / layout[name]).read_text() for name in [
     'APIConfiguration.swift', 'Novel.swift', 'WenkuNovel.swift',
     'NoveliaAPIClient.swift', 'NoveliaAPISessionAndDTOs.swift', 'ForumAPIClient.swift', 'APIServices.swift', 'NoveliaServices.swift'])
 code += '\n' + '\n'.join((root / layout[name]).read_text() for name in [
-    'DiscoverStore.swift', 'FavoritesStore.swift', 'ReadingHistoryStore.swift'])
+    'RequestGeneration.swift', 'DiscoverStore.swift', 'FavoritesStore.swift', 'ReadingHistoryStore.swift'])
 forum = (root / layout['ForumStore.swift']).read_text()
 code += '\n' + forum[forum.index('@MainActor\nfinal class ForumStore'):]
 wenku = (root / layout['WenkuStore.swift']).read_text()
@@ -90,6 +90,8 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     }
     func siteRankedNovels(page: Int) async throws -> NoveliaRankPage {
         mark("rank")
+        try await hold("rank")
+        if page == 99 { throw URLError(.badServerResponse) }
         return NoveliaRankPage(novels: [SyntheticBookFactory.catalog("rank" + String(page))], pageCount: 4)
     }
     func chapter(providerId: String, novelId: String, chapterId: String) async throws -> NovelChapter {
@@ -99,6 +101,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     }
     func searchWenku(query: String, page: Int, pageSize: Int, level: Int) async throws -> WenkuNovelPage {
         mark("wenku")
+        try await hold("fallback")
         precondition(level == 0)
         return WenkuNovelPage(novels: [WenkuNovelOutline(id: query + String(page), title: "Injected Wenku")], pageCount: 4)
     }
@@ -192,6 +195,67 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         await ranking.loadIfNeeded(page: 2); await ranking.loadIfNeeded(page: 2)
         let rankings = await backend.count("rank")
         precondition(rankings == 1 && ranking.novels.first?.title == "rank2")
+
+        // 排行旧请求在新页仍加载时失败，不能发布错误或提前清掉加载标记。
+        let staleRank = await backend.block("rank")
+        let obsolete = Task { await ranking.load(page: 99) }
+        try await staleRank.waitForRequest()
+        let newRank = await backend.block("rank")
+        let current = Task { await ranking.load(page: 3) }
+        try await newRank.waitForRequest()
+        staleRank.release()
+        await obsolete.value
+        precondition(ranking.isLoading && ranking.errorMessage == nil && ranking.novels.isEmpty)
+        newRank.release()
+        await current.value
+        precondition(!ranking.isLoading && ranking.novels.first?.title == "rank3")
+
+        // 迟到的成功响应不能改变已缓存页码，当前请求的真实错误仍需展示。
+        let delayedPage = await backend.block("rank")
+        let late = Task { await ranking.load(page: 1) }
+        try await delayedPage.waitForRequest()
+        await ranking.load(page: 2)
+        delayedPage.release()
+        await late.value
+        let rankCount = await backend.count("rank")
+        await ranking.loadIfNeeded(page: 2)
+        let rankReused = await backend.count("rank")
+        precondition(rankReused == rankCount && ranking.novels.first?.title == "rank2")
+        await ranking.load(page: 99)
+        precondition(!ranking.isLoading && ranking.errorMessage != nil && ranking.novels.isEmpty)
+
+        // 文库兜底晚于新查询时，不能改写新列表和成功查询标记。
+        let fallback = await backend.block("fallback")
+        let staleFallback = Task { await discover.search(query: "fallback") }
+        try await fallback.waitForRequest()
+        await discover.search(query: "current")
+        fallback.release()
+        await staleFallback.value
+        let searches = await backend.count("search")
+        await discover.searchIfNeeded(query: "current")
+        let reused = await backend.count("search")
+        precondition(searches == reused && discover.novels.first?.title == "current1" && discover.wenkuNovels.isEmpty)
+
+        // 主查询为空时，文库兜底取消不能把尚未完成的查询当作成功缓存。
+        let interrupted = await backend.block("fallback")
+        let cancelled = Task { await discover.search(query: "fallback") }
+        try await interrupted.waitForRequest()
+        cancelled.cancel()
+        interrupted.release()
+        await cancelled.value
+        precondition(!discover.isLoading && discover.errorMessage == nil)
+        await discover.searchIfNeeded(query: "fallback")
+        precondition(discover.wenkuNovels.first?.id == "fallback0", "Cancelled fallback must retry")
+
+        let pendingRank = await backend.block("rank")
+        let cancelledRank = Task { await ranking.load(page: 4) }
+        try await pendingRank.waitForRequest()
+        cancelledRank.cancel()
+        pendingRank.release()
+        await cancelledRank.value
+        precondition(!ranking.isLoading && ranking.errorMessage == nil && ranking.novels.isEmpty)
+        await ranking.loadIfNeeded(page: 4)
+        precondition(ranking.novels.first?.title == "rank4")
 
         let favorites = FavoritesStore(api: backend, session: session, defaults: defaults)
         await favorites.refresh(account: "alice")
@@ -386,7 +450,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         _ = try await cache.chapter(listed, book: SyntheticBookFactory.catalog(), account: "alice", service: backend)
         let chapters = await backend.count("chapter")
         precondition(chapters == 1, "Paged chapter fetching must retain in-flight and completed cache reuse")
-        print("Service consumers passed: injected discovery/fallback/paging, stale results, ranking reuse, favorites/session, history/logout/continuation, wenku, forum and chapter cache")
+        print("Service consumers passed: injected discovery/fallback/paging, stale success/error, cancellation retry, ranking reuse, favorites/session, history/logout/continuation, wenku, forum and chapter cache")
     }
 }
 '''

@@ -192,6 +192,10 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 
 页面与 Store 通过初始化参数或 App 环境取得服务。Store 只保存所需协议；不要为了少写参数让所有 Store 依赖整个 `AppServices`。SwiftUI 页面可在外层读取环境，在内层初始化并持有状态对象，沿用现有发现页等方式，保持返回页面后的状态和缓存。
 
+发现搜索和站内排行分别持有 Core 的 `RequestGeneration`。每次加载用 `begin()` 取得本次标记，异步返回后用 `isCurrent` 核对结果、错误、成功查询标记和 `defer` 中的加载状态。搜索防抖结束后也要复核，避免旧关键词借用新页码发请求。首页无匹配时，文库补查结束且任务未取消才记录成功查询。详情返回时仍可复用已完成的结果。
+
+该工具只适用于同一隔离域内仅接收最新结果的请求组。没有新请求接管时可显式 `invalidate()`，调用方负责复位相应加载状态。任务取消、账号或查询匹配、编辑重放及文件所有权由各业务单独处理。单元测试见 `RequestGenerationTests`，交错回归通过 `ControlledRequest` 控制服务的返回顺序。
+
 网络小说列表的类型、分级与排序由 Domain 的 `NovelCatalogFilter` 表达，发现页只传枚举，适配层原样转换为站点查询码（类型 0–3、分级 0–2、排序 0/1/2 对应更新/点击/相关）。默认值保持加入筛选前的行为（全部类型、一般向、按更新排序）；分级“全部”和“R18”依赖账号的 R18 权限，401 按原服务端错误呈现。
 
 ### 替换 API 的步骤
@@ -660,7 +664,7 @@ git diff --check
 | `test_library_store.py` | 书库展示分组、清理与后台哈希（隔离文件） |
 | `test_library_transactions.py` | 真实书库 Store 的旧格式、损坏索引、失败提交、移动回滚、取消、同路径替换、共享文件、过期删除与并发入库（平台服务为本地适配） |
 | `test_reading_statistics_store.py` | 阅读统计存储（隔离偏好） |
-| `test_service_consumers.py` | 服务注入、历史清空／暂停与在途读写、论坛切换失败和章节缓存 |
+| `test_service_consumers.py` | 服务注入、搜索补查和排行的过期响应及取消重试、历史清空／暂停与在途读写、论坛切换失败和章节缓存 |
 | `test_auth_refresh_queue.py` | 会话续期排队、合并和退出失效 |
 | `test_speech_playback.py` | 朗读生命周期、控制与移交，日志写入临时目录 |
 
