@@ -49,11 +49,11 @@ import Combine
 
 enum TestError: Error { case unexpectedCall(String) }
 @MainActor final class TestAccountSession: AccountSessionProviding {
-    var username: String? = "alice"
+    var sessionIdentity: AccountSessionIdentity? = AccountSessionIdentity(account: "alice")
     var isRefreshing = false
     func matchesAccount(_ account: String) -> Bool { username == account }
     func refreshSession() async -> Bool { true }
-    func logout() { username = nil }
+    func logout() { sessionIdentity = nil }
 }
 actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     FavoritesService, ReadingHistoryService, NovelDownloadService, BookCommentsService, ForumService {
@@ -289,7 +289,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         precondition(reads == readsBeforeLogout, "Wrong account must not call backend")
         await favorites.refresh(account: nil)
         precondition(favorites.novels.isEmpty)
-        session.username = "alice"
+        session.sessionIdentity = AccountSessionIdentity(account: "alice")
 
         let history = ReadingHistoryStore(api: backend, session: session, defaults: defaults)
         await history.refresh(account: "alice")
@@ -373,7 +373,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
             try await previous.waitForRequest()
             session.logout()
             history.syncAccount(nil)
-            session.username = "alice"
+            session.sessionIdentity = AccountSessionIdentity(account: "alice")
             history.syncAccount("alice")
             let fresh = "fresh-" + call
             await history.recordRead(novel: SyntheticBookFactory.catalog(fresh), chapterId: "one", account: "alice")
@@ -393,7 +393,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         await pending.value
         precondition(history.items.isEmpty, "Logged-out history must not be restored by an old response")
 
-        session.username = "bob"
+        session.sessionIdentity = AccountSessionIdentity(account: "bob")
         let beforeBob = await backend.count("record")
         await backend.configureHistory(unavailable: true)
         await history.recordRead(novel: SyntheticBookFactory.catalog(), chapterId: "one", account: "bob")

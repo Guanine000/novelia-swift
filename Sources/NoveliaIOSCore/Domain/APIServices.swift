@@ -189,11 +189,28 @@ public protocol ForumService: Sendable {
 /// 令牌格式、凭据存储和账号匹配细节留在认证实现，不向业务 Store 暴露。
 @MainActor
 protocol AccountSessionProviding: AnyObject {
-    var username: String? { get }
+    var sessionIdentity: AccountSessionIdentity? { get }
     var isRefreshing: Bool { get }
     func refreshSession() async -> Bool
     func logout()
     func matchesAccount(_ account: String) -> Bool
+}
+
+/// 一个认证服务在本次登录期间的内存身份。只用于比较，不参与授权、持久化或日志。
+struct AccountSessionIdentity: Equatable, Sendable {
+    let account: String
+    private let id = UUID()
+
+    init(account: String) { self.account = account }
+}
+
+extension AccountSessionProviding {
+    var username: String? { sessionIdentity?.account }
+
+    /// 异步操作开始前保存非空身份，返回时同时复核登录生命周期和实际凭据所属账号。
+    func matchesSession(_ expected: AccountSessionIdentity) -> Bool {
+        sessionIdentity == expected && matchesAccount(expected.account)
+    }
 }
 
 /// App 持有的完整服务集合；允许显式组合不同实现，不能缺项后悄悄回退到生产客户端。

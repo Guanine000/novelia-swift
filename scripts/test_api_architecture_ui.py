@@ -111,11 +111,14 @@ final class TapTests: XCTestCase {
  func testLoginSheetOffersWebsiteAndNativeMethods() {
   let app = start(); defer { app.terminate() }
   app.buttons["我的"].firstMatch.tap()
-  let openLogin = app.buttons["登录 / 注册"].firstMatch
+  // 账号卡片的辅助功能标签还包含副标题，确认框与底层页面有同名退出按钮。
+  let openLogin = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "登录 / 注册")).firstMatch
   let logout = app.buttons["退出登录"].firstMatch
   if logout.exists {
    logout.tap()
-   app.buttons["退出登录"].firstMatch.tap()
+   let confirm = app.sheets.buttons["退出登录"].firstMatch
+   XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+   confirm.tap()
   }
   XCTAssertTrue(openLogin.waitForExistence(timeout: 10))
   openLogin.tap()

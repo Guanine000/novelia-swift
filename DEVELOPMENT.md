@@ -218,6 +218,10 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 
 生产账号状态、API token provider 与续期入口使用同一 `SessionTokenStore`。生产适配继续使用原 Keychain/Vault；测试使用内存适配。不要在消费方直接读取 Vault、解析 JWT 判断账号，使用 `AccountSessionProviding` 的状态和 `matchesAccount`。
 
+业务请求需要区分同名重登时，在发出前从对应的 `AccountSessionProviding` 保存非空 `sessionIdentity`，返回后在主执行域用 `matchesSession(_:)` 复核，再按业务检查请求代次。只检查 `matchesAccount` 不能区分同名重登。小说与论坛分别持有 `AccountSessionIdentity`，由账号名和每次登录生成的随机标记组成，`username` 从身份派生。正常续期成功且账号未变时沿用原身份。退出、清除或续期被 401 拒绝时移除对应身份，重新登录、切换账号或从原凭据恢复时建立新身份。标记仅在内存中比较，不从凭据派生，不写入日志、缓存、同步或 Keychain。
+
+认证队列仍用 `sessionGeneration` 拒绝退出前排队的操作。统一登录等待论坛续期后复查主账号身份，论坛入口也在回写提示前检查主账号是否已清除。认证服务替身须显式提供会话身份，既有调用方可继续读取 `username`。原令牌格式、Keychain 条目、Cookie 来源和账号分区键不变，无需迁移已有数据。
+
 保留登录桥接的 HTTPS、主框架、来源 host/port 检查、配置校验、受控 JS 数据编码及有界续期/重试。不为测试放宽生产检查，不把真实 token、Cookie 或密码写入代码、日志、测试、文档或记忆库。
 
 ## 本地状态与跨功能连接
@@ -659,13 +663,13 @@ git diff --check
 | 脚本 | 覆盖范围 |
 |---|---|
 | `test_forum_filters.py` | 论坛 API 与列表状态（合成响应） |
-| `test_unified_login.py` | 统一登录流程（伪认证存储） |
+| `test_unified_login.py` | 统一登录流程、同名重登及过期错误隔离（伪认证存储） |
 | `test_auth_login_bridge.py` | 注入的登录桥接脚本，不连接认证服务器 |
 | `test_library_store.py` | 书库展示分组、清理与后台哈希（隔离文件） |
 | `test_library_transactions.py` | 真实书库 Store 的旧格式、损坏索引、失败提交、移动回滚、取消、同路径替换、共享文件、过期删除与并发入库（平台服务为本地适配） |
 | `test_reading_statistics_store.py` | 阅读统计存储（隔离偏好） |
 | `test_service_consumers.py` | 服务注入、搜索补查和排行的过期响应及取消重试、历史清空／暂停与在途读写、论坛切换失败和章节缓存 |
-| `test_auth_refresh_queue.py` | 会话续期排队、合并和退出失效 |
+| `test_auth_refresh_queue.py` | 两个生产认证 Store 的续期排队、合并、凭据轮换、账号切换、同名重登和退出失效 |
 | `test_speech_playback.py` | 朗读生命周期、控制与移交，日志写入临时目录 |
 
 涉及文件注册、服务组装或 SwiftUI 页面时，必须确认 App 目标编译，Package 测试不能替代 App 编译。

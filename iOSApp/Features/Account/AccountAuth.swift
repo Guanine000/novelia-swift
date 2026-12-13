@@ -3,13 +3,14 @@ import Combine
 
 @MainActor
 final class AccountAuthStore: ObservableObject, AccountSessionProviding {
-    @Published private(set) var username: String?
+    @Published private(set) var sessionIdentity: AccountSessionIdentity?
     @Published private(set) var isRefreshing = false
     @Published var errorMessage: String?
     @Published var isLoginPresented = false
 
     weak var forumAuth: ForumAuthStore?
-    private var sessionGeneration = 0
+    // 拒绝清除会话之前排队的认证操作；业务请求另用 sessionIdentity 区分登录周期。
+    fileprivate private(set) var sessionGeneration = 0
     nonisolated let tokenStore: any SessionTokenStore
     nonisolated var accessToken: String? { tokenStore.read() }
     let configuration: APIConfiguration
@@ -33,7 +34,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
         refresher = AuthSessionRefresher(configuration: configuration, session: session, app: "n",
                                          origin: configuration.novelOrigin, cookieStore: resolvedCookieStore)
         let savedToken = tokenStore.read()
-        username = savedToken.flatMap { NoveliaSessionRenewal.claims($0)?.subject }
+        sessionIdentity = savedToken.flatMap { NoveliaSessionRenewal.claims($0)?.subject }.map(AccountSessionIdentity.init(account:))
         if savedToken != nil && username == nil { tokenStore.clear() }
     }
 
@@ -71,10 +72,10 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
         let authLogger = ShareableLogger(category: "auth")
         do {
             let token = try await refresher.fetchToken(usingWebsiteCookies: usingWebsiteCookies)
-            guard Self.username(from: token) != nil else { throw AccountAuthError.invalidToken }
+            guard let parsedUsername = Self.username(from: token) else { throw AccountAuthError.invalidToken }
             guard generation == sessionGeneration else { return false }
             try tokenStore.save(token)
-            username = Self.username(from: token)
+            if username != parsedUsername { sessionIdentity = AccountSessionIdentity(account: parsedUsername) }
             authLogger.notice(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "succeeded"))
             return true
         } catch {
@@ -82,7 +83,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             if case AccountAuthError.refreshRejected(let status) = error {
                 if status == 401 {
                     tokenStore.clear()
-                    username = nil
+                    sessionIdentity = nil
                     authLogger.error(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "unauthorized", status: status))
                     authLogger.notice(AppDiagnosticMessage.authSessionCleared(scope: "novel", reason: "unauthorized"))
                 } else {
@@ -111,7 +112,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
         }
         sessionGeneration += 1
         tokenStore.clear()
-        username = nil
+        sessionIdentity = nil
         errorMessage = nil
     }
 
@@ -129,16 +130,9 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             await performLogin(username: trimmed, password: password, generation: generation)
         }
         isRefreshing = false
-        guard novelSucceeded, generation == sessionGeneration, let account = username else {
-            return false
-        }
+        guard novelSucceeded, generation == sessionGeneration, let identity = sessionIdentity else { return false }
         guard let forumAuth else { return true }
-        if forumAuth.username != account { forumAuth.clearSession() }
-        guard await forumAuth.refreshSession(), forumAuth.username == account else {
-            errorMessage = "账号已登录，论坛会话暂未建立，请重试完成登录。"
-            return false
-        }
-        return true
+        return await completeForumSession(forumAuth, for: identity)
     }
 
     private func performLogin(username rawUsername: String, password: String, generation: Int) async -> Bool {
@@ -156,7 +150,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             guard let parsedUsername = Self.username(from: token) else { throw AccountAuthError.invalidToken }
             guard generation == sessionGeneration else { return false }
             try tokenStore.save(token)
-            username = parsedUsername
+            if username != parsedUsername { sessionIdentity = AccountSessionIdentity(account: parsedUsername) }
             authLogger.notice(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "succeeded"))
             return true
         } catch {
@@ -176,14 +170,24 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
 
     /// 一次网站登录为同一账户建立两个 API 会话。
     func establishUnifiedSession(usingWebsiteCookies: Bool = false) async -> Bool {
+        let generation = sessionGeneration
         while isRefreshing || forumAuth?.isRefreshing == true {
+            guard generation == sessionGeneration else { return false }
             do { try await Task.sleep(nanoseconds: 100_000_000) }
             catch { return false }
         }
-        guard !Task.isCancelled, await refreshSession(usingWebsiteCookies: usingWebsiteCookies), let account = username else { return false }
-        guard let forumAuth else { return false }
-        if forumAuth.username != account { forumAuth.clearSession() }
-        guard await forumAuth.refreshSession(), forumAuth.username == account else {
+        guard !Task.isCancelled, generation == sessionGeneration,
+              await refreshSession(usingWebsiteCookies: usingWebsiteCookies),
+              generation == sessionGeneration, let identity = sessionIdentity, let forumAuth else { return false }
+        return await completeForumSession(forumAuth, for: identity)
+    }
+
+    /// 等待论坛会话时可能退出并以同名账号重新登录，旧流程不能报告成功或覆盖新错误。
+    private func completeForumSession(_ forumAuth: ForumAuthStore, for identity: AccountSessionIdentity) async -> Bool {
+        if forumAuth.username != identity.account { forumAuth.clearSession() }
+        let refreshed = await forumAuth.refreshSession()
+        guard matchesSession(identity) else { return false }
+        guard refreshed, forumAuth.username == identity.account else {
             errorMessage = "账号已登录，论坛会话暂未建立，请重试完成登录。"
             return false
         }
@@ -210,12 +214,13 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
 
 @MainActor
 final class ForumAuthStore: ObservableObject, AccountSessionProviding {
-    @Published private(set) var username: String?
+    @Published private(set) var sessionIdentity: AccountSessionIdentity?
     @Published private(set) var isRefreshing = false
     @Published var errorMessage: String?
     @Published var isLoginPresented = false
 
     weak var accountAuth: AccountAuthStore?
+    // 拒绝清除会话之前排队的认证操作；业务请求另用 sessionIdentity 区分登录周期。
     private var sessionGeneration = 0
     nonisolated let tokenStore: any SessionTokenStore
     nonisolated var accessToken: String? { tokenStore.read() }
@@ -238,7 +243,7 @@ final class ForumAuthStore: ObservableObject, AccountSessionProviding {
         refresher = AuthSessionRefresher(configuration: configuration, session: session, app: "f",
                                          origin: configuration.forumOrigin, cookieStore: resolvedCookieStore)
         let savedToken = tokenStore.read()
-        username = savedToken.flatMap { NoveliaSessionRenewal.claims($0)?.subject }
+        sessionIdentity = savedToken.flatMap { NoveliaSessionRenewal.claims($0)?.subject }.map(AccountSessionIdentity.init(account:))
         if savedToken != nil && username == nil { tokenStore.clear() }
     }
 
@@ -274,7 +279,7 @@ final class ForumAuthStore: ObservableObject, AccountSessionProviding {
                 throw AccountAuthError.invalidToken
             }
             try tokenStore.save(token)
-            username = parsedUsername
+            if username != parsedUsername { sessionIdentity = AccountSessionIdentity(account: parsedUsername) }
             authLogger.notice(AppDiagnosticMessage.authSessionRefreshed(scope: "forum", outcome: "succeeded"))
             return true
         } catch {
@@ -282,7 +287,7 @@ final class ForumAuthStore: ObservableObject, AccountSessionProviding {
             if case AccountAuthError.refreshRejected(let status) = error {
                 if status == 401 {
                     tokenStore.clear()
-                    username = nil
+                    sessionIdentity = nil
                     authLogger.error(AppDiagnosticMessage.authSessionRefreshed(scope: "forum", outcome: "unauthorized", status: status))
                     authLogger.notice(AppDiagnosticMessage.authSessionCleared(scope: "forum", reason: "unauthorized"))
                 } else {
@@ -310,20 +315,25 @@ final class ForumAuthStore: ObservableObject, AccountSessionProviding {
         }
         sessionGeneration += 1
         tokenStore.clear()
-        username = nil
+        sessionIdentity = nil
         errorMessage = nil
     }
 
     func establishUnifiedSession(usingWebsiteCookies: Bool = false) async -> Bool {
         guard let accountAuth else { return false }
+        // 未登录时尚无业务身份，跨统一登录调用用主账号清除代次保护论坛提示。
+        let generation = accountAuth.sessionGeneration
         let success = await accountAuth.establishUnifiedSession(usingWebsiteCookies: usingWebsiteCookies)
+        guard generation == accountAuth.sessionGeneration else { return false }
         errorMessage = success ? nil : accountAuth.errorMessage
         return success
     }
 
     func login(username: String, password: String) async -> Bool {
         guard let accountAuth else { return false }
+        let generation = accountAuth.sessionGeneration
         let success = await accountAuth.login(username: username, password: password)
+        guard generation == accountAuth.sessionGeneration else { return false }
         if !success { errorMessage = accountAuth.errorMessage }
         else { errorMessage = nil }
         return success
