@@ -63,7 +63,7 @@ https://raw.githubusercontent.com/Guanine000/novelia-swift/main/sidestore-source
 >
 > **iOS 15 Legacy 版还没有在真实 iOS 15／16 上运行验证。** 已通过编译与自动化检查，但旧系统实际运行和真实书籍完整回归仍待验证。
 
-想从源码运行，请用 Xcode 打开 `NoveliaIOS.xcodeproj`。iOS 15 及以上选择 `Novelia` scheme。仅需 Readium 的对照构建选择 `NoveliaLegacy`。测试、本机构建与分发流程见[本机构建与分发](docs/BUILD.md)。
+想从源码运行，请用 Xcode 打开 `NoveliaIOS.xcodeproj`。iOS 15 及以上选择 `Novelia` scheme。仅需 Readium 的对照构建选择 `NoveliaLegacy`。测试、手动 Actions 验证和本地分发流程见[本机构建与分发](docs/BUILD.md)。
 
 参与开发前请阅读[开发文档](DEVELOPMENT.md)，了解模块职责、服务与本地状态的依赖注入、文件读写及数据兼容约定；发布流程包含架构依赖与[书库文件事务](DEVELOPMENT.md#书库文件与统计实现)故障检查；性能测量方法见[性能基线与故障验收](docs/PERFORMANCE.md)。
 

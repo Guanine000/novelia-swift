@@ -27,7 +27,9 @@ Go 下载传输的本机回归运行 `scripts/test_ech_downloads.sh`，通过回
 
 ## 手动 Actions 构建验证
 
-手动触发 `Build iOS IPA` 会先检查架构边界和打包规则，再依次编译两个 scheme，并校验两个 IPA 的应用标识、版本、最低系统、未签名状态、许可资源、隐私及 Release 验证代码排除。全部成功后，在同一个 `Novelia-unsigned-ipas` artifact 中提供 `Novelia-unsigned.ipa` 与 `NoveliaLegacy-unsigned.ipa`。该工作流不生成完整对应源码和依赖源码附件，不直接作为分发流程；实际分发使用下述本地发布脚本。
+`Build iOS IPA` 只接受手动触发（`workflow_dispatch`）。工作流调用 `scripts/build_validation.py`，先检查架构边界、打包规则并运行 YueduCoreText 模拟器测试，再复用本地分发脚本的 `build_unsigned_ipas` 依次编译两个 scheme，并校验两个 IPA 的应用标识、版本、最低系统、未签名状态、许可资源、隐私及 Release 验证代码排除。全部成功后，在同一个 `Novelia-unsigned-ipas` artifact 中提供 `Novelia-unsigned.ipa` 与 `NoveliaLegacy-unsigned.ipa`。该工作流不生成完整对应源码和依赖源码附件，不直接作为分发流程；实际分发使用下述本地发布脚本。
+
+本机可用 `python3 -I scripts/build_validation.py --output build/validation-01` 复现同一验证。每次使用新目录，默认选择可用的 iPhone 模拟器，也可用 `--simulator <UDID>` 指定。离线验证可分别传入 `--packages` 和 `--engine-packages`，两者指向各自与锁文件匹配的 SwiftPM 缓存根目录。任一目标失败均不上传，输出的 SHA-256 仅用于核对验证包。完整包测试、离线回归和对应源码归档仍由本地分发入口负责。
 
 ## 本机构建 Release
 

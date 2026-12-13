@@ -716,7 +716,7 @@ scripts/check_both_targets.sh
 
 公开候选版构建同时指定 `--public-release --public-release-tag`，确保配套源码说明指向精确候选标签；参数和分发材料见 [本机构建与分发](docs/BUILD.md)。
 
-先用 `python3 -I scripts/test_local_release.py` 验证打包规则，再用 `scripts/build_local_release.py` 做本地发布构建。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动触发的 `.github/workflows/build-ipa.yml` 同样先编译这两个 scheme，任一失败则该次工作流失败；随后分别打包和校验两个 IPA，全部成功后一起上传；复用本地发布脚本的版本、最低系统、签名与许可资源检查，同时运行两个可执行文件的 Release 排除和两个 IPA 的隐私检查。工作流产物只用于构建验证，分发仍使用本地发布脚本生成完整源码和依赖附件。
+先用 `python3 -I scripts/test_local_release.py` 验证打包规则，再用 `scripts/build_local_release.py` 做本地发布构建。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动工作流仅调用验证入口 `python3 -I scripts/build_validation.py --output build/validation-01` 并收集两个 IPA。两条路径统一在 `build_local_release.py` 的 `TARGETS` 和 `build_unsigned_ipas` 维护目标、编译、打包、许可、隐私与 Release 检查。引擎测试、缓存和分发附件的区别见[构建文档](docs/BUILD.md)。
 
 使用替代后台操作真实页面时，先构建独立验证 App，再执行 UI 脚本：
 

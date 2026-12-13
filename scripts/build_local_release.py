@@ -5,6 +5,7 @@
 输出目录已存在时拒绝执行，确保已交付的构建保持不变。
 """
 import argparse
+from typing import NamedTuple
 import importlib.util
 import sys
 import time
@@ -214,7 +215,24 @@ def validate_kindle_types(info):
             raise RuntimeError(f"Missing Kindle document registration: {uti}")
 
 
-def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="15.0"):
+class AppTarget(NamedTuple):
+    scheme: str
+    bundle_id: str
+    suffix: str
+    readium_only: bool
+    minimum_os: str = "15.0"
+
+
+# 本地分发沿用已有文件后缀，手动验证按 scheme 命名。两个入口共享相同的身份和引擎限制。
+MAIN = AppTarget("Novelia", "cc.novelia.ios.port", "", False)
+LEGACY = AppTarget("NoveliaLegacy", "cc.novelia.ios.port.ios15", "-ios15", True)
+TARGETS = (MAIN, LEGACY)
+
+
+def validate_ipa(ipa, version, build, app_name=MAIN.scheme, minimum_os=None):
+    target = next(t for t in TARGETS if t.scheme == app_name)
+    if minimum_os is None:
+        minimum_os = target.minimum_os
     with zipfile.ZipFile(ipa) as archive:
         if archive.testzip() is not None:
             raise RuntimeError("IPA ZIP verification failed")
@@ -225,8 +243,7 @@ def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="15.0"):
         if info["MinimumOSVersion"] != minimum_os:
             raise RuntimeError("Unexpected minimum iOS version")
         # 两个软件源条目对应不同的数据容器，两个方向的标识误配都应拦截。
-        bundle_ids = {"Novelia": "cc.novelia.ios.port", "NoveliaLegacy": "cc.novelia.ios.port.ios15"}
-        if info.get("CFBundleIdentifier") != bundle_ids[app_name]:
+        if info.get("CFBundleIdentifier") != target.bundle_id:
             raise RuntimeError(f"Unexpected {app_name} bundle identifier")
         if any("/_CodeSignature/" in name or name.endswith("embedded.mobileprovision") for name in names):
             raise RuntimeError("Expected an unsigned IPA")
@@ -237,6 +254,46 @@ def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="15.0"):
             matches = [name for name in names if name.endswith("/ThirdPartyLicenses/" + file.name)]
             if len(matches) != 1 or archive.read(matches[0]) != file.read_bytes():
                 raise RuntimeError(f"Missing/mismatched bundled notice: {file.name}")
+
+
+def build_unsigned_ipas(out, derived, version, build, before, *, prefix=None, packages=None):
+    """调用方持有构建目录锁且提供全新输出目录。任一目标失败均阻止后续分发或上传。"""
+    products = derived / "Build/Products/Release-iphoneos"
+    package_args = ["-clonedSourcePackagesDirPath", str(packages)] if packages else []
+    checkouts = (packages or derived / "SourcePackages") / "checkouts"
+    for target in TARGETS:
+        run(["xcodebuild", "-project", "NoveliaIOS.xcodeproj", "-scheme", target.scheme,
+             "-configuration", "Release", "-sdk", "iphoneos", "-destination", "generic/platform=iOS",
+             "-derivedDataPath", str(derived), *package_args, "-disableAutomaticPackageResolution",
+             "CODE_SIGNING_ALLOWED=NO", "build"], log=out / f"release-build{target.suffix}.log")
+
+    def executable(target):
+        return str(products / f"{target.scheme}.app" / target.scheme)
+
+    for target in TARGETS:
+        flags = ["--readium-only"] if target.readium_only else []
+        run(["python3", "-I", "scripts/check_architecture_release.py", *flags, executable(target)],
+            log=out / f"architecture-release-check{target.suffix}.log")
+    run(["python3", "-I", "scripts/verify_third_party_notices.py", "--source-packages", str(checkouts),
+         "--legacy-executable", executable(LEGACY)], log=out / "licenses.log")
+    if before != fingerprint(source_files()):
+        raise RuntimeError("Source changed during the build; do not distribute this output")
+
+    ipas = []
+    for target in TARGETS:
+        name = prefix + target.suffix if prefix else target.scheme
+        destination = out / f"{name}-unsigned.ipa"
+        with tempfile.TemporaryDirectory(prefix="novelia-ipa-") as stage:
+            payload = Path(stage) / "Payload"
+            payload.mkdir()
+            app = f"{target.scheme}.app"
+            run(["ditto", str(products / app), str(payload / app)])
+            run(["zip", "-qry", str(destination), "Payload"], cwd=stage)
+        validate_ipa(destination, version, build, target.scheme, target.minimum_os)
+        run(["python3", "-I", "scripts/verify_release_privacy.py", str(destination)],
+            log=out / f"privacy{target.suffix}.log")
+        ipas.append(destination)
+    return ipas
 
 
 def main():
@@ -310,34 +367,8 @@ def perform_build(args, version, build, status, out, derived, directory, started
         ]:
             checks.run(["python3", "-I", str(ROOT / "scripts" / script)], log=out / f"{script}.log")
         cache.discard_broken_source_packages(derived / "SourcePackages", ROOT / PIN_FILE)
-        products = derived / "Build/Products/Release-iphoneos"
-        # 两个 scheme 都必须成功。run 在非 0 退出时抛错，外层据此整次失败，不写 SUCCESS。
-        for scheme, log_name in (("Novelia", "release-build.log"), ("NoveliaLegacy", "release-build-ios15.log")):
-            run(["xcodebuild", "-project", "NoveliaIOS.xcodeproj", "-scheme", scheme, "-configuration", "Release",
-                 "-sdk", "iphoneos", "-destination", "generic/platform=iOS", "-derivedDataPath", str(derived),
-                 "CODE_SIGNING_ALLOWED=NO", "build"], log=out / log_name)
-        run(["python3", "-I", "scripts/check_architecture_release.py", str(products / "Novelia.app/Novelia")],
-            log=out / "architecture-release-check.log")
-        run(["python3", "-I", "scripts/check_architecture_release.py", "--readium-only",
-             str(products / "NoveliaLegacy.app/NoveliaLegacy")],
-            log=out / "architecture-release-check-ios15.log")
+        ipa, legacy_ipa = build_unsigned_ipas(out, derived, version, build, before, prefix=prefix)
         checkouts = derived / "SourcePackages/checkouts"
-        run(["python3", "-I", "scripts/verify_third_party_notices.py", "--source-packages", str(checkouts),
-             "--legacy-executable", str(products / "NoveliaLegacy.app/NoveliaLegacy")], log=out / "licenses.log")
-        if before != fingerprint(source_files()):
-            raise RuntimeError("Source changed during the build; do not distribute this output")
-        ipa = out / f"{prefix}-unsigned.ipa"
-        legacy_ipa = out / f"{prefix}-ios15-unsigned.ipa"
-        for app_name, destination in (("Novelia", ipa), ("NoveliaLegacy", legacy_ipa)):
-            with tempfile.TemporaryDirectory(prefix="novelia-ipa-") as stage:
-                payload = Path(stage) / "Payload"
-                payload.mkdir()
-                run(["ditto", str(products / f"{app_name}.app"), str(payload / f"{app_name}.app")])
-                run(["zip", "-qry", str(destination), "Payload"], cwd=stage)
-        validate_ipa(ipa, version, build)
-        validate_ipa(legacy_ipa, version, build, app_name="NoveliaLegacy", minimum_os="15.0")
-        run(["python3", "-I", "scripts/verify_release_privacy.py", str(ipa)], log=out / "privacy.log")
-        run(["python3", "-I", "scripts/verify_release_privacy.py", str(legacy_ipa)], log=out / "privacy-ios15.log")
         source = out / f"{prefix}-source.tar.gz"
         with tarfile.open(source, "w:gz") as archive:
             for name, file in files:
@@ -379,11 +410,11 @@ def perform_build(args, version, build, status, out, derived, directory, started
         if before != fingerprint(source_files()):
             raise RuntimeError("Source changed during packaging; do not distribute this output")
         # 再对照 IPA 核对，避免 BUILD.json 记录的版本与实际构建不一致。
-        validate_ipa(ipa, version, build)
-        validate_ipa(legacy_ipa, version, build, app_name="NoveliaLegacy", minimum_os="15.0")
+        for target, path in zip(TARGETS, (ipa, legacy_ipa)):
+            validate_ipa(path, version, build, target.scheme, target.minimum_os)
         metadata = out / "BUILD.json"
         metadata.write_text(json.dumps({"version": version, "build": build, "configuration": "iPhoneOS Release unsigned",
-                                       "apps": ["Novelia", "NoveliaLegacy"],
+                                       "apps": [target.scheme for target in TARGETS],
                                        "commit": git("rev-parse", "HEAD"), "dirty": bool(status), "source": "uncommitted worktree snapshot" if status else "commit",
                                        "source_fingerprint": hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest(),
                                        "pins": pins, "validation": checks.results + TIMINGS}, indent=2) + "\n")

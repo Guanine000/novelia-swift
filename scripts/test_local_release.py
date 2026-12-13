@@ -189,6 +189,78 @@ packages:
                 with self.assertRaises(KeyError):
                     release.verify_engine_source(archive)
 
+    def test_manual_workflow_uses_shared_builder_only(self):
+        workflow = (release.ROOT / ".github/workflows/build-ipa.yml").read_text()
+        self.assertEqual(workflow.split("\non:\n")[1].split("permissions:")[0].strip(), "workflow_dispatch:")
+        self.assertIn("contents: read", workflow)
+        self.assertEqual(workflow.count("scripts/build_validation.py"), 1)
+        for duplicate in ("-scheme ", "ditto ", "zip -", "verify_release_privacy.py", "validate_ipa("):
+            self.assertNotIn(duplicate, workflow)
+        for target in release.TARGETS:
+            self.assertIn(f"/novelia-validation/{target.scheme}-unsigned.ipa", workflow)
+
+    def test_manual_validation_defaults_and_engine_failure(self):
+        script = Path(__file__).with_name("build_validation.py")
+        spec = importlib.util.spec_from_file_location("validation", script)
+        validation = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validation)
+        module = validation.release
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "validation"
+            argv = [str(script), "--output", str(out)]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(validation, "iphone", return_value="UDID"), \
+                    mock.patch.object(module, "source_files", return_value=[]), \
+                    mock.patch.object(module, "build_unsigned_ipas", return_value=[]) as build, \
+                    mock.patch.object(module, "run") as run:
+                validation.main()
+                self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                                 ["scripts/check_architecture_boundaries.py", "scripts/test_local_release.py", "test"])
+                self.assertIn("platform=iOS Simulator,id=UDID", run.call_args.args[0])
+                self.assertIn("YueduCoreText-Package", run.call_args.args[0])
+                self.assertEqual(build.call_args.args[0], out.resolve())
+                self.assertIsNone(build.call_args.kwargs["packages"])
+                with self.assertRaises(FileExistsError):
+                    validation.main()
+                argv[-1] = str(out.parent / "failed")
+                run.side_effect = [None, None, RuntimeError("engine failed")]
+                with self.assertRaisesRegex(RuntimeError, "engine failed"):
+                    validation.main()
+                build.assert_called_once()
+
+    def test_both_ipa_modes_share_checks_and_preserve_names(self):
+        for prefix, names in [(None, ["Novelia", "NoveliaLegacy"]), ("test", ["test", "test-ios15"])]:
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(release, "source_files", return_value=[]), \
+                    mock.patch.object(release, "run") as run, mock.patch.object(release, "validate_ipa") as validate:
+                out = Path(directory)
+                paths = release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {}, prefix=prefix)
+                self.assertEqual(paths, [out / (name + "-unsigned.ipa") for name in names])
+                commands = [call.args[0] for call in run.call_args_list]
+                builds = [cmd for cmd in commands if cmd[0] == "xcodebuild"]
+                self.assertEqual([cmd[cmd.index("-scheme") + 1] for cmd in builds], ["Novelia", "NoveliaLegacy"])
+                for cmd in builds:
+                    self.assertIn("CODE_SIGNING_ALLOWED=NO", cmd)
+                    self.assertIn("-disableAutomaticPackageResolution", cmd)
+                checks = [cmd for cmd in commands if "scripts/check_architecture_release.py" in cmd]
+                self.assertEqual(["--readium-only" in cmd for cmd in checks], [False, True])
+                self.assertEqual(sum("scripts/verify_third_party_notices.py" in cmd for cmd in commands), 1)
+                self.assertEqual([cmd[-1] for cmd in commands if "scripts/verify_release_privacy.py" in cmd],
+                                 list(map(str, paths)))
+                self.assertEqual([call.args for call in validate.call_args_list],
+                                 [(path, "1.0.0", "12", app, "15.0")
+                                  for path, app in zip(paths, ["Novelia", "NoveliaLegacy"])])
+
+    def test_failed_build_or_changed_source_never_packages(self):
+        for failure in (0, 1, None):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(release, "source_files", return_value=[]), mock.patch.object(release, "run") as run:
+                if failure is not None:
+                    run.side_effect = [None] * failure + [RuntimeError("build failed")]
+                out = Path(directory)
+                with self.assertRaisesRegex(RuntimeError, "Source changed" if failure is None else "build failed"):
+                    release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {"changed": "hash"})
+                self.assertFalse(any(call.args[0][0] == "zip" for call in run.call_args_list))
+
     def test_main_rejects_old_deployment_target(self):
         import plistlib
         import zipfile
