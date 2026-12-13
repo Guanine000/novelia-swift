@@ -3,16 +3,14 @@ import PackageDescription
 
 let package = Package(
     name: "NoveliaIOSPort",
-    // 本包只服务测试。NoveliaEPUB 依赖上游 YueduCoreText（声明 iOS 17），
-    // NoveliaKindle 依赖本地 CLibMobi（声明 iOS 17），因此这里保持 iOS 17。
-    // iOS 15 应用是 Xcode 目标 NoveliaLegacy，直接编译源文件，不使用这两个产品。
+    // 测试宿主仍为 iOS 17，排版源码与 Novelia 主目标共用同一个本地包。
     platforms: [.iOS(.v17)],
     products: [
         .library(name: "NoveliaIOSCore", targets: ["NoveliaIOSCore"])
     ],
     dependencies: [
         // 版本固定与 Xcode 项目一致（NoveliaIOS.xcodeproj 的 Package.resolved）。
-        .package(url: "https://github.com/CHANG-JUI-LIN/YueduCoreText.git", exact: "0.30.1"),
+        .package(path: "Vendor/YueduCoreText"),
         .package(url: "https://github.com/readium/ZIPFoundation.git", exact: "3.0.1"),
         .package(url: "https://github.com/readium/swift-toolkit.git", exact: "3.11.0"),
         // 与 YueduCoreText 精确依赖的版本一致；Kindle 导入直接用它整理旧版 MOBI 的 HTML。

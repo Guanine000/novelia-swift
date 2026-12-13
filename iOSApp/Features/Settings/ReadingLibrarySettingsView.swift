@@ -5,9 +5,11 @@ struct MoreReadingSettingsView: View {
     @AppStorage(SettingsKey.libraryAutoReadingStatus) private var autoReadingStatus = false
     @AppStorage(SettingsKey.libraryAutoOnHoldDays) private var autoOnHoldDays = 30
     @AppStorage(SettingsKey.libraryAutoInspectEPUBOnImport) private var autoInspectEPUBOnImport = true
-    #if !NOVELIA_READIUM_ONLY
     @AppStorage(SettingsKey.readerEPUBReadium) private var epubUsesReadium = false
-    #endif
+    private let policy = ReaderEnginePolicy.current
+    private var paginationEngine: ReaderEnginePolicy.Engine {
+        policy.engine(for: .epub, paged: true, prefersReadium: epubUsesReadium)
+    }
     @AppStorage(SettingsKey.readerEPUBDisablesScripts) private var epubDisablesScripts = false
     @AppStorage(SettingsKey.readerBookBackgroundFollow) private var bookBackgroundFollow = ReaderBookBackgroundFollow.default.rawValue
 
@@ -137,30 +139,24 @@ struct MoreReadingSettingsView: View {
                 }
 
                 MeCardSection(title: "分页引擎") {
-                    #if NOVELIA_READIUM_ONLY
-                    readiumExperienceControls
-                    #else
-                    MeToggleRow(
-                        title: "分页使用 Readium 引擎",
-                        subtitle: "基于 WebKit，适合复杂排版或表格 EPUB（不支持竖排分页）；适用于 EPUB、TXT 和在线小说分页，下次打开阅读器时生效。",
-                        systemImage: "book.pages",
-                        iconTint: Color.indigo,
-                        isOn: $epubUsesReadium
-                    )
-                    if epubUsesReadium {
-                        MeRowDivider()
+                    if policy.showsEnginePicker {
+                        MeToggleRow(
+                            title: "分页使用 Readium 引擎",
+                            subtitle: "基于 WebKit，适合复杂排版或表格 EPUB（不支持竖排分页）；适用于 EPUB、TXT 和在线小说分页，下次打开阅读器时生效。",
+                            systemImage: "book.pages",
+                            iconTint: Color.indigo,
+                            isOn: $epubUsesReadium
+                        )
+                    }
+                    if paginationEngine == .readium {
+                        if policy.showsEnginePicker { MeRowDivider() }
                         readiumExperienceControls
                     }
-                    #endif
                 }
 
-                #if NOVELIA_READIUM_ONLY
-                MeSectionFooter(text: "“忽略白色底色”会将白/米白页底透明化以透出阅读背景，保留彩色底与书内背景图；“保留背景图片”在设置背景图时边距不跟随书页。")
-                #else
-                if epubUsesReadium {
+                if paginationEngine == .readium {
                     MeSectionFooter(text: "“忽略白色底色”会将白/米白页底透明化以透出阅读背景，保留彩色底与书内背景图；“保留背景图片”在设置背景图时边距不跟随书页。")
                 }
-                #endif
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)

@@ -31,7 +31,7 @@ def violations(root=ROOT):
 
 
 def target_membership_violations(root=ROOT):
-    """两目标均支持 Kindle 导入和整库备份，只有 iOS 17 主目标链接原生分页。"""
+    """两目标均支持 Kindle 导入和整库备份，只有主目标链接原生分页。"""
     text = (root / "NoveliaIOS.xcodeproj/project.pbxproj").read_text()
     def phase(identifier):
         match = re.search(rf"(?m)^\t\t{identifier} /\* [^*]+ \*/ = \{{.*?\n\t\t\}};", text, re.S)
@@ -74,9 +74,11 @@ def target_membership_violations(root=ROOT):
     for target, frameworks, sources in (("Novelia", main_fw, main_names), ("NoveliaLegacy", legacy_fw, legacy_names)):
         if "CLibMobi in Frameworks" not in frameworks:
             yield f"{target} missing CLibMobi in Frameworks"
-        for name in ("KindleEPUBConverter.swift in Sources", "LocalLibraryBackup.swift in Sources"):
+        for name in ("KindleEPUBConverter.swift in Sources", "LocalLibraryBackup.swift in Sources", "ReaderEnginePolicy.swift in Sources"):
             if name not in sources:
                 yield f"{target} missing {name}"
+    if "YueduCoreText in Frameworks" not in main_fw or "relativePath = Vendor/YueduCoreText;" not in text:
+        yield "Novelia must link local Vendor/YueduCoreText"
     if "YueduCoreText in Frameworks" in legacy_fw:
         yield "NoveliaLegacy must not link YueduCoreText"
     if main_fw != legacy_fw | {"YueduCoreText in Frameworks"}:
@@ -88,7 +90,7 @@ def target_membership_violations(root=ROOT):
     if "NOVELIA_READIUM_ONLY" not in text:
         yield "NoveliaLegacy is missing NOVELIA_READIUM_ONLY"
     main_configs = re.search(r"F20000000000000000000003 /\* Debug \*/ = \{.*?\n\t\t\};.*?F20000000000000000000004 /\* Release \*/ = \{.*?\n\t\t\};", text, re.S)
-    if not main_configs or main_configs.group(0).count("IPHONEOS_DEPLOYMENT_TARGET = 17.0;") != 2 or "NOVELIA_READIUM_ONLY" in main_configs.group(0):
+    if not main_configs or main_configs.group(0).count("IPHONEOS_DEPLOYMENT_TARGET = 15.0;") != 2 or "NOVELIA_READIUM_ONLY" in main_configs.group(0):
         yield "Novelia target deployment or compilation conditions changed"
     legacy_configs = re.search(r"F15E00000000000000000001 /\* Debug \*/ = \{.*?\n\t\t\};.*?F15E00000000000000000002 /\* Release \*/ = \{.*?\n\t\t\};", text, re.S)
     if not legacy_configs or legacy_configs.group(0).count("IPHONEOS_DEPLOYMENT_TARGET = 15.0;") != 2 or legacy_configs.group(0).count("NOVELIA_READIUM_ONLY") != 2:

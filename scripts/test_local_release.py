@@ -46,7 +46,7 @@ class LocalReleaseTests(unittest.TestCase):
             root = Path(directory)
             (root / project).parent.mkdir()
             for name in ("CLibMobi in Frameworks", "KindleEPUBConverter.swift in Sources",
-                         "LocalLibraryBackup.swift in Sources"):
+                         "LocalLibraryBackup.swift in Sources", "ReaderEnginePolicy.swift in Sources"):
                 with self.subTest(name=name):
                     (root / project).write_text(text.replace(name, "Missing"))
                     errors = list(rules["target_membership_violations"](root))
@@ -172,12 +172,40 @@ packages:
             with self.assertRaisesRegex(RuntimeError, "com.amazon.mobi"):
                 release.validate_kindle_types(info)
 
+    def test_local_engine_source_archive(self):
+        import tarfile
+        # 与发布脚本共用真实清单，防止新增文件被 .gitignore 排除后仍通过测试。
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "engine.tar"
+            with tarfile.open(path, "w") as archive:
+                for name, file in release.source_files():
+                    if name.startswith("Vendor/YueduCoreText/"):
+                        archive.add(file, arcname="novelia/" + name, recursive=False)
+            with tarfile.open(path) as archive:
+                release.verify_engine_source(archive)
+            with tarfile.open(path, "w"):
+                pass
+            with tarfile.open(path) as archive:
+                with self.assertRaises(KeyError):
+                    release.verify_engine_source(archive)
+
+    def test_main_rejects_old_deployment_target(self):
+        import plistlib
+        import zipfile
+        with tempfile.TemporaryDirectory() as directory:
+            ipa = Path(directory) / "old.ipa"
+            with zipfile.ZipFile(ipa, "w") as archive:
+                archive.writestr("Payload/Novelia.app/Info.plist", plistlib.dumps({
+                    "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1", "MinimumOSVersion": "17.0"}))
+            with self.assertRaisesRegex(RuntimeError, "minimum iOS"):
+                release.validate_ipa(ipa, "1.0", "1")
+
     def test_swapped_bundle_ids_rejected(self):
         import plistlib
         import zipfile
         with tempfile.TemporaryDirectory() as directory:
             ipa = Path(directory) / "test.ipa"
-            for app, minimum, wrong in (("Novelia", "17.0", "cc.novelia.ios.port.ios15"),
+            for app, minimum, wrong in (("Novelia", "15.0", "cc.novelia.ios.port.ios15"),
                                         ("NoveliaLegacy", "15.0", "cc.novelia.ios.port")):
                 with zipfile.ZipFile(ipa, "w") as archive:
                     archive.writestr(f"Payload/{app}.app/Info.plist", plistlib.dumps({
@@ -196,7 +224,7 @@ packages:
                 info = plistlib.loads((release.ROOT / "iOSApp/Info.plist").read_bytes())
                 archive.writestr("Payload/Novelia.app/Info.plist", plistlib.dumps({
                     **info, "CFBundleIdentifier": "cc.novelia.ios.port",
-                    "CFBundleShortVersionString": "0.11.3", "CFBundleVersion": "49", "MinimumOSVersion": "17.0"}))
+                    "CFBundleShortVersionString": "0.11.3", "CFBundleVersion": "49", "MinimumOSVersion": "15.0"}))
             with self.assertRaisesRegex(RuntimeError, "notice"):
                 release.validate_ipa(ipa, "0.11.3", "49")
             with self.assertRaisesRegex(RuntimeError, "version"):

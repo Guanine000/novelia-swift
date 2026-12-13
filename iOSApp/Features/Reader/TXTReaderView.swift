@@ -58,11 +58,17 @@ struct DownloadedWebNovelTXTReader: View {
         settings.appearance
     }
 
+    @AppStorage(SettingsKey.readerEPUBReadium) private var prefersReadium = false
+
+    private var engine: ReaderEnginePolicy.Engine {
+        ReaderEnginePolicy.current.engine(for: .txt, paged: settings.pagedTextReading, prefersReadium: prefersReadium)
+    }
+
     var body: some View {
         Group {
         if preferenceID == nil { ProgressView("准备阅读偏好…") }
-        else if settings.pagedTextReading {
-            TXTPagedReader(url: url, title: title, rules: rules, statisticsID: statisticsID,
+        else if engine != .scroll {
+            TXTPagedReader(engine: engine, url: url, title: title, rules: rules, statisticsID: statisticsID,
                            isAdjustmentActive: { isShowingAdjustment }, onAdjust: { isShowingAdjustment = true })
                 .id(adjustmentRevision)
         } else {
@@ -594,6 +600,7 @@ struct DownloadedWebNovelTXTReader: View {
 /// 支持 YueduCoreText 和 Readium 排版的 TXT。长章节拆分为单元；阅读位置
 /// 按文件内容（SHA-256）保存为单元序号 + 文本偏移量。
 private struct TXTPagedReader: View {
+    let engine: ReaderEnginePolicy.Engine
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.libraryReaderContext) private var libraryReaderContext
     let url: URL
@@ -602,9 +609,7 @@ private struct TXTPagedReader: View {
     var statisticsID: String? = nil
     var isAdjustmentActive: () -> Bool
     var onAdjust: () -> Void
-    #if !NOVELIA_READIUM_ONLY
-    @AppStorage(SettingsKey.readerEPUBReadium) private var usesReadium = false
-    #endif
+
     @State private var book: PagedTextBook?
     @State private var errorMessage: String?
 
@@ -616,14 +621,14 @@ private struct TXTPagedReader: View {
                                       statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                       onReachedEnd: { finishPagedTXT(book) })
                 #else
-                if usesReadium {
-                    ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
-                                          statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
-                                          onReachedEnd: { finishPagedTXT(book) })
-                } else {
+                if #available(iOS 17, *), engine == .native {
                     EPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
                                    statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                    onReachedEnd: { finishPagedTXT(book) })
+                } else {
+                    ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
+                                          statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
+                                          onReachedEnd: { finishPagedTXT(book) })
                 }
                 #endif
             } else if let errorMessage {

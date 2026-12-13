@@ -4,6 +4,8 @@
 
 # Novelia iOS
 
+> 当前源码的主目标支持 iOS 15 起的系统。iOS 15、16 使用 Readium 分页，iOS 17 起支持选择分页引擎。安装说明和下载链接仍对应正式双版本。
+
 [轻小说机翻机器人](https://n.novelia.cc/)的第三方 iPhone / iPad 客户端
 
 在 iPhone 和 iPad 上浏览、下载和阅读 Novelia 网络小说与文库
@@ -61,7 +63,7 @@ https://raw.githubusercontent.com/Guanine000/novelia-swift/main/sidestore-source
 >
 > **iOS 15 Legacy 版还没有在真实 iOS 15／16 上运行验证。** 已通过编译与自动化检查，但旧系统实际运行和真实书籍完整回归仍待验证。
 
-想从源码运行，请用 Xcode 打开 `NoveliaIOS.xcodeproj`。iOS 17 选择 `Novelia` scheme，iOS 15 选择 `NoveliaLegacy` scheme。测试、本机构建与分发流程见[本机构建与分发](docs/BUILD.md)。
+想从源码运行，请用 Xcode 打开 `NoveliaIOS.xcodeproj`。iOS 15 及以上选择 `Novelia` scheme。仅需 Readium 的对照构建选择 `NoveliaLegacy`。测试、本机构建与分发流程见[本机构建与分发](docs/BUILD.md)。
 
 参与开发前请阅读[开发文档](DEVELOPMENT.md)，了解模块职责、服务与本地状态的依赖注入、文件读写及数据兼容约定；发布流程包含架构依赖与[书库文件事务](DEVELOPMENT.md#书库文件与统计实现)故障检查；性能测量方法见[性能基线与故障验收](docs/PERFORMANCE.md)。
 

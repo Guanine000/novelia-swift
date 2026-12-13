@@ -7,6 +7,7 @@ import YueduCoreText
 import NoveliaIOSCore
 #endif
 
+@available(iOS 17, *)
 extension EPUBReaderModel {
     func turnLocation(forward: Bool) -> EPUBReadingLocation? {
         let count = pageCount(spineIndex: location.spineIndex)

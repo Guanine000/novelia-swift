@@ -109,10 +109,16 @@ struct ReaderView: View {
     private var bookmarkIDs: Set<String> { bookmarkCache.ids(for: bookmarkIDsJSON) }
     private var isBookmarked: Bool { bookmarkIDs.contains(chapter.id) }
 
+    @AppStorage(SettingsKey.readerEPUBReadium) private var prefersReadium = false
+
+    private var engine: ReaderEnginePolicy.Engine {
+        ReaderEnginePolicy.current.engine(for: .online, paged: settings.pagedTextReading, prefersReadium: prefersReadium)
+    }
+
     var body: some View {
         Group {
-        if settings.pagedTextReading {
-            OnlinePagedReader(novel: novel, chapterIndex: $chapterIndex)
+        if engine != .scroll {
+            OnlinePagedReader(engine: engine, novel: novel, chapterIndex: $chapterIndex)
         } else {
             scrollReader
                 .trackReadingTime(ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online),
@@ -1030,10 +1036,9 @@ enum ReaderTextChunker {
 /// 支持 YueduCoreText 和 Readium 的在线章节。单元序号就是小说章节序号；
 /// 阅读进度、服务器阅读历史和书签与滚动模式一样，仍按章节记录。
 private struct OnlinePagedReader: View {
+    let engine: ReaderEnginePolicy.Engine
     @EnvironmentObject private var services: AppServices
-    #if !NOVELIA_READIUM_ONLY
-    @AppStorage(SettingsKey.readerEPUBReadium) private var usesReadium = false
-    #endif
+
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var readingHistory: ReadingHistoryStore
@@ -1048,7 +1053,8 @@ private struct OnlinePagedReader: View {
     @State private var lastRecordedChapter: Int?
     @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
 
-    init(novel: Novel, chapterIndex: Binding<Int>) {
+    init(engine: ReaderEnginePolicy.Engine, novel: Novel, chapterIndex: Binding<Int>) {
+        self.engine = engine
         self.novel = novel
         _chapterIndex = chapterIndex
         _bookmarkIDsJSON = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
@@ -1070,12 +1076,12 @@ private struct OnlinePagedReader: View {
             ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
                                   statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             #else
-            if usesReadium {
-                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
-                                      statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
-            } else {
+            if #available(iOS 17, *), engine == .native {
                 EPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
                                statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
+            } else {
+                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
+                                      statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             }
             #endif
         }

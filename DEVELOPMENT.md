@@ -34,13 +34,13 @@
 
 ## 项目概览
 
-Novelia 是第三方小说客户端，使用 Swift、SwiftUI 和 UIKit。主目标 `Novelia` 面向 iOS 17 及以上，默认使用 YueduCoreText 分页。另一个 App 目标 `NoveliaLegacy`（bundle id `cc.novelia.ios.port.ios15`）面向 iOS 15，不链接 YueduCoreText（分页固定为 Readium），同样链接 CLibMobi 以支持 AZW3／MOBI 导入。主要能力包括网络小说和文库发现、收藏与历史、论坛、本地 TXT/EPUB/AZW3/MOBI 书库、在线阅读、EPUB 下载、阅读统计和 WebDAV 同步（手动或自动）。
+Novelia 是第三方小说客户端，使用 Swift、SwiftUI 和 UIKit。主目标 `Novelia` 面向 iOS 15 及以上，iOS 17 起默认使用 YueduCoreText 分页，旧系统使用 Readium。另一个 App 目标 `NoveliaLegacy`（bundle id `cc.novelia.ios.port.ios15`）面向 iOS 15，不链接 YueduCoreText（分页固定为 Readium），同样链接 CLibMobi 以支持 AZW3／MOBI 导入。主要能力包括网络小说和文库发现、收藏与历史、论坛、本地 TXT/EPUB/AZW3/MOBI 书库、在线阅读、EPUB 下载、阅读统计和 WebDAV 同步（手动或自动）。
 
 界面使用 SwiftUI，阅读器按引擎需要结合原生视图和 WebKit。可观察状态通常由 `@MainActor` Store 管理；远端操作使用异步服务接口；Core 保存业务模型、算法和存储逻辑。项目没有统一采用单一大型 ViewModel，每个功能应沿用适合其职责的现有实现。
 
 API 实现在开发时通过组装替换。项目采用服务协议、统一组装、功能目录和跨功能适配；没有用户书源系统或动态插件系统。
 
-Xcode App 当前直接编译 App 与 Core 源文件，功能目录并不是独立编译模块。两个 App 目标编译同一批源文件，差别只在部署版本、编译条件 `NOVELIA_READIUM_ONLY`、被排除的原生分页源文件和链接的包。Swift Package 为 Core 与 EPUB 提供测试目标，平台仍是 iOS 17，因为测试里的 `NoveliaEPUB` 依赖上游 YueduCoreText、`NoveliaKindle` 依赖 CLibMobi；不要假设编译器已经阻止所有跨目录依赖。
+Xcode App 当前直接编译 App 与 Core 源文件，功能目录并不是独立编译模块。两个 App 目标编译同一批源文件，差别包括编译条件 `NOVELIA_READIUM_ONLY`、被排除的原生分页源文件和链接的包。Swift Package 为 Core 与 EPUB 提供测试目标，平台仍是 iOS 17，测试与主目标共用本地 Vendor/YueduCoreText 和 CLibMobi；不要假设编译器已经阻止所有跨目录依赖。
 
 ## 开始开发
 
@@ -270,7 +270,9 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 | `ReadiumEPUBReaderModel.swift`、`ReadiumEPUBReaderSupport.swift`、`ReadiumNavigatorDelegateSupport.swift`、`ReadiumEPUBReaderDiagnostics.swift`、`ReadiumEPUBReaderView.swift` | Readium 内容加载、导航、代理回调、书签/搜索/手势与拟真翻页快照、全书诊断与插图收集、显示和位置连接 |
 | `ReaderSettings.swift`、`ReaderSettingsAdapters.swift` | 持久化阅读偏好及引擎/界面适配 |
 
-EPUB 默认采用 YueduCoreText 分页；可选的 Readium 开关可用于 EPUB、TXT 和在线分页，开关默认关闭，已有选择继续保留。TXT 和在线内容也支持滚动模式。引擎选择属于 Reader 内部，API 消费方不根据引擎切换后台实现。原生分页引擎支持“跟随书籍／横排／竖排”三档排版方向（保存在 `EPUBReaderStyle.writingDirection`，缺省按跟随书籍处理；仅原生引擎在设置面板展示，Readium 3.11.0 在 `EPUBSettings` 中强制竖排走滚动，因此 Readium 与 iOS 15 目标不提供竖排分页）：`EPUBBackgroundLayout` 按 `BrowserChapterDocument.principalWritingMode` 与 `EPUBContainer.isSpineRTL` 解析跟随书籍方向，必要时清理冲突的 `writing-mode` / 宽高约束，若竖排准入仍拒绝则单章自动回退横排并由模型在用户打开/翻入该章时弹窗提示（每代次每章一次）；`EPUBReaderModel` 按当前章实际生效方向驱动 `EPUBPagerView`、`MetalPageCurlViewController`、硬件键盘及 iPad 双页（RTL 时第 0 页在右、第 1 页在左）的绘制与命中坐标。
+分页规则由 Core 的 ReaderEnginePolicy 统一计算。只有链接原生引擎且运行 iOS 17 及以上时才显示引擎开关，并默认使用 YueduCoreText。低系统与 Legacy 仅使用 Readium 分页，不能覆盖 readerEPUBReadium。TXT 和在线阅读先按各书设置选择滚动或分页。关于页、设置及诊断显示实际分页配置，许可证按链接内容列出。原生入口仍需保留编译条件和 #available 保护。
+
+支持双引擎时，可选的 Readium 开关可用于 EPUB、TXT 和在线分页，开关默认关闭，已有选择继续保留。TXT 和在线内容也支持滚动模式。引擎选择属于 Reader 内部，API 消费方不根据引擎切换后台实现。原生分页引擎支持“跟随书籍／横排／竖排”三档排版方向（保存在 `EPUBReaderStyle.writingDirection`，缺省按跟随书籍处理；仅原生引擎在设置面板展示，Readium 3.11.0 在 `EPUBSettings` 中强制竖排走滚动，因此 Readium 与 iOS 15 目标不提供竖排分页）：`EPUBBackgroundLayout` 按 `BrowserChapterDocument.principalWritingMode` 与 `EPUBContainer.isSpineRTL` 解析跟随书籍方向，必要时清理冲突的 `writing-mode` / 宽高约束，若竖排准入仍拒绝则单章自动回退横排并由模型在用户打开/翻入该章时弹窗提示（每代次每章一次）；`EPUBReaderModel` 按当前章实际生效方向驱动 `EPUBPagerView`、`MetalPageCurlViewController`、硬件键盘及 iPad 双页（RTL 时第 0 页在右、第 1 页在左）的绘制与命中坐标。
 
 分页起播优先传递 `SpeechAnchor.sourceUTF16Offset` 并标记 `startsAtVisibleOffset`，长句页首在 `SpeechText` 拆分后起播，上一句仍可回退前缀。原生读取 pageBook 页首源偏移；Readium 的 Edge 起播读取实际可见 DOM 文本字符，按去空白 UTF-16 映射并核对引文，匹配失败明确报错，不用排版页比例猜字符位置。本地 Readium 保留官方可见 Locator。底部听书条（`ReaderSpeechBar`）由控制器的会话显示状态管理，准备/暂停/结束/失败均保留，明确停止或离开才收起；根视图另有跨页迷你条 `SpeechMiniBarHost`，观察 `AppServices.speechHandoff`，只在阅读器之外出现。
 
@@ -367,7 +369,7 @@ EPUB 本机 Readium Locator 与共享 spine/章内比例分别保存；共享进
 
 ### 原生分页、缓存与资源边界
 
-原生引擎精确锁定 YueduCoreText 0.30.1。每个章节请求的后台 actor 负责解析、能力检查、旧文本映射准备；`BrowserPageLayoutOwner` 独占会话并准备、逐页排版。主线程只接收不可变页面、构建显示列表和发布状态。取消等待者的规则仍由协调器决定，最后一个等待者离开才取消底层任务；owner 的取消信号可中断正在执行的布局。表格样式不再全量剥离；没有真实 table 元素且被以 table 拒绝的伪表格章节，才把 CSS 的 table 角色降级为 block，并在目录诊断中报告已排版的降级章节数。真实表格支持范围以引擎能力检查为准：不支持的跨行、嵌套和竖排表格仍可能失败。
+原生引擎使用基于 YueduCoreText 0.30.1 的本地兼容版，修改说明和升级步骤见 Vendor/YueduCoreText/README.md。每个章节请求的后台 actor 负责解析、能力检查、旧文本映射准备；`BrowserPageLayoutOwner` 独占会话并准备、逐页排版。主线程只接收不可变页面、构建显示列表和发布状态。取消等待者的规则仍由协调器决定，最后一个等待者离开才取消底层任务；owner 的取消信号可中断正在执行的布局。表格样式不再全量剥离；没有真实 table 元素且被以 table 拒绝的伪表格章节，才把 CSS 的 table 角色降级为 block，并在目录诊断中报告已排版的降级章节数。真实表格支持范围以引擎能力检查为准：不支持的跨行、嵌套和竖排表格仍可能失败。
 
 持久化的 `chapterOffset` 保持旧版无图片字符、括号注音的口径；章节结果以 UTF-16 文本边界映射到新版文本，不原地批量重写进度。EPUB 用户翻页时同时保存可缺省的 `nativeChapterOffset`、`nativeSourceHash`；源文本摘要一致时优先恢复精确偏移，使纯图片页也能恢复到自身，摘要不同时用旧偏移映射。旧客户端和 Legacy 忽略新增字段，原字段仍可读取；恢复及重排不更新同步时间。TXT／在线回调继续使用旧偏移。搜索仍只提取本地文本，跳转时才把命中范围换算到实际引擎文本，避免为搜索排完全书。
 
@@ -702,7 +704,7 @@ xcodebuild -project NoveliaIOS.xcodeproj -scheme NoveliaLegacy \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-主目标的部署版本保持 iOS 17。不要把 `NOVELIA_READIUM_ONLY` 加到 `Novelia`。
+主目标的部署版本为 iOS 15.0。不要把 `NOVELIA_READIUM_ONLY` 加到 `Novelia`。
 
 改动两个目标都会编译的源码或工程成员后，合并前在 Mac 上运行：
 
@@ -743,9 +745,11 @@ python3 scripts/check_architecture_release.py '<Release Novelia.app 内的 Novel
 
 ## iOS 15 兼容规则
 
+Novelia 和 NoveliaLegacy 均以 iOS 15 为最低部署版本，前者链接 Vendor/YueduCoreText，仅在 iOS 17 及以上允许进入原生分页界面。SwiftPM 测试宿主仍使用 iOS 17。引擎专项测试及归档规则见 [构建文档](docs/BUILD.md)。
+
 `Novelia` 与 `NoveliaLegacy` 长期共用源码、发布流程，以及同一 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`。两个 IPA 只是同一构建号下的两个产品。
 
-- 新代码默认必须能在 iOS 15 上编译。主目标的部署版本保持 iOS 17，iOS 15 目标保持 iOS 15.0。
+- 新代码默认必须能在 iOS 15 上编译。两个目标的部署版本均为 iOS 15.0。
 - iOS 16/17 才有的 SwiftUI 或 UIKit API 放进 `iOSApp/Shared/IOS15Compat.swift`，或写在 `#available` 里。iOS 17 及以上仍走原来的系统控件。 分支返回不同视图类型时，需检查 Release 优化构建的可用性诊断；必要时用显式返回的 `AnyView` 隔离类型，不能只凭非优化类型检查通过。
 - 只有原生分页阅读器相关代码放在 `#if !NOVELIA_READIUM_ONLY` 中。其余共享代码两个目标都编译。不要把 `NOVELIA_READIUM_ONLY` 加到 `Novelia`。
 - 新增源文件时同时检查 Legacy 的 Sources。原生分页以外的文件要加入 `NoveliaLegacy`。`scripts/check_architecture_boundaries.py` 会核对此列表。

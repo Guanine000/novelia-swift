@@ -66,7 +66,7 @@ def public_source_note(version, build, ipa_name, source_name, dependencies_name,
     if legacy_ipa_name:
         variant = (
             "文件名含 ios15 的安装包面向 iOS 15，分页只使用 Readium，不包含 YueduCoreText。\n"
-            "另一个安装包面向 iOS 17，保留原生分页。两个安装包均链接 libmobi，支持 AZW3／MOBI 导入。\n\n"
+            "主安装包支持 iOS 15，iOS 17 起可使用原生分页。修改后的 YueduCoreText 源码位于项目源码包的 Vendor/YueduCoreText。两个安装包均链接 libmobi，支持 AZW3／MOBI 导入。\n\n"
         )
     return (
         f"Novelia {version}（构建 {build}）源码与许可说明\n\n"
@@ -164,6 +164,21 @@ def source_files():
     return result
 
 
+def verify_engine_source(archive):
+    """逐文件核对引擎源码、测试、构建清单和上游声明，防止被忽略规则漏掉。"""
+    engine = ROOT / "Vendor/YueduCoreText"
+    files = [engine / name for name in ("Package.swift", "Package.resolved", "README.md", "LICENSE", "NOTICE", "ENGINE-NOTICE.md")]
+    for folder in ("Sources", "Tests"):
+        sources = list((engine / folder).rglob("*.swift"))
+        if not sources:
+            raise RuntimeError(f"Missing engine {folder}")
+        files.extend(sources)
+    for file in files:
+        name = "novelia/" + file.relative_to(ROOT).as_posix()
+        if archive.extractfile(name).read() != file.read_bytes():
+            raise RuntimeError(f"Engine source differs: {name}")
+
+
 def fingerprint(files):
     return {name: hashlib.sha256(file.read_bytes()).hexdigest() for name, file in files}
 
@@ -199,7 +214,7 @@ def validate_kindle_types(info):
             raise RuntimeError(f"Missing Kindle document registration: {uti}")
 
 
-def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="17.0"):
+def validate_ipa(ipa, version, build, app_name="Novelia", minimum_os="15.0"):
     with zipfile.ZipFile(ipa) as archive:
         if archive.testzip() is not None:
             raise RuntimeError("IPA ZIP verification failed")
@@ -327,6 +342,9 @@ def perform_build(args, version, build, status, out, derived, directory, started
         with tarfile.open(source, "w:gz") as archive:
             for name, file in files:
                 archive.add(file, arcname="novelia/" + name, recursive=False)
+        # 本地修改版不再出现在远程依赖归档里，必须从实际项目源码包校验。
+        with tarfile.open(source) as archive:
+            verify_engine_source(archive)
         dependencies = out / f"{prefix}-dependencies.tar.gz"
         pins = json.loads((ROOT / PIN_FILE).read_text())["pins"]
         with tarfile.open(dependencies, "w:gz") as archive:

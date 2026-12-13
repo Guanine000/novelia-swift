@@ -17,6 +17,7 @@ import NoveliaIOSCore
 // 3. 跨章节翻页必须先把目标章排版完成，才允许开始动画。
 
 @MainActor
+@available(iOS 17, *)
 final class EPUBReaderModel: ObservableObject {
     enum Status: Equatable {
         case idle

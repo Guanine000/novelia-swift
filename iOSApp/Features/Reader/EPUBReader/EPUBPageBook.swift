@@ -84,6 +84,7 @@ final class EPUBPageBook {
 
     /// 把一章交给 YueduCoreText 逐页排版（经 EPUBLayoutCoordinator 去重与缓存）。
     /// 后台 actor 准备与分页；主线程只构建显示列表并逐页发布，不持有可变会话。
+    @available(iOS 17, *)
     func layoutChapter(_ spineIndex: Int, container: any EPUBChapterSource,
                        config: BrowserLayoutConfig, aspectRatio: CGFloat = 0.5,
                        readerCSS: String? = nil,
@@ -619,6 +620,7 @@ enum EPUBLayoutLog {
         }
     }
 
+    @available(iOS 17, *)
     static func milliseconds(since start: ContinuousClock.Instant) -> Int {
         DiagnosticContext.milliseconds(since: start)
     }

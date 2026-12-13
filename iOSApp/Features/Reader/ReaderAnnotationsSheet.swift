@@ -55,8 +55,8 @@ struct ReaderAnnotationsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
-                if !annotations.isEmpty {
-                    ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
+                    if !annotations.isEmpty {
                         CompatShareTextLink(text: markdown) {
                             Label("导出", systemImage: "square.and.arrow.up")
                         }

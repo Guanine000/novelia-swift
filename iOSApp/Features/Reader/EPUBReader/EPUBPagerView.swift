@@ -23,6 +23,7 @@ enum EPUBLinkHit: Equatable {
     case plain(String)
 }
 
+@available(iOS 17, *)
 struct EPUBPagerView: UIViewControllerRepresentable {
     /// 仿真卷页的纸面是位图快照，标注必须画进纸面才能随卷页一起移动。
     struct PageHighlight: Equatable {
@@ -126,6 +127,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     }
 }
 
+@available(iOS 17, *)
 final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     var blockedTurnHandler: ((Bool) -> Void)?
     var canTurnProvider: ((Bool) -> Bool)?
@@ -624,6 +626,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
+@available(iOS 17, *)
 extension EPUBPagerUIView: UIEditMenuInteractionDelegate {
     private func presentSelectionController(_ controller: UIViewController) {
         editMenuInteraction.dismissMenu()
@@ -705,6 +708,7 @@ extension EPUBPagerUIView: UIEditMenuInteractionDelegate {
 
 /// SwiftUI 拥有的原生分页宿主。纸面使用全屏坐标，交互视图保留原正文坐标；
 /// 只缓存前/当前/后三张纸，不改变模型的分页结果和进度所有权。
+@available(iOS 17, *)
 final class EPUBPagerContainer: UIViewController {
     private struct ComposedSheetEntry {
         let source: CGImage

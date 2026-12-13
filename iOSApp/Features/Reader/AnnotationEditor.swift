@@ -52,8 +52,8 @@ struct AnnotationEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { onSave(color, note); dismiss() }
                 }
-                if let onDelete {
-                    ToolbarItem(placement: .bottomBar) {
+                ToolbarItem(placement: .bottomBar) {
+                    if let onDelete {
                         Button("删除标注", role: .destructive) { onDelete(); dismiss() }
                     }
                 }

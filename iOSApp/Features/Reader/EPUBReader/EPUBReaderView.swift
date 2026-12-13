@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 
 
 #if !NOVELIA_READIUM_ONLY
+// 引擎可以链接到旧系统，但原生分页界面依赖新版菜单与计时接口，旧系统保留 Readium。
+@available(iOS 17, *)
 struct EPUBReaderView: View {
     @EnvironmentObject private var settings: ReaderSettings
     let bookURL: URL?
@@ -27,6 +29,7 @@ struct EPUBReaderView: View {
     }
 }
 
+@available(iOS 17, *)
 private struct EPUBReaderViewContent: View {
     @ObservedObject private var settings: ReaderSettings
     @ObservedObject private var backgrounds: ReaderBackgroundStore
@@ -663,6 +666,7 @@ private struct EPUBReaderViewContent: View {
 
 /// 仅阅读器界面控件变化时复用页面绘制视图。分页、阅读位置或缓存页面
 /// 变化时，模型仍会使此观察视图更新。
+@available(iOS 17, *)
 private struct EPUBReaderPageSurface: View, Equatable {
     @ObservedObject var model: EPUBReaderModel
     let speech: SpeechPlaybackController

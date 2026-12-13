@@ -8,6 +8,7 @@ import NoveliaIOSCore
 // MARK: - 原生 EPUB 页面查询、位图预渲染与标注高亮
 
 @MainActor
+@available(iOS 17, *)
 extension EPUBReaderModel {
     func pageID(_ spineIndex: Int, _ pageIndex: Int) -> EPUBPageID {
         EPUBPageID(generation: generation, spineIndex: spineIndex, pageIndex: pageIndex)

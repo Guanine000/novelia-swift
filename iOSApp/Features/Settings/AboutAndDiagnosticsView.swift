@@ -8,9 +8,11 @@ struct AboutAndDiagnosticsView: View {
     @AppStorage(NoveliaUpdateStore.enabledKey) private var checksUpdates = true
     @AppStorage(SettingsKey.networkECHEnabled) private var echEnabled = false
     @AppStorage(ReaderDebugOptions.showsTOCDiagnosticsKey) private var showsTOCDiagnostics = false
-    #if !NOVELIA_READIUM_ONLY
     @AppStorage(SettingsKey.readerEPUBReadium) private var epubUsesReadium = false
-    #endif
+    private let policy = ReaderEnginePolicy.current
+    private var paginationEngine: ReaderEnginePolicy.Engine {
+        policy.engine(for: .epub, paged: true, prefersReadium: epubUsesReadium)
+    }
     @EnvironmentObject private var services: AppServices
     @State private var isExportingLogs = false
     @State private var isShowingLogShare = false
@@ -22,11 +24,8 @@ struct AboutAndDiagnosticsView: View {
     }
 
     private var platformText: String {
-        #if NOVELIA_READIUM_ONLY
-        return "iOS 15+"
-        #else
-        return "iOS 17+"
-        #endif
+        let minimum = Bundle.main.infoDictionary?["MinimumOSVersion"] as? String ?? "15.0"
+        return "iOS \(minimum)+ · " + (paginationEngine == .native ? "原生分页" : "Readium")
     }
 
     var body: some View {
@@ -148,11 +147,7 @@ struct AboutAndDiagnosticsView: View {
     private func exportLogs() {
         guard !isExportingLogs else { return }
         isExportingLogs = true
-        #if NOVELIA_READIUM_ONLY
-        let readerEngine = "readium (legacy)"
-        #else
-        let readerEngine = epubUsesReadium ? "readium" : "native"
-        #endif
+        let readerEngine = policy.paginationDiagnostic(prefersReadium: epubUsesReadium)
         let aiConfig = services.readingAI.configuration
         let summary = ApplicationLogExporter.EnvironmentSummary(
             readerEngine: readerEngine,
@@ -231,7 +226,7 @@ private enum ApplicationLogExporter {
             "Novelia iOS 应用诊断日志（隐私过滤版）",
             "版本：\(version) (\(build))",
             "系统：\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)（\(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")）",
-            "配置摘要：阅读引擎=\(summary.readerEngine)，ECH=\(summary.echEnabled ? "开启" : "关闭")，WebDAV=\(summary.webDAVEnabled ? "开启" : "关闭")，AI=\(summary.aiEnabled ? "开启(\(summary.aiFormat))" : "关闭")",
+            "配置摘要：分页引擎=\(summary.readerEngine)，ECH=\(summary.echEnabled ? "开启" : "关闭")，WebDAV=\(summary.webDAVEnabled ? "开启" : "关闭")，AI=\(summary.aiEnabled ? "开启(\(summary.aiFormat))" : "关闭")",
             "范围：最近 7 天；保留本次与以前启动的 App 诊断文件，并补充本次启动的系统日志；按启动批次分段，连续重复事件合并为一行并标注 (×次数)",
             "持久化诊断记录：\(persistedEntries.count)",
             "本次启动读取的应用事件：\(logEntries.count)；通过隐私过滤：\(systemEvents.count)；有界折叠后行数：\(messages.count)",

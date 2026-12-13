@@ -6,7 +6,9 @@
 
 ## 从源码运行
 
-使用 Xcode 打开 `NoveliaIOS.xcodeproj`。`Novelia` scheme 面向 iOS 17，保留 YueduCoreText。`NoveliaLegacy` scheme 面向 iOS 15（bundle id `cc.novelia.ios.port.ios15`），不链接 YueduCoreText，分页固定为 Readium，同样支持 AZW3／MOBI 导入（链接 CLibMobi）。依赖由 Swift Package Manager 解析，锁定版本见 `NoveliaIOS.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`。本地测试包 `Package.swift` 的平台仍是 iOS 17，因为其中的 EPUB 测试依赖 YueduCoreText。
+> 下文描述源码构建。已发布安装包与软件源仍按各自的系统要求安装，两个 bundle id 对应不同的数据容器。
+
+使用 Xcode 打开 `NoveliaIOS.xcodeproj`。`Novelia` scheme 面向 iOS 15，链接本地 `Vendor/YueduCoreText`，iOS 15、16 固定用 Readium，iOS 17 起可以选择原生分页。`NoveliaLegacy` scheme 面向 iOS 15（bundle id `cc.novelia.ios.port.ios15`），不链接 YueduCoreText，分页固定为 Readium，同样支持 AZW3／MOBI 导入（链接 CLibMobi）。依赖由 Swift Package Manager 解析，锁定版本见 `NoveliaIOS.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`。本地测试包 `Package.swift` 的平台仍是 iOS 17，与 App 的部署版本分开管理。引擎专项测试在 `Vendor/YueduCoreText` 下运行 `xcodebuild -scheme YueduCoreText-Package -destination "platform=iOS Simulator,id=<UDID>" -parallel-testing-enabled NO test`。修改版引擎与许可文件随项目源码归档，远程依赖归档通过锁文件生成。
 
 ### 目录结构
 
@@ -82,7 +84,7 @@ Release 编译每次仍调用 Xcode，由其做增量构建；生产验证排除
 
 Release 分发时一并提供两个 IPA、source.tar.gz、dependencies.tar.gz、BUILD.json 与 SHA256SUMS；未签名 IPA 需接收者自行重签。
 
-- `novelia-<版本>-build<构建号>-unsigned.ipa`：iOS 17，含 YueduCoreText 原生分页与 AZW3／MOBI 转换。
+- `novelia-<版本>-build<构建号>-unsigned.ipa`：iOS 15 起，含 YueduCoreText 原生分页（iOS 17 起可用）与 AZW3／MOBI 转换。
 - `novelia-<版本>-build<构建号>-ios15-unsigned.ipa`：iOS 15，bundle id `cc.novelia.ios.port.ios15`。分页只有 Readium，设置里不能切回原生分页；不包含 YueduCoreText，支持 AZW3／MOBI 导入。iOS 16/17 才有的界面控件在 iOS 15 上有降级，见[功能说明](FEATURES.md#ios-15-版本)。
 
 - **公开发行版**：构建另加 `--public-release`，生成指向本版本固定公开 Release 页的 `novelia-<版本>-build<构建号>-source-info.txt`，并纳入 SHA256SUMS；发布公开 Release 时一并上传该 TXT。正式 Release 发布后，同步更新根目录 `sidestore-source.json` 中 `Novelia` 与 `Novelia 15` 的 `versions` 记录（版本号、构建号、发布日期、带版本定位前缀的更新摘要、IPA 下载链接、精确字节大小与 SHA-256）。

@@ -1,6 +1,6 @@
 # 第三方软件许可
 
-本应用使用以下 Swift Package。版本以项目 Package.resolved 为准。下列文件保留各包原始许可声明；YueduCoreText 的 NOTICE 同时包含 Unicode License v3。
+本应用使用以下 Swift Package。远程依赖版本以项目 Package.resolved 为准。YueduCoreText 使用本地修改版，版本栏标示上游基线。下列文件保留各包原始许可声明；YueduCoreText 的 NOTICE 同时包含 Unicode License v3。
 
 | 软件包 | 版本 | 许可证 | 源码 | 许可文件 |
 | --- | --- | --- | --- | --- |
@@ -50,11 +50,11 @@ swift-toolkit 3.11.0 的资源包随 App 分发以下第三方内容：
 
 阅读器脚本是压缩后的打包文件。Release 的依赖源码包包含 swift-toolkit 的脚本源码与 pnpm 锁定文件，以及打包所用全部 npm 包的原始发布包（`swift-toolkit-npm-sources/`，按锁定文件中的 SHA-512 完整性校验）。
 依赖源码附件另包含 `npm-preferred-sources/`，提供 @juggle/resize-observer 3.4.0 和 approx-string-match 1.1.0 在 npm 发布包中缺少的 TypeScript 实现、构建配置及精确来源/校验清单。
-本应用的 EPUB 原型代码为本项目新写，通过 Swift Package Manager 使用 YueduCoreText 公开 API；未修改上游文件。iOS 17 的 Novelia 链接上表中的 YueduCoreText 与 libmobi；iOS 15 的 NoveliaLegacy 不链接 YueduCoreText（其开源许可页不列出 YueduCoreText），同样链接 libmobi 与 NoveliaECH；本目录的许可文本仍随资源复制，供安装包使用。
+本应用的 EPUB 原型代码为本项目新写，通过 Swift Package Manager 使用 YueduCoreText 公开 API；本地兼容版更改最低平台、排版取消锁和测试，详见 Vendor/YueduCoreText/README.md。主目标 Novelia 链接上表中的 YueduCoreText 与 libmobi；iOS 15 的 NoveliaLegacy 不链接 YueduCoreText（其开源许可页不列出 YueduCoreText），同样链接 libmobi 与 NoveliaECH；本目录的许可文本仍随资源复制，供安装包使用。
 
 ## YueduCoreText 对应源码
 
-本应用使用的 YueduCoreText 0.30.1 精确锁定至提交 `e23db26946f11f4d6b103dea46733b8717de5377`。其 MPL-2.0 覆盖源码可从 [上游对应提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377) 获取；若该链接不可用，请联系本项目维护者取得本次分发对应的源码。许可正文见上方 `YueduCoreText-LICENSE.txt`。
+本地修改版基于 YueduCoreText 0.30.1 上游提交 `e23db26946f11f4d6b103dea46733b8717de5377`。本地修改版的 MPL-2.0 源码保存在 Vendor/YueduCoreText/，原版可从 [上游对应提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377) 获取；若该链接不可用，请联系本项目维护者取得本次分发对应的源码。许可正文见上方 `YueduCoreText-LICENSE.txt`。
 
 ## Novelia 安卓参考实现
 

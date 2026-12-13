@@ -622,9 +622,9 @@ struct EPUBReaderHost: View {
     var onReachedEnd: (() -> Void)? = nil
     var accessory: AnyView? = nil
     @State private var resolvedURL: URL?
-    /// EPUB 改由 Readium（WKWebView）排版。iOS 15 目标没有原生分页，固定走 Readium。
+    /// 偏好保留原值，是否能进入原生分页由当前系统和构建共同决定。
     #if !NOVELIA_READIUM_ONLY
-    @AppStorage(SettingsKey.readerEPUBReadium) private var usesReadium = false
+    @AppStorage(SettingsKey.readerEPUBReadium) private var prefersReadium = false
     #endif
 
     private func descriptor(for url: URL) -> ReadingBook {
@@ -650,10 +650,11 @@ struct EPUBReaderHost: View {
                 #if NOVELIA_READIUM_ONLY
                 ReadiumEPUBReaderView(bookURL: resolvedURL, accessory: accessory, statisticsBook: descriptor(for: resolvedURL), webContext: webContext, onReachedEnd: onReachedEnd)
                 #else
-                if usesReadium {
-                    ReadiumEPUBReaderView(bookURL: resolvedURL, accessory: accessory, statisticsBook: descriptor(for: resolvedURL), webContext: webContext, onReachedEnd: onReachedEnd)
-                } else {
+                if #available(iOS 17, *),
+                   ReaderEnginePolicy.current.engine(for: .epub, paged: true, prefersReadium: prefersReadium) == .native {
                     EPUBReaderView(bookURL: resolvedURL, accessory: accessory, statisticsBook: descriptor(for: resolvedURL), webContext: webContext, onReachedEnd: onReachedEnd)
+                } else {
+                    ReadiumEPUBReaderView(bookURL: resolvedURL, accessory: accessory, statisticsBook: descriptor(for: resolvedURL), webContext: webContext, onReachedEnd: onReachedEnd)
                 }
                 #endif
             } else {

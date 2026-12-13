@@ -1,5 +1,5 @@
 {
-  "originHash" : "8286360bc7d440fccaaadff1555c44a36b008b1cfa1e4ac2a64023c073b4baa0",
+  "originHash" : "690b53cee33f2cac7cb83f4a9d1347ac3e8f0c6aadf420a71ec760d71a941b44",
   "pins" : [
     {
       "identity" : "cryptoswift",
@@ -62,15 +62,6 @@
       "state" : {
         "revision" : "8d6ad267714cac3ae747cefdd21f7a6665006e1f",
         "version" : "2.13.7"
-      }
-    },
-    {
-      "identity" : "yueducoretext",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/CHANG-JUI-LIN/YueduCoreText.git",
-      "state" : {
-        "revision" : "e23db26946f11f4d6b103dea46733b8717de5377",
-        "version" : "0.30.1"
       }
     },
     {

@@ -458,27 +458,7 @@ struct NovelDetailView: View {
                 defaults: services.local.readerSettings.defaults
             )
         }
-        .toolbar {
-            ToolbarItem(placement: .compatTopBarTrailing) {
-                NavigationLink("离线章节") {
-                    OfflineChapterManagementView(novel: displayNovel)
-                }
-            }
-            if #available(iOS 26.0, *) {
-                // 固定间隔将两个操作分成独立的玻璃背景组。
-                ToolbarSpacer(.fixed, placement: .compatTopBarTrailing)
-            }
-            ToolbarItem(placement: .compatTopBarTrailing) {
-                Button {
-                    favoriteTapped()
-                } label: {
-                    Image(systemName: isCloudFavorite ? "heart.fill" : "heart")
-                        .foregroundStyle(NoveliaStyle.brandGreen)
-                }
-                .accessibilityLabel(isCloudFavorite ? "取消网页收藏" : "收藏到网页端")
-                .disabled(isLoadingDetail || isUpdatingFavorite)
-            }
-        }
+        .modifier(DetailToolbar(offline: offlineItem, favorite: favoriteItem))
         .confirmationDialog("收藏到网页端", isPresented: $showCloudFavoriteOptions, titleVisibility: .visible) {
             ForEach(cloudFolders) { folder in
                 Button(folder.title) {
@@ -563,6 +543,48 @@ struct NovelDetailView: View {
 
     private var isCloudFavorite: Bool {
         favorites.contains(displayNovel) || favorites.folderID(for: displayNovel) != nil
+    }
+
+    private var offlineItem: some ToolbarContent {
+        ToolbarItem(placement: .compatTopBarTrailing) {
+            NavigationLink("离线章节") {
+                OfflineChapterManagementView(novel: displayNovel)
+            }
+        }
+    }
+
+    private var favoriteItem: some ToolbarContent {
+        ToolbarItem(placement: .compatTopBarTrailing) {
+            Button {
+                favoriteTapped()
+            } label: {
+                Image(systemName: isCloudFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+            }
+            .accessibilityLabel(isCloudFavorite ? "取消网页收藏" : "收藏到网页端")
+            .disabled(isLoadingDetail || isUpdatingFavorite)
+        }
+    }
+
+    // iOS 15 不支持可选 ToolbarContent，系统分支必须放在工具栏构建器外。
+    private struct DetailToolbar<Offline: ToolbarContent, Favorite: ToolbarContent>: ViewModifier {
+        let offline: Offline
+        let favorite: Favorite
+
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.toolbar {
+                    offline
+                    ToolbarSpacer(.fixed, placement: .compatTopBarTrailing)
+                    favorite
+                }
+            } else {
+                content.toolbar {
+                    offline
+                    favorite
+                }
+            }
+        }
     }
 
     private func favoriteTapped() {

@@ -64,15 +64,6 @@
       }
     },
     {
-      "identity" : "yueducoretext",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/CHANG-JUI-LIN/YueduCoreText.git",
-      "state" : {
-        "revision" : "e23db26946f11f4d6b103dea46733b8717de5377",
-        "version" : "0.30.1"
-      }
-    },
-    {
       "identity" : "zip",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/marmelroy/Zip.git",

@@ -125,3 +125,46 @@ final class ReaderSettingsTests: XCTestCase {
         XCTAssertFalse(rule.follows(red: 136.0 / 255, green: 193.0 / 255, blue: 236.0 / 255, hasBackgroundImage: true))
     }
 }
+
+final class ReaderEnginePolicyTests: XCTestCase {
+    func testAllContentModesAndBuildCapabilities() {
+        for linked in [false, true] {
+            for version in [15, 16, 17, 26] {
+                let policy = ReaderEnginePolicy(nativeLinked: linked, supportsNativeUI: version >= 17)
+                let canChoose = linked && version >= 17
+                XCTAssertEqual(policy.showsEnginePicker, canChoose)
+                for prefersReadium in [false, true] {
+                    let expected: ReaderEnginePolicy.Engine = canChoose && !prefersReadium ? .native : .readium
+                    let diagnostic = !linked ? "readium (legacy)" : (version < 17 ? "readium (iOS < 17)" : expected.rawValue)
+                    XCTAssertEqual(policy.paginationDiagnostic(prefersReadium: prefersReadium), diagnostic)
+                    for content in [ReaderEnginePolicy.Content.epub, .txt, .online] {
+                        for paged in [false, true] {
+                            let result = policy.engine(for: content, paged: paged, prefersReadium: prefersReadium)
+                            XCTAssertEqual(result, content == .epub || paged ? expected : .scroll,
+                                           "iOS \\(version), linked=\\(linked), \\(content), paged=\\(paged), preference=\\(prefersReadium)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testUpgradeDoesNotPersistForcedReadium() throws {
+        let suite = "EngineUpgrade-\\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = SettingsKey.readerEPUBReadium
+        for saved in [nil, false, true] as [Bool?] {
+            defaults.set(saved, forKey: key)
+            let settings = ReaderSettings(defaults: defaults)
+            for version in [15, 16, 17] {
+                let policy = ReaderEnginePolicy(nativeLinked: true, supportsNativeUI: version >= 17)
+                let preference = settings.defaults.bool(forKey: key)
+                XCTAssertEqual(policy.engine(for: .epub, paged: true, prefersReadium: preference),
+                               version < 17 || saved == true ? .readium : .native)
+                XCTAssertEqual(defaults.object(forKey: key) as? Bool, saved)
+            }
+        }
+    }
+}

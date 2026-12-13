@@ -21,6 +21,18 @@ jobs:
           python3 -I scripts/check_architecture_boundaries.py
           python3 -I scripts/test_local_release.py
 
+      - name: Test local pagination engine
+        working-directory: Vendor/YueduCoreText
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, group in devices.items() if ".iOS-" in runtime
+                     for d in group if d["name"].startswith("iPhone")))')
+          xcodebuild -scheme YueduCoreText-Package -destination "platform=iOS Simulator,id=$device" \
+            -disableAutomaticPackageResolution -parallel-testing-enabled NO test
+
       - name: Build iOS app
         run: >-
           xcodebuild
@@ -33,7 +45,7 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           build
 
-      - name: Build iOS 15 app
+      - name: Build Legacy comparison app
         run: >-
           xcodebuild
           -project NoveliaIOS.xcodeproj
@@ -81,7 +93,7 @@ jobs:
           release = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(release)
           version, build = release.project_version(Path("NoveliaIOS.xcodeproj/project.pbxproj").read_text())
-          for app, minimum_os in (("Novelia", "17.0"), ("NoveliaLegacy", "15.0")):
+          for app, minimum_os in (("Novelia", "15.0"), ("NoveliaLegacy", "15.0")):
               release.validate_ipa(Path(os.environ["RUNNER_TEMP"]) / f"{app}-unsigned.ipa",
                                    version, build, app_name=app, minimum_os=minimum_os)
           PYTHON

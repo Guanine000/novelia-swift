@@ -13,7 +13,6 @@ NOTICES = ROOT / "iOSApp/Resources/ThirdPartyLicenses"
 # 依赖标识 -> (声明名称, 许可证, SwiftPM 检出目录中的许可证文件)
 PACKAGES = {
     "swiftsoup": ("SwiftSoup", "MIT", "LICENSE"),
-    "yueducoretext": ("YueduCoreText", "MPL-2.0", "LICENSE"),
     "zipfoundation": ("ZIPFoundation", "MIT", "LICENSE"),
     "swift-toolkit": ("swift-toolkit", "BSD-3-Clause", "LICENSE"),
     "cryptoswift": ("CryptoSwift", "CryptoSwift License (zlib-style, attribution)", "LICENSE"),
@@ -135,9 +134,18 @@ def main() -> None:
     derived_header = conversion.read_text()[:800]
     assert "Apache-2.0" in derived_header and "修改版本" in derived_header, "Derived table must state its source license and modification"
     assert "OpenCC-LICENSE.txt" in (ROOT / "iOSApp/Features/Settings/AboutAndDiagnosticsView.swift").read_text(), "In-app license list must include OpenCC"
-    yuedu_pin = pins["yueducoretext"]
-    assert yuedu_pin["state"]["revision"] in index, "Exact YueduCoreText source revision is missing"
-    assert (NOTICES / "YueduCoreText-NOTICE.txt").is_file()
+    # 本地包不再有远程 pin。上游基线与本地修改必须可追溯，不能依赖旧检出缓存。
+    engine = ROOT / "Vendor/YueduCoreText"
+    revision = "e23db26946f11f4d6b103dea46733b8717de5377"
+    assert revision in index and revision in (engine / "README.md").read_text()
+    assert "| YueduCoreText | 0.30.1 | MPL-2.0 |" in index and "Vendor/YueduCoreText" in index
+    for name in ("LICENSE", "NOTICE"):
+        assert (engine / name).read_bytes() == (NOTICES / f"YueduCoreText-{name}.txt").read_bytes(), name
+    assert (engine / "ENGINE-NOTICE.md").stat().st_size > 0
+    assert '.package(path: "Vendor/YueduCoreText")' in (ROOT / "Package.swift").read_text()
+    assert json.loads((ROOT / "Package.resolved").read_text())["pins"] == list(pins.values()), "Package pins differ"
+    assert json.loads((engine / "Package.resolved").read_text())["pins"] == [pins["swiftsoup"]]
+    assert pins["swiftsoup"]["state"]["version"] == "2.13.7"
     # 主应用仍链接 YueduCoreText；iOS 15 目标 NoveliaLegacy 不链接 YueduCoreText（但链接 CLibMobi 以支持 AZW3／MOBI 导入）。
     project = (ROOT / "NoveliaIOS.xcodeproj/project.pbxproj").read_text()
     legacy = re.search(r"(?m)^[ \t]*E15E00000000000000000001 /\* NoveliaLegacy \*/ = \{.*?\n\t\t\};", project, re.S)
@@ -148,7 +156,7 @@ def main() -> None:
         symbols = subprocess.check_output(["nm", "-gj", str(args.legacy_executable)], text=True, errors="replace")
         for marker in ("YueduCoreText",):
             assert marker not in symbols, f"Legacy executable still references {marker}"
-    print(f"Verified {len(pins)} Swift Package licenses, libmobi, the YueduCoreText NOTICE and Readium font/script notices")
+    print(f"Verified {len(pins)} remote Swift Package licenses, local YueduCoreText, libmobi, the YueduCoreText NOTICE and Readium font/script notices")
 
 
 if __name__ == "__main__":

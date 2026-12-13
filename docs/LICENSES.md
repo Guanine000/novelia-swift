@@ -8,11 +8,11 @@
 
 WebDAV 强版本读取、坚果云条件头兼容和首次创建流程参考并以 Swift 适配自安卓端 `WebDavClient.kt`，固定来源提交为 [44be26d](https://github.com/nobYoQ/novelia/blob/44be26d51e2a38e98aea74dc31aca1bb0a0261fe/app/src/main/java/cc/novelia/app/data/webdav/WebDavClient.kt)。保留上述安卓贡献者版权和 GPL-3.0-only 许可；适配部分见本仓库 `WebDAVRemote.swift`。未引入 Anx Reader、Joplin 或 restic 的代码与依赖。
 
-第三方组件、YueduCoreText、用户导入字体、Novelia 网站内容、小说与用户内容仍分别适用其自身许可证或权利声明，不被本仓库的 GPL 声明替代或重新授权。完整第三方清单、许可文本和 YueduCoreText 对应源码见下方清单及最新 Release 附件。iOS 17 的 `Novelia` 链接 YueduCoreText（MPL-2.0）与 libmobi（LGPL-3.0-or-later）；iOS 15 的 `NoveliaLegacy` 不链接 YueduCoreText（开源许可页不将其列为本二进制组件），同样链接 libmobi 与 NoveliaECH；Readium 仍为 BSD-3-Clause。默认书本图标由维护者使用 GPT 生成并提供，随本项目源码和 IPA 分发；其他非代码资源仍以其各自权利状态为准。
+第三方组件、YueduCoreText、用户导入字体、Novelia 网站内容、小说与用户内容仍分别适用其自身许可证或权利声明，不被本仓库的 GPL 声明替代或重新授权。完整第三方清单、许可文本和 YueduCoreText 对应源码见下方清单及最新 Release 附件。主目标 `Novelia` 链接 YueduCoreText（MPL-2.0）与 libmobi（LGPL-3.0-or-later）；iOS 15 的 `NoveliaLegacy` 不链接 YueduCoreText（开源许可页不将其列为本二进制组件），同样链接 libmobi 与 NoveliaECH；Readium 仍为 BSD-3-Clause。默认书本图标由维护者使用 GPT 生成并提供，随本项目源码和 IPA 分发；其他非代码资源仍以其各自权利状态为准。
 
 ## 第三方软件
 
-App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完整依赖清单](../iOSApp/Resources/ThirdPartyLicenses/INDEX.md)列出 `Package.resolved` 中全部 10 个 Swift Package 的版本、来源及许可文件，以及 Readium EPUB 阅读器随附的字体与脚本声明。繁体转换使用随包派生的 OpenCC 词组修正表（Apache-2.0，`ver.1.4.2`），只包含需要修正的词条并统一异体字，属于 OpenCC 词典的修改版本，未包含 OpenCC 代码；许可原文见清单中的 `OpenCC-LICENSE.txt`。IPA 随附 Zip 内嵌 MiniZip / Info-ZIP 的独立版权与完整许可，以及这些原始许可文本、YueduCoreText 的 MPL-2.0 许可和包含 Unicode License v3 的 NOTICE。YueduCoreText 对应源码为[精确锁定的提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377)，本项目没有修改该依赖的上游源码。ruby注音转换在宿主阅读器中使用现有SwiftSoup（MIT）解析并改写为「底文（读音）」文本，不修改原书或Yuedu依赖。用户自行导入的字体保存在本机 App 文档目录，不随本项目 IPA 分发；字体文件仍受其自身许可约束。
+App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完整依赖清单](../iOSApp/Resources/ThirdPartyLicenses/INDEX.md)列出 9 个远程 Swift Package 和本地修改版 YueduCoreText 的版本、来源及许可文件，以及 Readium EPUB 阅读器随附的字体与脚本声明。繁体转换使用随包派生的 OpenCC 词组修正表（Apache-2.0，`ver.1.4.2`），只包含需要修正的词条并统一异体字，属于 OpenCC 词典的修改版本，未包含 OpenCC 代码；许可原文见清单中的 `OpenCC-LICENSE.txt`。IPA 随附 Zip 内嵌 MiniZip / Info-ZIP 的独立版权与完整许可，以及这些原始许可文本、YueduCoreText 的 MPL-2.0 许可和包含 Unicode License v3 的 NOTICE。YueduCoreText 对应源码为[精确锁定的提交](https://github.com/CHANG-JUI-LIN/YueduCoreText/tree/e23db26946f11f4d6b103dea46733b8717de5377)，本项目没有修改该依赖的上游源码。ruby注音转换在宿主阅读器中使用现有SwiftSoup（MIT）解析并改写为「底文（读音）」文本，不修改原书或Yuedu依赖。用户自行导入的字体保存在本机 App 文档目录，不随本项目 IPA 分发；字体文件仍受其自身许可约束。
 
 阅读器依赖的版本、用途与代码分类见[阅读器依赖](../iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)。
 
@@ -24,7 +24,7 @@ App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完�
 
 ## 对应源码与发布核对
 
-最新 Release 附有本项目对应版本源码归档，以及 YueduCoreText 锁定提交的源码和许可材料。分发 IPA 时应同时提供同一版本的完整对应源码与第三方许可材料。构建流程使用 [`scripts/verify_third_party_notices.py`](../scripts/verify_third_party_notices.py) 核对锁定依赖、许可清单和原始文件，并检查许可资源是否进入 IPA。发布前还需运行 `python3 scripts/verify_release_privacy.py <IPA路径>`，检查包内是否包含开发者主目录路径或常见凭据特征。
+当前构建的项目源码归档包含 `Vendor/YueduCoreText` 修改版、上游版本说明、测试及许可材料。历史版本请查阅对应 Release 的源码和依赖归档。分发 IPA 时应同时提供同一版本的完整对应源码与第三方许可材料。构建流程使用 [`scripts/verify_third_party_notices.py`](../scripts/verify_third_party_notices.py) 核对锁定依赖、许可清单和原始文件，并检查许可资源是否进入 IPA。发布前还需运行 `python3 scripts/verify_release_privacy.py <IPA路径>`，检查包内是否包含开发者主目录路径或常见凭据特征。
 
 登录网页适配依据官网 [auto-novel/auto-novel](https://github.com/auto-novel/auto-novel/tree/52d84e55ed5d66982a282f1f18d28ff2261d9b76) 与认证组件 [auto-novel/web-kit](https://github.com/auto-novel/web-kit/tree/9c479ae742335830fc4383f1fdb451809a4d56d0) 的公开行为和接口核对（2026-10-27，GNU GPL v3）；未复制其实现或引入运行时依赖。
 
