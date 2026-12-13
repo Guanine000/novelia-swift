@@ -60,16 +60,28 @@ final class LocalLibraryFileCopier: Sendable {
         }
     }
 
-    func copy(from source: URL, to destination: URL) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    func removeOwned(_ copies: [LibraryFileIdentity]) async {
+        guard !copies.isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                for copy in copies { copy.removeIfUnchanged() }
+                continuation.resume()
+            }
+        }
+    }
+
+    @discardableResult
+    func copy(from source: URL, to destination: URL) async throws -> LibraryFileIdentity {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LibraryFileIdentity, Error>) in
             queue.async {
                 let staging = destination.deletingLastPathComponent().appendingPathComponent(".copy-\(UUID().uuidString)")
-                let result: Result<Void, Error>
+                let result: Result<LibraryFileIdentity, Error>
                 do {
                     try self.copyFile(source, staging)
+                    let identity = try LibraryFileIdentity(at: staging)
                     // 同一目录移动只提交完整文件；目标已存在则失败，不删除或覆盖它。
                     try FileManager.default.moveItem(at: staging, to: destination)
-                    result = .success(())
+                    result = .success(identity.moved(to: destination))
                 } catch { result = .failure(error) }
                 try? FileManager.default.removeItem(at: staging)
                 continuation.resume(with: result)

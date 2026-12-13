@@ -90,32 +90,18 @@ final class WenkuLocalLibraryStore: ObservableObject {
             }
             do {
                 try await self.loadIfNeeded()
-                let staging = self.fileManager.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try self.fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
-                defer { try? self.fileManager.removeItem(at: staging) }
-                let downloaded = staging.appendingPathComponent(filename)
+                let transaction = try self.intakeTransaction(for: filename)
+                defer { transaction.finish() }
+                let downloaded = transaction.downloadURL
                 try await NovelFileTransferObservation.observe({ self.downloadProgress[key] = $0 }) {
                     try await fetch(downloaded)
                 }
                 self.downloadProgress[key] = .preparing
                 guard let prepared = try await prepareForIntake(downloaded) else { return }
-                try Task.checkCancellation()
-                let destination = self.downloadDestination(for: filename)
-                try self.fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try self.fileManager.moveItem(at: prepared, to: destination)
-                do {
-                    try await self.registerDownloadedFile(
-                        at: destination,
-                        title: title,
-                        parentWenkuID: parentWenkuID,
-                        parentWenkuTitle: parentWenkuTitle,
-                        volumeID: volumeID
-                    )
-                } catch {
-                    try? self.fileManager.removeItem(at: destination)
-                    throw error
-                }
+                let destination = try transaction.install(prepared)
+                try await self.registerDownloadedFile(at: destination, title: title,
+                    parentWenkuID: parentWenkuID, parentWenkuTitle: parentWenkuTitle, volumeID: volumeID)
+                transaction.markCommitted()
                 self.completedDownloadKeys.insert(key)
             } catch is CancellationError {
                 // 主动取消不作为错误提示。
@@ -145,7 +131,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
         guard !books.contains(where: { $0.id == book.id }) else { return }
         guard let source = files[book.filename] else { throw CocoaError(.fileReadNoSuchFile) }
         let destination = directory.appendingPathComponent("sync-\(UUID().uuidString).\(book.resolvedFileFormat.fileExtension)")
-        var copied: [URL] = []
+        var copied: [LibraryFileIdentity] = []
         var restored = book
         // 文件名属于本机，不改变书籍 ID、版本时间及内容身份。
         restored = LocalWenkuEPUB(id: book.id, title: book.title, filename: destination.lastPathComponent,
@@ -153,19 +139,17 @@ final class WenkuLocalLibraryStore: ObservableObject {
             author: book.author, coverFilename: nil, metadataLoaded: book.metadataLoaded,
             fileFormat: book.fileFormat, sourceWebNovel: book.sourceWebNovel, metadataUpdatedAt: book.metadataUpdatedAt, parentWenkuID: book.parentWenkuID, parentWenkuTitle: book.parentWenkuTitle, volumeID: book.volumeID, wenkuAssociationUpdatedAt: book.wenkuAssociationUpdatedAt)
         do {
-            try await fileCopier.copy(from: source, to: destination)
-            copied.append(destination)
+            copied.append(try await fileCopier.copy(from: source, to: destination))
             if let name = book.coverFilename, let source = files[name] {
                 let cover = directory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
-                try await fileCopier.copy(from: source, to: cover)
-                copied.append(cover)
+                copied.append(try await fileCopier.copy(from: source, to: cover))
                 restored.coverFilename = cover.lastPathComponent
             }
             try await commit { records in
                 guard !records.contains(where: { $0.id == book.id }) else { throw CocoaError(.fileWriteFileExists) }
                 records.insert(restored, at: 0)
             }
-        } catch { await fileCopier.remove(copied); throw error }
+        } catch { await fileCopier.removeOwned(copied); throw error }
     }
 
     func replaceFromSync(_ book: LocalWenkuEPUB, files: [String: URL]) async throws {
@@ -174,28 +158,28 @@ final class WenkuLocalLibraryStore: ObservableObject {
             throw CocoaError(.fileReadNoSuchFile)
         }
         let destination = directory.appendingPathComponent("sync-\(UUID().uuidString).\(book.resolvedFileFormat.fileExtension)")
-        var copied: [URL] = []
+        var copied: [LibraryFileIdentity] = []
         var replacement = LocalWenkuEPUB(id: book.id, title: book.title, filename: destination.lastPathComponent,
             addedAt: book.addedAt, lastLocatorJSON: book.lastLocatorJSON, bookDescription: book.bookDescription,
             author: book.author, coverFilename: nil, metadataLoaded: book.metadataLoaded,
             fileFormat: book.fileFormat, sourceWebNovel: book.sourceWebNovel, metadataUpdatedAt: book.metadataUpdatedAt, parentWenkuID: book.parentWenkuID, parentWenkuTitle: book.parentWenkuTitle, volumeID: book.volumeID, wenkuAssociationUpdatedAt: book.wenkuAssociationUpdatedAt)
+        let obsolete: [LibraryFileIdentity]
         do {
-            try await fileCopier.copy(from: source, to: destination)
-            copied.append(destination)
+            copied.append(try await fileCopier.copy(from: source, to: destination))
             if let name = book.coverFilename, let source = files[name] {
                 let cover = directory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
-                try await fileCopier.copy(from: source, to: cover)
-                copied.append(cover)
+                copied.append(try await fileCopier.copy(from: source, to: cover))
                 replacement.coverFilename = cover.lastPathComponent
             }
-            try await commit { records in
+            obsolete = try await commit { records in
                 guard let index = records.firstIndex(where: { $0.id == book.id }), records[index] == old else {
                     throw CocoaError(.fileWriteUnknown)
                 }
                 records[index] = replacement
+                return LibraryFileIdentity.obsolete(old, in: directory, remaining: records)
             }
-        } catch { await fileCopier.remove(copied); throw error }
-        await fileCopier.remove([fileURL(for: old)] + [coverFileURL(for: old)].compactMap { $0 })
+        } catch { await fileCopier.removeOwned(copied); throw error }
+        await fileCopier.removeOwned(obsolete)
     }
 
     /// 手工关联只修改索引，不改文件、身份或阅读位置；与书库信息共用修改时间参与同步。
@@ -277,13 +261,12 @@ final class WenkuLocalLibraryStore: ObservableObject {
             book.volumeID = remote.volumeID
             book.wenkuAssociationUpdatedAt = remote.wenkuAssociationUpdatedAt
         }
-        var copied: [URL] = []
+        var copied: [LibraryFileIdentity] = []
         do {
             if remote.coverFilename == nil { book.coverFilename = nil }
             else if let cover {
                 let target = directory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
-                try await fileCopier.copy(from: cover, to: target)
-                copied.append(target)
+                copied.append(try await fileCopier.copy(from: cover, to: target))
                 book.coverFilename = target.lastPathComponent
             }
             try await commit { records in
@@ -292,7 +275,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
                 }
                 records[index] = book
             }
-        } catch { await fileCopier.remove(copied); throw error }
+        } catch { await fileCopier.removeOwned(copied); throw error }
         if book.coverFilename != old.coverFilename { await fileCopier.remove([coverFileURL(for: old)].compactMap { $0 }) }
     }
 
@@ -311,8 +294,18 @@ final class WenkuLocalLibraryStore: ObservableObject {
         book.coverFilename.map { directory.appendingPathComponent($0) }
     }
 
-    func downloadDestination(for filename: String) -> URL {
-        uniqueDestination(for: Self.safeFilename(filename))
+    func intakeTransaction(for filename: String) throws -> LibraryFileTransaction {
+        try LibraryFileTransaction(directory: directory, filename: Self.safeFilename(filename), fileManager: fileManager)
+    }
+
+    /// 工具箱输出仍需保留供分享。只复制到独占目录，待复制完成后再选书库文件名。
+    func importCopy(from source: URL, filename: String, title: String) async throws {
+        let transaction = try intakeTransaction(for: filename)
+        defer { transaction.finish() }
+        try await fileCopier.copy(from: source, to: transaction.downloadURL)
+        let destination = try transaction.install(transaction.downloadURL)
+        try await registerDownloadedFile(at: destination, title: title, source: .import)
+        transaction.markCommitted()
     }
 
     /// 内容相同的本地书籍，通过 SHA-256 比较（按文件缓存哈希）。
@@ -328,6 +321,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
         return nil
     }
 
+    // 文件由调用方的入库事务持有，登记失败时仅清理本方法生成的封面。
     func registerDownloadedFile(at fileURL: URL, title: String, source: TXTLoadSource = .download,
                                 trace: String = DiagnosticContext.newTraceID(), parentWenkuID: String? = nil,
                                 parentWenkuTitle: String? = nil, volumeID: String? = nil) async throws {
@@ -340,7 +334,6 @@ final class WenkuLocalLibraryStore: ObservableObject {
         case "epub": format = .epub
         case "txt": format = .txt
         default:
-            try? fileManager.removeItem(at: fileURL)
             throw WenkuLocalLibraryError.unsupportedFile
         }
 
@@ -350,33 +343,25 @@ final class WenkuLocalLibraryStore: ObservableObject {
             do {
                 newHash = try await TXTBookCache.shared.validateDecodable(at: fileURL, source: source, trace: trace)
             } catch {
-                try? fileManager.removeItem(at: fileURL)
                 throw WenkuLocalLibraryError.invalidTXT
             }
             if let existing = await existingBook(withContentHash: newHash, format: .txt, size: Self.fileSize(fileURL)) {
-                if existing.filename != fileURL.lastPathComponent { try? fileManager.removeItem(at: fileURL) }
                 throw LocalLibraryDuplicateError(existingTitle: existing.title, contentHash: newHash)
             }
             let book = LocalWenkuEPUB(
                 id: UUID(), title: title, filename: fileURL.lastPathComponent,
                 addedAt: Date(), metadataLoaded: true, fileFormat: .txt, parentWenkuID: parentWenkuID, parentWenkuTitle: parentWenkuTitle, volumeID: volumeID
             )
-            do { try await insertImported(book, hash: newHash) }
-            catch {
-                if !books.contains(where: { $0.filename == fileURL.lastPathComponent }) { await fileCopier.remove([fileURL]) }
-                throw error
-            }
+            try await insertImported(book, hash: newHash)
             return
         }
 
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-            try? fileManager.removeItem(at: fileURL)
             throw WenkuLocalLibraryError.invalidEPUB
         }
         let signature = try? handle.read(upToCount: 2)
         try? handle.close()
         guard signature == Data([0x50, 0x4b]) else {
-            try? fileManager.removeItem(at: fileURL)
             throw WenkuLocalLibraryError.invalidEPUB
         }
 
@@ -384,7 +369,6 @@ final class WenkuLocalLibraryStore: ObservableObject {
         let metadata = await Self.metadata(for: fileURL)
         // 在元数据读取后检查，覆盖同一本 EPUB 被重复导入或下载的情况。
         if let existing = await existingBook(withContentHash: newHash, format: .epub, size: Self.fileSize(fileURL)) {
-            if existing.filename != fileURL.lastPathComponent { try? fileManager.removeItem(at: fileURL) }
             throw LocalLibraryDuplicateError(existingTitle: existing.title, contentHash: newHash)
         }
         let id = UUID()
@@ -402,7 +386,6 @@ final class WenkuLocalLibraryStore: ObservableObject {
         )
         do { try await insertImported(book, hash: newHash) }
         catch {
-            if !books.contains(where: { $0.filename == fileURL.lastPathComponent }) { await fileCopier.remove([fileURL]) }
             await fileCopier.remove(coverFilename.map { [directory.appendingPathComponent($0)] } ?? [])
             throw error
         }
@@ -423,41 +406,43 @@ final class WenkuLocalLibraryStore: ObservableObject {
         try await loadIfNeeded()
         let format: WebNovelFileFormat = source.pathExtension.lowercased() == "txt" ? .txt : .epub
         let destination = directory.appendingPathComponent("move-\(UUID().uuidString).\(format.fileExtension)")
-        var copied: [URL] = []
+        var copied: [LibraryFileIdentity] = []
         do {
-            try await fileCopier.copy(from: source, to: destination)
-            copied.append(destination)
+            copied.append(try await fileCopier.copy(from: source, to: destination))
             let metadata = format == .epub ? await Self.metadata(for: destination) : (title: nil, description: nil, author: nil, cover: nil)
             let id = UUID()
             let coverFilename = try await saveCoverInBackground(metadata.cover, id: id)
-            if let coverFilename { copied.append(directory.appendingPathComponent(coverFilename)) }
+            if let coverFilename { copied.append(try LibraryFileIdentity(at: directory.appendingPathComponent(coverFilename))) }
             let book = LocalWenkuEPUB(id: id, title: metadata.title ?? sourceBook.novel.title,
                 filename: destination.lastPathComponent, addedAt: sourceBook.downloadedAt,
                 bookDescription: metadata.description, author: metadata.author ?? sourceBook.novel.author,
                 coverFilename: coverFilename, metadataLoaded: true, fileFormat: format, sourceWebNovel: sourceBook)
             try await commit { $0.insert(book, at: 0) }
             return book
-        } catch { await fileCopier.remove(copied); throw error }
+        } catch { await fileCopier.removeOwned(copied); throw error }
     }
 
     func removeForMove(_ book: LocalWenkuEPUB) async throws {
-        try await commit { records in
-            guard let current = records.first(where: { $0.id == book.id }), current == book else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            records.removeAll { $0.id == book.id }
-        }
-        await fileCopier.remove([fileURL(for: book)] + [coverFileURL(for: book)].compactMap { $0 })
+        try await remove(book, forMove: true)
     }
 
-    /// 先提交索引，再清理文件；写盘失败时书目和原文件保持可用。
     func remove(_ book: LocalWenkuEPUB) async throws {
-        let removed = try await commit { records -> LocalWenkuEPUB? in
-            let current = records.first { $0.id == book.id }
+        try await remove(book, forMove: false)
+    }
+
+    // 移动必须匹配完整快照。普通删除允许元数据变化，但不能删掉同 ID 的新版本。
+    private func remove(_ book: LocalWenkuEPUB, forMove: Bool) async throws {
+        let obsolete = try await commit { records -> [LibraryFileIdentity] in
+            guard let current = records.first(where: { $0.id == book.id }) else {
+                if forMove { throw CocoaError(.fileWriteUnknown) }
+                return []
+            }
+            guard current.filename == book.filename && current.addedAt == book.addedAt,
+                  !forMove || current == book else { throw CocoaError(.fileWriteUnknown) }
             records.removeAll { $0.id == book.id }
-            return current
+            return LibraryFileIdentity.obsolete(current, in: directory, remaining: records)
         }
-        if let removed { await fileCopier.remove([fileURL(for: removed)] + [coverFileURL(for: removed)].compactMap { $0 }) }
+        await fileCopier.removeOwned(obsolete)
     }
 
     func refreshMissingMetadata() async {
@@ -498,17 +483,6 @@ final class WenkuLocalLibraryStore: ObservableObject {
         } catch {
             if !(error is CancellationError) { storageError = "书籍信息保存失败，请重试。" }
         }
-    }
-
-    private func uniqueDestination(for filename: String) -> URL {
-        var candidate = directory.appendingPathComponent(filename)
-        var suffix = 2
-        while fileManager.fileExists(atPath: candidate.path) {
-            let base = candidate.deletingPathExtension().lastPathComponent
-            candidate = directory.appendingPathComponent("\(base)-\(suffix).\(URL(fileURLWithPath: filename).pathExtension)")
-            suffix += 1
-        }
-        return candidate
     }
 
     private func saveCoverInBackground(_ image: UIImage?, id: UUID) async throws -> String? {

@@ -341,20 +341,19 @@ final class LibraryImportModel: ObservableObject {
         }
         let needsScope = pickedURL.startAccessingSecurityScopedResource()
         defer { if needsScope { pickedURL.stopAccessingSecurityScopedResource() } }
-        let destination = library.downloadDestination(for: pickedURL.lastPathComponent)
-        // 先在主线程占住文件名：复制期间同目录的文库下载不会选到同一个目标。
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
+        let transaction = try library.intakeTransaction(for: pickedURL.lastPathComponent)
+        defer { transaction.finish() }
+        let staged = transaction.downloadURL
         // 协调读取可能需要先从 iCloud 下载，大文件复制也很耗时，都放到主线程之外，进度浮窗保持更新。
         if isKindle {
-            try await convertKindleFile(pickedURL, to: destination, start: start)
+            try await convertKindleFile(pickedURL, to: staged, start: start)
         } else if repairEPUB && extensionName == "epub" {
-            try await repairAndStandardizeEPUB(pickedURL, to: destination, start: start)
+            try await repairAndStandardizeEPUB(pickedURL, to: staged, start: start)
         } else {
             let copyResult = await Task.detached(priority: .userInitiated) {
-                Result { try Self.coordinatedCopy(from: pickedURL, to: destination) }
+                Result { try Self.coordinatedCopy(from: pickedURL, to: staged) }
             }.value
             if case .failure(let error) = copyResult {
-                try? FileManager.default.removeItem(at: destination)
                 if extensionName == "epub" { logEPUBImportFailure(error, stage: "copy", start: start) }
                 if extensionName == "txt" {
                     let nsError = error as NSError
@@ -365,9 +364,11 @@ final class LibraryImportModel: ObservableObject {
                 throw error
             }
         }
+        let destination = try transaction.install(staged)
         let title = pickedURL.deletingPathExtension().lastPathComponent
         do {
             try await library.registerDownloadedFile(at: destination, title: title, source: .import, trace: trace)
+            transaction.markCommitted()
         } catch let duplicate as LocalLibraryDuplicateError {
             if extensionName == "txt" {
                 TXTDiagnosticLog.logger.info("TXT import skipped duplicate; trace=\(trace, privacy: .public), book=\(DiagnosticContext.bookTag(duplicate.contentHash), privacy: .public), elapsedMs=\(Self.milliseconds(since: start), privacy: .public), mono=\(DiagnosticContext.monotonicMilliseconds(), privacy: .public)")
@@ -420,8 +421,8 @@ final class LibraryImportModel: ObservableObject {
         }
     }
 
-    /// 先把选中的文件协调复制到临时目录（可能需要从 iCloud 下载），再在主线程之外转换为 EPUB 写到书库目标。
-    /// 任一步失败都删除临时副本与目标占位文件；临时副本在转换后删除，书库不保留原文件。
+    /// 先把选中的文件协调复制到临时目录（可能需要从 iCloud 下载），再在主线程之外转换为 EPUB 写到独占暂存目录。
+    /// 任一步失败都删除临时副本与暂存输出；临时副本在转换后删除，书库不保留原文件。
     private func convertKindleFile(_ pickedURL: URL, to destination: URL, start: MonotonicInstant) async throws {
         let format = pickedURL.pathExtension.lowercased()
         kindleImportLog.info("\(AppDiagnosticMessage.kindleImportStarted(format: format), privacy: .public)")
@@ -482,9 +483,6 @@ final class LibraryImportModel: ObservableObject {
         NSFileCoordinator().coordinate(readingItemAt: source, options: .forUploading,
                                        error: &coordinatedError) { sourceURL in
             do {
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
                 try FileManager.default.copyItem(at: sourceURL, to: destination)
             } catch { copyError = error }
         }

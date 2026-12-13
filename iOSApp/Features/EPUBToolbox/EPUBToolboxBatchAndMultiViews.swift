@@ -252,19 +252,8 @@ struct EPUBToolboxBatchView: View {
             do {
                 try await wenkuDownloads.loadIfNeeded()
                 let title = item.title.hasSuffix("（已标准化）") ? item.title : "\(item.title)（已标准化）"
-                let dest = wenkuDownloads.downloadDestination(for: url.lastPathComponent)
-                FileManager.default.createFile(atPath: dest.path, contents: nil)
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-                        try FileManager.default.copyItem(at: url, to: dest)
-                    }.value
-                    try await wenkuDownloads.registerDownloadedFile(at: dest, title: title, source: .import)
-                    ok += 1
-                } catch {
-                    try? FileManager.default.removeItem(at: dest)
-                    throw error
-                }
+                try await wenkuDownloads.importCopy(from: url, filename: url.lastPathComponent, title: title)
+                ok += 1
             } catch is LocalLibraryDuplicateError {
                 dup += 1
             } catch {
@@ -472,19 +461,8 @@ struct EPUBToolboxMergeView: View {
         let title = mergedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "合集" : mergedTitle
         do {
             try await wenkuDownloads.loadIfNeeded()
-            let dest = wenkuDownloads.downloadDestination(for: res.outputURL.lastPathComponent)
-            FileManager.default.createFile(atPath: dest.path, contents: nil)
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-                    try FileManager.default.copyItem(at: res.outputURL, to: dest)
-                }.value
-                try await wenkuDownloads.registerDownloadedFile(at: dest, title: title, source: .import)
-                savedTitle = title
-            } catch {
-                try? FileManager.default.removeItem(at: dest)
-                throw error
-            }
+            try await wenkuDownloads.importCopy(from: res.outputURL, filename: res.outputURL.lastPathComponent, title: title)
+            savedTitle = title
         } catch {
             errorMessage = "保存到书库失败：\(error.localizedDescription)"
         }
@@ -642,19 +620,8 @@ struct EPUBToolboxSplitView: View {
         for item in splitResults {
             do {
                 try await wenkuDownloads.loadIfNeeded()
-                let dest = wenkuDownloads.downloadDestination(for: item.outputURL.lastPathComponent)
-                FileManager.default.createFile(atPath: dest.path, contents: nil)
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-                        try FileManager.default.copyItem(at: item.outputURL, to: dest)
-                    }.value
-                    try await wenkuDownloads.registerDownloadedFile(at: dest, title: item.title, source: .import)
-                    ok += 1
-                } catch {
-                    try? FileManager.default.removeItem(at: dest)
-                    throw error
-                }
+                try await wenkuDownloads.importCopy(from: item.outputURL, filename: item.outputURL.lastPathComponent, title: item.title)
+                ok += 1
             } catch {
                 // 跳过重复或异常项
             }

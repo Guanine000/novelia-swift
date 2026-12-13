@@ -433,8 +433,13 @@ final class TapTests: XCTestCase {
   readerAction(app, "目录").tap()
   XCTAssertFalse(app.buttons["章节更新"].exists)
   app.buttons["关闭"].tap()
-  let slider = app.sliders.firstMatch
-  XCTAssertTrue(slider.waitForExistence(timeout: 10)); slider.adjust(toNormalizedSliderPosition: 1)
+  // ReaderScrubber 是自绘进度条。确认确实到达书末，避免未跳转时“不显示网络更新”也通过。
+  let progress = app.descendants(matching: .any).matching(identifier: "reader-progress").firstMatch
+  XCTAssertTrue(progress.waitForExistence(timeout: 10))
+  let start = progress.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+  start.press(forDuration: 0.1, thenDragTo: progress.coordinate(withNormalizedOffset: CGVector(dx: 1.02, dy: 0.5)))
+  expectation(for: NSPredicate(format: "value == %@", "100%"), evaluatedWith: progress)
+  waitForExpectations(timeout: 15)
   app.coordinate(withNormalizedOffset: CGVector(dx: 0.70, dy: 0.5)).tap()
   XCTAssertFalse(app.staticTexts["已读完本机已下载章节"].exists)
   zeroExternalRequests(app)

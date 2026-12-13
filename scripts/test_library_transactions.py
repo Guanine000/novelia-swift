@@ -148,6 +148,80 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
  try JSONDecoder().decode([LocalWenkuEPUB].self, from: Data(contentsOf: directory.appendingPathComponent("library.json")))
 }
 // 通用生成接口必须保留多译源、文件名与双语顺序，只有 EPUB 走章节校验。
+@MainActor func checkLibraryOwnership(_ root: URL) async throws {
+ let fm = FileManager.default
+ let shared = root.appendingPathComponent("shared-file")
+ let pair = try createBook(shared, count: 2)
+ let library = WenkuLocalLibraryStore(directory: shared)
+ try await library.remove(pair[0])
+ precondition(library.books == [pair[1]] && fm.fileExists(atPath: library.fileURL(for: pair[1]).path))
+ try await library.remove(pair[1])
+ precondition(!fm.fileExists(atPath: library.fileURL(for: pair[1]).path))
+
+ // 在写盘挂起时用另一份文件接管路径。失败回滚与成功删除均不能误删替代文件。
+ let bytes = Data("other owner".utf8)
+ let source = root.appendingPathComponent("source.epub")
+ try Data("PK original".utf8).write(to: source)
+ for operation in ["import", "restore", "delete"] {
+  let dir = root.appendingPathComponent("identity-" + operation)
+  let writer = FailingFileWriter(failWrites: operation == "delete" ? [] : [1], pauseOnWrite: 1)
+  let book = try createBook(dir)[0]
+  let store = WenkuLocalLibraryStore(directory: dir, indexWriter: writer.makeWriter())
+  try await store.loadIfNeeded()
+  let task = Task {
+   switch operation {
+   case "delete": try await store.remove(book)
+   case "restore":
+    let remote = LocalWenkuEPUB(id: UUID(), title: "Cloud", filename: "cloud.epub", addedAt: Date(), metadataLoaded: true, fileFormat: .epub)
+    try await store.restoreFromSync(remote, files: [remote.filename: source])
+   default: try await store.importCopy(from: source, filename: "in.epub", title: "Import")
+   }
+  }
+  try await writer.gate.waitForEntry()
+  let target: URL
+  do {
+   defer { writer.gate.release() }
+   if operation == "delete" { target = store.fileURL(for: book) }
+   else {
+    let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+    guard let installed = files.first(where: { $0.pathExtension == "epub" }) else { throw CocoaError(.fileNoSuchFile) }
+    target = installed
+   }
+   try bytes.write(to: target, options: .atomic)
+  }
+  do { try await task.value; precondition(operation == "delete") }
+  catch { precondition(operation != "delete") }
+  let retained = try Data(contentsOf: target)
+  let saved = try disk(dir)
+  precondition(retained == bytes && saved == store.books && saved == (operation == "delete" ? [] : [book]))
+ }
+ // 同步替换其中一本后，另一本仍然使用旧路径。旧删除请求不能删除刚取回的版本。
+ let versions = root.appendingPathComponent("shared-versions")
+ let old = try createBook(versions, count: 2)
+ let versionStore = WenkuLocalLibraryStore(directory: versions)
+ let text = root.appendingPathComponent("updated.txt")
+ try bytes.write(to: text)
+ try await versionStore.replaceFromSync(old[0], files: [old[0].filename: text])
+ do { try await versionStore.remove(old[0]); preconditionFailure("stale deletion") } catch {}
+ let openAgain = WenkuLocalLibraryStore(directory: versions)
+ try await openAgain.loadIfNeeded()
+ precondition(openAgain.books.count == 2 && fm.fileExists(atPath: openAgain.fileURL(for: old[1]).path))
+
+ let incoming = WenkuLocalLibraryStore(directory: root.appendingPathComponent("toolbox"))
+ try await incoming.importCopy(from: source, filename: "title.epub", title: "Toolbox")
+ do { try await incoming.importCopy(from: source, filename: "title.epub", title: "Duplicate"); preconditionFailure() }
+ catch is LocalLibraryDuplicateError {}
+ let names = try fm.contentsOfDirectory(atPath: root.appendingPathComponent("toolbox").path)
+ precondition(names.sorted() == ["library.json", "title.epub"] && fm.fileExists(atPath: source.path))
+ incoming.startDownload(key: "new", filename: "title.epub", title: "Volume", parentWenkuID: "work",
+     parentWenkuTitle: "Work", volumeID: "vol", fetch: { try Data("PK volume".utf8).write(to: $0) })
+ try await waitUntil { incoming.activeDownloadKeys.isEmpty }
+ precondition(incoming.completedDownloadKeys.contains("new") && incoming.books.count == 2)
+ precondition(incoming.books.first { $0.volumeID == "vol" }?.filename == "title-2.epub")
+ let original = try Data(contentsOf: root.appendingPathComponent("toolbox/title.epub"))
+ precondition(original == Data("PK original".utf8))
+}
+
 @MainActor func checkGeneratedUpdate(_ root: URL, novel: Novel) async throws {
  for kind in [WebNovelGeneratedFileKind.epub, .txt] {
   let dir = root.appendingPathComponent("generated-\(kind.rawValue)")
@@ -372,16 +446,17 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let one = duplicateDir.appendingPathComponent("one.txt"), two = duplicateDir.appendingPathComponent("two.txt")
   try Data("same text".utf8).write(to: one); try Data("same text".utf8).write(to: two)
   let firstImport = Task { () async throws -> Bool in
-   do { try await duplicateStore.registerDownloadedFile(at: one, title: "One"); return true }
+   do { try await duplicateStore.importCopy(from: one, filename: "first.txt", title: "One"); return true }
    catch is LocalLibraryDuplicateError { return false }
   }
   let secondImport = Task { () async throws -> Bool in
-   do { try await duplicateStore.registerDownloadedFile(at: two, title: "Two"); return true }
+   do { try await duplicateStore.importCopy(from: two, filename: "second.txt", title: "Two"); return true }
    catch is LocalLibraryDuplicateError { return false }
   }
   let importResults = try await [firstImport.value, secondImport.value]
   precondition(importResults.filter { $0 }.count == 1 && duplicateStore.books.count == 1)
   precondition(fm.fileExists(atPath: duplicateStore.fileURL(for: duplicateStore.books[0]).path))
+  try await checkLibraryOwnership(root)
   // 源端提交失败时回滚目标端；原书仍可读取。
   let sourceDir = root.appendingPathComponent("source"); let sourceBook = try createBook(sourceDir)[0]
   let sourceFaults = FailingFileWriter(failWrites: [1])
@@ -527,6 +602,16 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let acceptedBytes = try Data(contentsOf: intake.fileURL(for: acceptedBook))
   precondition(acceptedBytes == repairedBytes && !acceptedBook.fileFilename.hasPrefix("repaired"))
   precondition(staging.map { !fm.fileExists(atPath: $0.path) } == true)
+
+  // 重新下载期间删除原书，迟到的确认不能把书目写回。
+  let stale = await intake.download(novel, mode: .bilingual, translationSource: .sakura) { file in
+   try await intake.remove(acceptedBook)
+   return file
+  }
+  let reopened = WebNovelDownloadStore(api: UpdatingAPI(), directory: intakeDir)
+  try await reopened.loadIfNeeded()
+  let remaining = try fm.contentsOfDirectory(atPath: intakeDir.path)
+  precondition(!stale && intake.books.isEmpty && reopened.books.isEmpty && remaining == ["library.json"])
 
   let updateBook = DownloadedWebNovel(novel: novel, fileFilename: "old.epub", downloadedAt: Date(timeIntervalSince1970: 1),
                                     translationSource: .sakura, downloadMode: .bilingual, fileFormat: .epub)

@@ -202,21 +202,8 @@ final class EPUBToolboxModel: ObservableObject {
             try await wenkuDownloads.loadIfNeeded()
             let baseTitle = outcome.suggestedTitle
             let newTitle = baseTitle.hasSuffix("（已标准化）") ? baseTitle : "\(baseTitle)（已标准化）"
-            let destination = wenkuDownloads.downloadDestination(for: outcome.suggestedFilename)
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        try FileManager.default.removeItem(at: destination)
-                    }
-                    try FileManager.default.copyItem(at: outcome.outputURL, to: destination)
-                }.value
-                try await wenkuDownloads.registerDownloadedFile(at: destination, title: newTitle, source: .import)
-                savedToLibraryTitle = newTitle
-            } catch {
-                try? FileManager.default.removeItem(at: destination)
-                throw error
-            }
+            try await wenkuDownloads.importCopy(from: outcome.outputURL, filename: outcome.suggestedFilename, title: newTitle)
+            savedToLibraryTitle = newTitle
         } catch let duplicate as LocalLibraryDuplicateError {
             errorMessage = "书库中已存在内容完全相同的书籍《\(duplicate.existingTitle)》，未重复导入。"
         } catch {

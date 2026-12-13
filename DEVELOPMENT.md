@@ -450,17 +450,17 @@ LocalBookRecords定义WebNovelEPUBUpdateConfiguration及DownloadedWebNovel.epubU
 
 `WebNovelDownloadStore` 通过 `NovelDownloadService` 下载网络小说 EPUB，并在 Application Support 的 `WebNovelDownloads/` 管理文件与 `library.json`。`WenkuLocalLibraryStore` 在 `WenkuEPUB/` 管理文库及导入文件和索引，使用 `LocalLibraryIndexWriter` 写入索引。记录类型为 `DownloadedWebNovel` 和 `LocalWenkuEPUB`，定义在 Domain。
 
-下载接口负责把内容交付到指定目标，Store 负责本地记录和用户可见状态。修改下载/导入要检查文件成功而索引失败、取消、重复导入、封面处理、缺失文件及恢复流程。下载的 EPUB 经 `NoveliaAPIClient.acceptEPUBDownload` 检查（2xx、非空、ZIP 签名），任何失败都删除临时文件；导入的文件协调读取与复制在主线程之外执行，开始前先在目标位置建立空文件占住文件名。
+下载接口负责把内容交付到指定目标，Store 负责本地记录和用户可见状态。修改下载/导入要检查文件成功而索引失败、取消、重复导入、封面处理、缺失文件及恢复流程。下载的 EPUB 经 `NoveliaAPIClient.acceptEPUBDownload` 检查（2xx、非空、ZIP 签名），任何失败都删除临时文件；导入的文件协调读取与复制在主线程之外执行，文库分卷、本地导入和工具箱另存共用 LibraryFileTransaction，先在独占目录准备文件，安装时才选择书库文件名。登记成功后立即标记提交，失败由事务清理自己的副本。网文下载在串行提交时核对下载前的记录，避免覆盖入库确认期间的删除、移动或替换。
 
 同步入库接口 `restoreFromSync`、`replaceFromSync` 与 `applySyncedMetadata` 为 async throws；书籍与封面复制交给 `LocalLibraryFileCopier` 的独立文件队列（与索引 writer 定义在同一源文件），主执行域不等待大文件复制。先复制到同目录暂存文件，成功后移动提交，不覆盖已有目标，失败清理暂存文件。复制完成后重新核对同一书目的状态，避免等待期间的编辑／删除被覆盖；失败只回滚本次书目，不恢复整个旧数组。
 
 `LocalLibraryRepository` 负责串行读取、修改快照、后台写盘和发布结果。两个书库 Store 的初始化不读取索引；Root 集成层先异步读取两个库，书库显示加载或可重试错误。只有两个 Store 的 `isReady` 都为真，聚合书库才向哈希刷新和孤立状态清理提供书目；`refreshHashes` 也显式检查 `librariesReady`，未就绪时保留已有哈希缓存与阅读状态；读取中或单库读取失败时不能拿另一库的部分列表清理阅读位置、最近打开时间或 Readium Locator。索引解码、重复记录整理及文件存在性检查在后台执行，损坏索引抛错并保留原文件，不能当成空书库继续覆盖。所有书库修改经 Repository；写入失败不发布候选快照，排队操作读取前一笔成功提交的最新数据。写盘开始前检查取消；已成功写盘时，即使随后收到取消也必须发布同一快照。
 
-索引与文件队列分开。文件清理在索引提交后异步进行，清理失败只可能留下不可见孤立文件。跨书库移动先加载并核对源记录、提交目标库，再删除源记录；源删除失败时通过独立的未取消任务回滚目标，回滚前也核对创建的目标记录，目标在等待期间被编辑则保留其修改；回滚失败要明确提示原书与目标副本均保留。系列和最近打开时间只在两边提交成功后转移。编辑信息为异步操作，保存期间禁止重复保存和手动关闭；原封面读取、相册图片缩略图解码及 JPEG 编码放在后台。
+索引与文件队列分开。删除和替换书籍时，用待提交索引排除仍被其他记录引用的文件。写盘前通过 LibraryFileIdentity 持有文件描述符，提交后在文件队列核对设备号和 inode 再清理。跨库复制和同步取回保留新副本的身份，失败时只回滚匹配的副本。无法确认身份时保留文件，可能留下孤立文件。普通删除允许元数据变更，文件名或版本时间已变化时拒绝删除。文件与索引分步提交，不保证断电时整体原子性。跨书库移动先加载并核对源记录、提交目标库，再删除源记录；源删除失败时通过独立的未取消任务回滚目标，回滚前也核对创建的目标记录，目标在等待期间被编辑则保留其修改；回滚失败要明确提示原书与目标副本均保留。系列和最近打开时间只在两边提交成功后转移。编辑信息为异步操作，保存期间禁止重复保存和手动关闭；原封面读取、相册图片缩略图解码及 JPEG 编码放在后台。
 
 索引采用原子写入；新增持久化行为不能让失败操作留下可见但不可打开的记录。文件来源分类、记录 ID、内容哈希和路径具有不同用途，不要混为同一身份。
 
-AZW3／MOBI 导入在 `Downloads/DownloadsViews.swift` 的 `LibraryImportModel`：选择的文件含 Kindle 扩展名时先发布 `pendingKindleImport`，由书库页面弹出转换说明，确认后才导入；取消只跳过 Kindle 文件。转换先协调复制到临时目录，再由 `Library/KindleImport/KindleEPUBConverter` 在主线程之外写到书库目标路径（`.epub`），之后完全按 EPUB 走 `registerDownloadedFile`；记录格式仍为 `.epub`，不新增持久化字段，原文件不保留。转换器使用 `Vendor/CLibMobi`（libmobi C 源码，不含 DRM 代码，见其 README）解析、重建 KF8／MOBI 源文件并生成 OPF／NCX；`KindleMOBI6Normalizer` 用 SwiftSoup 把旧版 MOBI 的 HTML 整理成 XHTML，并在顶层 `mbp:pagebreak` 处分章；`KindleCSSMediaFlattener` 按 Kindle 视角展开 `amzn-*` 媒体查询。KF8 章节另做两项适配：libmobi 输出的不带前缀 `type="noteref"`／`<aside type="footnote">` 改回 `epub:type`（两个引擎只按它识别注释），同章链接 `partNNNNN.html#id` 改回 `#id`（原生引擎只把同文档锚点当作章内注脚）。旧版 MOBI 的 `width`／`height`／`align` 与 `<font>` 属性转为内联 CSS。测试样本中排版与注释部分由 `scripts/make_kindle_fixtures.py` 经 calibre 生成。转换输出必须确定（条目顺序与 ZIP 时间固定），书库按内容哈希去重依赖这一点；修改转换逻辑会改变之后导入文件的哈希，不影响已入库的书。DRM、KFX、Print Replica 与损坏文件在转换前识别，以 `KindleImportError` 报告。
+AZW3／MOBI 导入在 `Downloads/DownloadsViews.swift` 的 `LibraryImportModel`：选择的文件含 Kindle 扩展名时先发布 `pendingKindleImport`，由书库页面弹出转换说明，确认后才导入；取消只跳过 Kindle 文件。转换先协调复制到临时目录，再由 `Library/KindleImport/KindleEPUBConverter` 在主线程之外写到独占暂存路径（`.epub`），之后按 EPUB 安装并调用 `registerDownloadedFile`；记录格式仍为 `.epub`，不新增持久化字段，原文件不保留。转换器使用 `Vendor/CLibMobi`（libmobi C 源码，不含 DRM 代码，见其 README）解析、重建 KF8／MOBI 源文件并生成 OPF／NCX；`KindleMOBI6Normalizer` 用 SwiftSoup 把旧版 MOBI 的 HTML 整理成 XHTML，并在顶层 `mbp:pagebreak` 处分章；`KindleCSSMediaFlattener` 按 Kindle 视角展开 `amzn-*` 媒体查询。KF8 章节另做两项适配：libmobi 输出的不带前缀 `type="noteref"`／`<aside type="footnote">` 改回 `epub:type`（两个引擎只按它识别注释），同章链接 `partNNNNN.html#id` 改回 `#id`（原生引擎只把同文档锚点当作章内注脚）。旧版 MOBI 的 `width`／`height`／`align` 与 `<font>` 属性转为内联 CSS。测试样本中排版与注释部分由 `scripts/make_kindle_fixtures.py` 经 calibre 生成。转换输出必须确定（条目顺序与 ZIP 时间固定），书库按内容哈希去重依赖这一点；修改转换逻辑会改变之后导入文件的哈希，不影响已入库的书。DRM、KFX、Print Replica 与损坏文件在转换前识别，以 `KindleImportError` 报告。
 
 文件选择器以外的导入入口统一走 `IncomingDocumentCoordinator`：`RootView` 的 `onOpenURL` 接收系统交来的 file URL，切到书库标签；`LibraryView` 在出现或队列变化时把 URL 交给同一个 `LibraryImportModel`，导入期间到达的下一个文件保留到本轮结束。`Info.plist` 与 `Info-Legacy.plist` 的 `CFBundleDocumentTypes` 声明 EPUB、TXT、AZW3、MOBI；TXT 使用系统 `public.plain-text`。系统通常先把文件复制到 `Documents/Inbox`，导入仍使用安全作用域读取、协调复制和内容哈希去重，AZW3／MOBI 沿用转换确认。
 
@@ -658,7 +658,7 @@ git diff --check
 | `test_unified_login.py` | 统一登录流程（伪认证存储） |
 | `test_auth_login_bridge.py` | 注入的登录桥接脚本，不连接认证服务器 |
 | `test_library_store.py` | 书库展示分组、清理与后台哈希（隔离文件） |
-| `test_library_transactions.py` | 真实书库 Store 的旧格式、损坏索引、失败提交、移动回滚、取消与并发文件操作（平台服务为本地适配） |
+| `test_library_transactions.py` | 真实书库 Store 的旧格式、损坏索引、失败提交、移动回滚、取消、同路径替换、共享文件、过期删除与并发入库（平台服务为本地适配） |
 | `test_reading_statistics_store.py` | 阅读统计存储（隔离偏好） |
 | `test_service_consumers.py` | 服务注入、历史清空／暂停与在途读写、论坛切换失败和章节缓存 |
 | `test_auth_refresh_queue.py` | 会话续期排队、合并和退出失效 |
@@ -853,7 +853,7 @@ Core 的 `ReadingRecapPlan` 接受此前 1–3 章及可选当前章已读部分
 EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `ReadiumZIPFoundation` 与 `SwiftSoup`，同时编入 `Novelia`（iOS 17+）与 `NoveliaLegacy`（iOS 15+）两个目标，不引入新第三方依赖。
 
 - **入口导航**：设置页将工具箱推入现有导航栈，沿用系统返回按钮。书库的 `LibraryBookActionDialogs` 弹出工具箱，并在弹层入口提供“关闭”按钮。
-- **只读原文件契约**：`EPUBToolboxInspector` 与 `EPUBToolboxProcessor` 绝不修改原 EPUB；处理结果写入临时文件后原子移动，工具箱仅提供“另存为新书入库”（经 `WenkuLocalLibraryStore.downloadDestination` + `registerDownloadedFile`）与“导出 / 分享”，保持原有阅读器容器只读和进度／书签／WebDAV 同步身份不受影响。
+- **只读原文件契约**：`EPUBToolboxInspector` 与 `EPUBToolboxProcessor` 绝不修改原 EPUB；处理结果写入临时文件后原子移动，工具箱仅提供“另存为新书入库”（经 `WenkuLocalLibraryStore.importCopy`）与“导出 / 分享”，保持原有阅读器容器只读和进度／书签／WebDAV 同步身份不受影响。
 - **内部文件浏览**：`EPUBArchiveBrowser` 扫描一次 ZIP 目录并建立共享的只读文件夹索引，跳转子目录不重开压缩包。预览按 ZIP 原始键单独读取条目，先核对大小（文本 256 KiB、图片 32 MiB）。系统 Quick Look 只接收单张图片的临时文件，随预览释放清理；XHTML、SVG 等仍以可选中的源码呈现。
 - **体检分层**：导入链路（`LibraryImportModel`，受本机偏好键 `SettingsKey.libraryAutoInspectEPUBOnImport` 控制，默认开启）只执行 `.lightweight` 体检（仅读 ZIP 目录、`mimetype`、`container.xml`、`content.opf`、NCX／Nav，不解压正文与图片），发现可修复问题后经 `pendingEPUBRepair` 弹出一次汇总确认；工具箱页面执行 `.deep` 体检，额外检查 XHTML 编码／XML 良构性与精确未引用资源体积。
 - **DRM 与字体混淆区分**：`META-INF/encryption.xml` 仅包含 IDPF／Adobe 字体混淆算法时允许处理并同步重写 `CipherReference URI`，包含其他加密算法时标记为 DRM 并拒绝修改。

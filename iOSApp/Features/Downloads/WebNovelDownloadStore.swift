@@ -103,6 +103,7 @@ final class WebNovelDownloadStore: ObservableObject {
         do {
             try await loadIfNeeded()
             try Task.checkCancellation()
+            let original = books.first { $0.id == novel.id }
             let request = file ?? WebNovelFileDownload.legacy(mode: mode, translationSource: translationSource)
             let effectiveSource = request.effectiveTranslations.first
             let filename = file == nil
@@ -149,14 +150,16 @@ final class WebNovelDownloadStore: ObservableObject {
                 downloadBilingualOrder: file == nil ? nil : request.bilingualOrder,
                 downloadFilenameLanguage: file == nil ? nil : request.filenameLanguage
             )
-            let old: DownloadedWebNovel? = try await commit { records in
+            let obsolete: [LibraryFileIdentity] = try await commit { records in
                 let previous = records.first { $0.id == novel.id }
+                // 下载和入库确认期间可能已经删除、移走或同步替换了这本书。
+                guard previous == original else { throw WebNovelEPUBUpdateError.changed }
                 records.removeAll { $0.id == novel.id }
                 records.insert(record, at: 0)
-                return previous
+                return previous.map { LibraryFileIdentity.obsolete($0, in: directory, remaining: records) } ?? []
             }
             transaction.markCommitted()
-            if let old { await syncFileCopier.remove([fileURL(for: old)]) }
+            await syncFileCopier.removeOwned(obsolete)
             return true
         } catch is CancellationError {
             return false
@@ -192,23 +195,13 @@ final class WebNovelDownloadStore: ObservableObject {
         }
     }
 
-    /// 索引提交失败时保留原文件，用户可以重试删除。
-    func remove(_ book: DownloadedWebNovel) async throws {
-        let removed = try await commit { records -> DownloadedWebNovel? in
-            let current = records.first { $0.id == book.id }
-            records.removeAll { $0.id == book.id }
-            return current
-        }
-        if let removed { await syncFileCopier.remove([fileURL(for: removed)]) }
-    }
-
     func importForMove(from source: URL, book: LocalWenkuEPUB) async throws -> DownloadedWebNovel {
         try await loadIfNeeded()
         let format = book.resolvedFileFormat
         let novel = book.sourceWebNovel?.novel ?? Novel(id: "local-\(book.id.uuidString)", title: book.title,
             author: book.author ?? "", summary: book.bookDescription ?? "", genres: [], chapters: [], accent: .plum)
         let destination = directory.appendingPathComponent("move-\(UUID().uuidString).\(format.fileExtension)")
-        try await syncFileCopier.copy(from: source, to: destination)
+        let copied = try await syncFileCopier.copy(from: source, to: destination)
         let record = DownloadedWebNovel(novel: novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.sourceWebNovel?.downloadedAt ?? book.addedAt,
             translationSource: book.sourceWebNovel?.translationSource,
@@ -222,18 +215,31 @@ final class WebNovelDownloadStore: ObservableObject {
                 guard !records.contains(where: { $0.id == novel.id }) else { throw WebNovelMoveError.alreadyExists }
                 records.insert(record, at: 0)
             }
-        } catch { await syncFileCopier.remove([destination]); throw error }
+        } catch { await syncFileCopier.removeOwned([copied]); throw error }
         return record
     }
 
     func removeForMove(_ book: DownloadedWebNovel) async throws {
-        try await commit { records in
-            guard let current = records.first(where: { $0.id == book.id }), current == book else {
-                throw CocoaError(.fileWriteUnknown)
+        try await remove(book, forMove: true)
+    }
+
+    func remove(_ book: DownloadedWebNovel) async throws {
+        try await remove(book, forMove: false)
+    }
+
+    // 移动必须匹配完整快照。普通删除允许元数据变化，但不能删掉同 ID 的新版本。
+    private func remove(_ book: DownloadedWebNovel, forMove: Bool) async throws {
+        let obsolete = try await commit { records -> [LibraryFileIdentity] in
+            guard let current = records.first(where: { $0.id == book.id }) else {
+                if forMove { throw CocoaError(.fileWriteUnknown) }
+                return []
             }
+            guard current.fileFilename == book.fileFilename && current.downloadedAt == book.downloadedAt,
+                  !forMove || current == book else { throw CocoaError(.fileWriteUnknown) }
             records.removeAll { $0.id == book.id }
+            return LibraryFileIdentity.obsolete(current, in: directory, remaining: records)
         }
-        await syncFileCopier.remove([fileURL(for: book)])
+        await syncFileCopier.removeOwned(obsolete)
     }
 
     func fileURL(for book: DownloadedWebNovel) -> URL {
@@ -250,7 +256,7 @@ final class WebNovelDownloadStore: ObservableObject {
         guard !books.contains(where: { $0.id == book.id }) else { return }
         guard let source = files[book.fileFilename] else { throw CocoaError(.fileReadNoSuchFile) }
         let destination = directory.appendingPathComponent("sync-\(UUID().uuidString).\(book.resolvedFileFormat.fileExtension)")
-        try await syncFileCopier.copy(from: source, to: destination)
+        let copied = try await syncFileCopier.copy(from: source, to: destination)
         let restored = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.downloadedAt, translationSource: book.translationSource,
             downloadMode: book.downloadMode, fileFormat: book.fileFormat,
@@ -261,7 +267,7 @@ final class WebNovelDownloadStore: ObservableObject {
                 guard !records.contains(where: { $0.id == book.id }) else { throw CocoaError(.fileWriteFileExists) }
                 records.insert(restored, at: 0)
             }
-        } catch { await syncFileCopier.remove([destination]); throw error }
+        } catch { await syncFileCopier.removeOwned([copied]); throw error }
     }
 
     func replaceFromSync(_ book: DownloadedWebNovel, files: [String: URL]) async throws {
@@ -271,25 +277,27 @@ final class WebNovelDownloadStore: ObservableObject {
         }
         guard book.downloadedAt >= old.downloadedAt else { throw WebNovelEPUBUpdateError.changed }
         let destination = directory.appendingPathComponent("sync-\(UUID().uuidString).\(book.resolvedFileFormat.fileExtension)")
-        try await syncFileCopier.copy(from: source, to: destination)
+        let copied = try await syncFileCopier.copy(from: source, to: destination)
         let replacement = DownloadedWebNovel(novel: book.novel, fileFilename: destination.lastPathComponent,
             downloadedAt: book.downloadedAt, translationSource: book.translationSource,
             downloadMode: book.downloadMode, fileFormat: book.fileFormat,
             downloadTranslations: book.downloadTranslations, downloadTranslationsMode: book.downloadTranslationsMode,
             downloadBilingualOrder: book.downloadBilingualOrder, downloadFilenameLanguage: book.downloadFilenameLanguage)
+        let obsolete: [LibraryFileIdentity]
         do {
             if old.novel.isRemote, old.resolvedFileFormat == .epub, book.resolvedFileFormat == .epub {
                 try await prepareEPUBUpdate(old, fileURL(for: old), destination)
             }
             try Task.checkCancellation()
-            try await commit { records in
+            obsolete = try await commit { records in
                 guard let index = records.firstIndex(where: { $0.id == book.id }), records[index] == old else {
                     throw CocoaError(.fileWriteUnknown)
                 }
                 records[index] = replacement
+                return LibraryFileIdentity.obsolete(old, in: directory, remaining: records)
             }
-        } catch { await syncFileCopier.remove([destination]); throw error }
-        await syncFileCopier.remove([fileURL(for: old)])
+        } catch { await syncFileCopier.removeOwned([copied]); throw error }
+        await syncFileCopier.removeOwned(obsolete)
     }
 
 }

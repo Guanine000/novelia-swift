@@ -108,21 +108,23 @@ struct UpdateWebNovel {
             try await prepareEPUBUpdate(book, oldURL, downloaded)
         }
         let installed = try transaction.install(downloaded)
-        try await replace(book, with: request.replacement(installed: installed), publish: publish)
+        let obsolete = try await replace(book, with: request.replacement(installed: installed), publish: publish)
         // 索引已经落盘，迟到的取消也不能触发新文件回滚。
         transaction.markCommitted()
-        await fileCopier.remove([oldURL])
+        await fileCopier.removeOwned(obsolete)
         return true
     }
 
+    @discardableResult
     private func replace(_ original: DownloadedWebNovel, with replacement: DownloadedWebNovel,
-                         publish: ([DownloadedWebNovel]) -> Void) async throws {
+                         publish: ([DownloadedWebNovel]) -> Void) async throws -> [LibraryFileIdentity] {
         // 校验或等待提交时可能移出再导入同 ID 的书，必须在串行写入内核对完整快照。
         try await repository.update({ records in
             guard let index = records.firstIndex(where: { $0.id == original.id }), records[index] == original else {
                 throw WebNovelEPUBUpdateError.changed
             }
             records[index] = replacement
+            return LibraryFileIdentity.obsolete(original, in: directory, remaining: records)
         }, publish: publish)
     }
 }
