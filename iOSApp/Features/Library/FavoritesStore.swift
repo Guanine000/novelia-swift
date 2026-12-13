@@ -15,11 +15,11 @@ final class FavoritesStore: ObservableObject {
     private let api: any FavoritesService
     private let session: any AccountSessionProviding
     private let defaults: UserDefaults
-    private var activeAccount: String?
+    private var activeSession: AccountSessionIdentity?
     private var loadedAccount: String?
     private var activeFolderID: String?
     private var nextPage = 0
-    private var refreshGeneration = 0
+    private var refreshGeneration = RequestGeneration()
     private var inFlightRefresh: (account: String, task: Task<Void, Never>)?
     /// 刷新进行中完成的增删（含详情页带回的状态），按发生顺序记录；刷新结果写入前重新套用，
     /// 避免刷新开始前取得的旧列表盖过之后的操作。值为 nil 表示移除。
@@ -45,11 +45,12 @@ final class FavoritesStore: ObservableObject {
 
     /// 启动或切换账号时仅同步本地缓存与账号隔离状态，不自动发网络请求。
     func syncAccount(_ account: String?) {
-        guard activeAccount != account else { return }
+        let identity = account.flatMap { session.identity(for: $0) }
+        guard activeSession != identity else { return }
         inFlightRefresh?.task.cancel()
         inFlightRefresh = nil
-        refreshGeneration += 1
-        activeAccount = account
+        refreshGeneration.invalidate()
+        activeSession = identity
         loadedAccount = nil
         activeFolderID = nil
         nextPage = 0
@@ -58,7 +59,7 @@ final class FavoritesStore: ObservableObject {
         isLoadingMore = false
         errorMessage = nil
         editsDuringRefresh = []
-        guard let account, !account.isEmpty else {
+        guard let account = identity?.account else {
             novels = []
             folders = []
             return
@@ -73,6 +74,8 @@ final class FavoritesStore: ObservableObject {
             syncAccount(nil)
             return
         }
+        guard session.identity(for: account) != nil else { await refresh(account: account); return }
+        syncAccount(account)
         if loadedAccount == account, errorMessage == nil {
             return
         }
@@ -81,32 +84,22 @@ final class FavoritesStore: ObservableObject {
 
     func refresh(account: String?) async {
         guard let account, !account.isEmpty else {
-            inFlightRefresh?.task.cancel()
-            inFlightRefresh = nil
-            refreshGeneration += 1
-            activeAccount = account
-            loadedAccount = nil
-            activeFolderID = nil
-            nextPage = 0
-            novels = []
-            folders = []
-            canLoadMore = false
-            isLoading = false
-            isLoadingMore = false
-            errorMessage = nil
+            syncAccount(nil)
             return
         }
-
-        // 同账号已有刷新在途时复用同一个任务，避免启动与页面同时翻页造成重复请求。
+        guard let identity = session.identity(for: account) else {
+            if session.sessionIdentity == nil { syncAccount(nil) }
+            errorMessage = NoveliaFavoritesError.loginRequired.localizedDescription
+            return
+        }
+        syncAccount(account)
         if let existing = inFlightRefresh, existing.account == account {
             await existing.task.value
             return
         }
 
         inFlightRefresh?.task.cancel()
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        activeAccount = account
+        let generation = refreshGeneration.begin()
         errorMessage = nil
         if novels.isEmpty || loadedAccount != account {
             novels = cachedNovels(for: account)
@@ -118,7 +111,7 @@ final class FavoritesStore: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.refreshGeneration == generation {
+                if self.refreshGeneration.isCurrent(generation) {
                     self.isLoading = false
                     if self.inFlightRefresh?.account == account {
                         self.inFlightRefresh = nil
@@ -126,11 +119,13 @@ final class FavoritesStore: ObservableObject {
                 }
             }
             do {
+                guard self.session.matchesSession(identity) else { return }
                 let api = try self.service(for: account)
                 let folders = try await api.cloudFavoriteFolders()
                 try Task.checkCancellation()
                 // Android 客户端仅在有多个文件夹时开放聚合的“all”路由；
                 // 只有一个文件夹的账户使用该文件夹的实际 ID。
+                guard self.session.matchesSession(identity) else { return }
                 let targetFolderID = folders.count > 1 ? "all" : folders.first?.id
                 let batch: [Novel]
                 if let targetFolderID {
@@ -139,7 +134,7 @@ final class FavoritesStore: ObservableObject {
                     batch = []
                 }
                 try Task.checkCancellation()
-                guard generation == self.refreshGeneration, self.activeAccount == account else { return }
+                guard self.refreshGeneration.isCurrent(generation), self.session.matchesSession(identity) else { return }
                 var refreshed = self.deduplicated(batch)
                 for edit in self.editsDuringRefresh {
                     refreshed.removeAll { $0.id == edit.id }
@@ -156,7 +151,7 @@ final class FavoritesStore: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
-                guard generation == self.refreshGeneration, self.activeAccount == account else { return }
+                guard self.refreshGeneration.isCurrent(generation), self.session.matchesSession(identity) else { return }
                 self.errorMessage = error.localizedDescription
             }
         }
@@ -165,66 +160,78 @@ final class FavoritesStore: ObservableObject {
     }
 
     func loadMore(account: String?) async {
-        guard let account, account == activeAccount,
+        guard let account, let identity = session.identity(for: account), activeSession == identity,
               let folderID = activeFolderID,
               canLoadMore, !isLoading, !isLoadingMore else { return }
-        let generation = refreshGeneration
+        let generation = refreshGeneration.begin()
         let page = nextPage
         isLoadingMore = true
         errorMessage = nil
         defer {
-            if generation == refreshGeneration { isLoadingMore = false }
+            if refreshGeneration.isCurrent(generation) { isLoadingMore = false }
         }
         do {
             let api = try service(for: account)
             let batch = try await api.cloudFavorites(folderId: folderID, page: page)
-            guard generation == refreshGeneration, activeAccount == account else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             novels = deduplicated(novels + batch)
             nextPage = page + 1
             canLoadMore = batch.count >= 20
             saveCache(novels, for: account)
         } catch {
-            guard generation == refreshGeneration, activeAccount == account else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             errorMessage = error.localizedDescription
         }
     }
 
+    private func prepareEdit(_ account: String) throws -> AccountSessionIdentity {
+        guard let identity = session.identity(for: account) else { throw NoveliaFavoritesError.loginRequired }
+        syncAccount(account)
+        return identity
+    }
+
     func folders(account: String) async throws -> [NoveliaCloudFolder] {
+        let identity = try prepareEdit(account)
         let loaded = try await service(for: account).cloudFavoriteFolders()
-        if activeAccount == account { folders = loaded }
+        guard session.matchesSession(identity) else { throw CancellationError() }
+        folders = loaded
         return loaded
     }
 
     func createFolder(title: String, account: String) async throws {
+        let identity = try prepareEdit(account)
         guard folders.count < 20 else { throw NoveliaFavoritesError.folderLimit }
         let id = try await service(for: account).createCloudFavoriteFolder(title: title)
-        guard activeAccount == account else { return }
+        guard session.matchesSession(identity) else { return }
         folders.append(NoveliaCloudFolder(id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
         errorMessage = nil
     }
 
     func renameFolder(id: String, title: String, account: String) async throws {
+        let identity = try prepareEdit(account)
         try await service(for: account).renameCloudFavoriteFolder(id: id, title: title)
-        guard activeAccount == account else { return }
+        guard session.matchesSession(identity) else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         folders = folders.map { $0.id == id ? NoveliaCloudFolder(id: id, title: trimmed) : $0 }
         errorMessage = nil
     }
 
     func deleteFolder(id: String, account: String) async throws {
+        let identity = try prepareEdit(account)
         try await service(for: account).deleteCloudFavoriteFolder(id: id)
-        guard activeAccount == account else { return }
+        guard session.matchesSession(identity) else { return }
         folders.removeAll { $0.id == id }
         await refresh(account: account)
     }
 
     func add(_ novel: Novel, to folder: NoveliaCloudFolder, account: String) async throws {
+        let identity = try prepareEdit(account)
         guard let providerId = novel.providerId, let novelId = novel.novelId else {
             throw NoveliaFavoritesError.unsupportedNovel
         }
         let api = try service(for: account)
         try await api.addCloudFavorite(providerId: providerId, novelId: novelId, folderId: folder.id)
-        guard activeAccount == account else { return }
+        guard session.matchesSession(identity) else { return }
         let saved = compact(novel, folderID: folder.id)
         novels.removeAll { $0.id == saved.id }
         novels.insert(saved, at: 0)
@@ -234,6 +241,7 @@ final class FavoritesStore: ObservableObject {
     }
 
     func remove(_ novel: Novel, account: String) async throws {
+        let identity = try prepareEdit(account)
         guard let providerId = novel.providerId,
               let novelId = novel.novelId,
               let folderID = folderID(for: novel) else {
@@ -241,7 +249,7 @@ final class FavoritesStore: ObservableObject {
         }
         let api = try service(for: account)
         try await api.removeCloudFavorite(providerId: providerId, novelId: novelId, folderId: folderID)
-        guard activeAccount == account else { return }
+        guard session.matchesSession(identity) else { return }
         novels.removeAll { $0.id == novel.id }
         recordEdit(id: novel.id, saved: nil)
         saveCache(novels, for: account)
@@ -254,7 +262,7 @@ final class FavoritesStore: ObservableObject {
 
     /// 应用已登录小说详情返回的账户专属收藏状态。
     func updateStatus(from novel: Novel, account: String?) {
-        guard let account, activeAccount == account else { return }
+        guard let account, let identity = session.identity(for: account), activeSession == identity else { return }
         guard let folderID = novel.cloudFavoriteFolderID else {
             novels.removeAll { $0.id == novel.id }
             recordEdit(id: novel.id, saved: nil)

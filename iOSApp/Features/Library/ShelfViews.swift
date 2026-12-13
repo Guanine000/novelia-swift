@@ -140,10 +140,11 @@ struct CloudReadingHistoryListView: View {
                 if auth.username != nil {
                     Menu {
                         Button(readingHistory.isPaused ? "继续记录" : "暂停记录") {
-                            guard let account = auth.username else { return }
+                            guard let identity = auth.sessionIdentity else { return }
                             Task {
-                                do { try await readingHistory.setPaused(!readingHistory.isPaused, account: account) }
-                                catch { actionError = error.localizedDescription }
+                                guard auth.sessionIdentity == identity else { return }
+                                do { try await readingHistory.setPaused(!readingHistory.isPaused, account: identity.account) }
+                                catch { if auth.sessionIdentity == identity { actionError = error.localizedDescription } }
                             }
                         }
                         Button("清空历史", role: .destructive) { confirmsClear = true }
@@ -156,10 +157,11 @@ struct CloudReadingHistoryListView: View {
         }
         .alert("清空云端阅读历史？", isPresented: $confirmsClear) {
             Button("清空", role: .destructive) {
-                guard let account = auth.username else { return }
+                guard let identity = auth.sessionIdentity else { return }
                 Task {
-                    do { try await readingHistory.clear(account: account) }
-                    catch { actionError = error.localizedDescription }
+                    guard auth.sessionIdentity == identity else { return }
+                    do { try await readingHistory.clear(account: identity.account) }
+                    catch { if auth.sessionIdentity == identity { actionError = error.localizedDescription } }
                 }
             }
             Button("取消", role: .cancel) {}
@@ -169,14 +171,19 @@ struct CloudReadingHistoryListView: View {
         .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("好", role: .cancel) { actionError = nil }
         } message: { Text(actionError ?? "") }
-        .task(id: auth.username) { await readingHistory.refresh(account: auth.username) }
+        .onValueChange(of: auth.sessionIdentity) { _, _ in
+            confirmsClear = false
+            actionError = nil
+        }
+        .task(id: auth.sessionIdentity) { await readingHistory.refresh(account: auth.username) }
     }
 
     private func deleteHistoryItem(_ item: NoveliaCloudReadingHistoryItem) {
-        guard let account = auth.username else { return }
+        guard let identity = auth.sessionIdentity else { return }
         Task {
-            do { try await readingHistory.delete(item, account: account) }
-            catch { actionError = error.localizedDescription }
+            guard auth.sessionIdentity == identity else { return }
+            do { try await readingHistory.delete(item, account: identity.account) }
+            catch { if auth.sessionIdentity == identity { actionError = error.localizedDescription } }
         }
     }
 }
@@ -280,14 +287,15 @@ struct CloudFavoritesListView: View {
                               rename: { try await favorites.renameFolder(id: $0, title: $1, account: auth.username ?? "") },
                               delete: { try await favorites.deleteFolder(id: $0, account: auth.username ?? "") })
         }
-        .task(id: auth.username) { await favorites.refreshIfNeeded(account: auth.username) }
+        .task(id: auth.sessionIdentity) { await favorites.refreshIfNeeded(account: auth.username) }
     }
 
     private func removeFavorite(_ novel: Novel) {
-        guard let account = auth.username else { return }
+        guard let identity = auth.sessionIdentity else { return }
         Task {
-            do { try await favorites.remove(novel, account: account) }
-            catch { favorites.report(error) }
+            guard auth.sessionIdentity == identity else { return }
+            do { try await favorites.remove(novel, account: identity.account) }
+            catch { if auth.sessionIdentity == identity { favorites.report(error) } }
         }
     }
 }

@@ -15,11 +15,11 @@ final class ReadingHistoryStore: ObservableObject {
     private let api: any ReadingHistoryService
     private let session: any AccountSessionProviding
     private let defaults: UserDefaults
-    private var activeAccount: String?
-    private var refreshGeneration = 0
+    private var activeSession: AccountSessionIdentity?
+    private var refreshGeneration = RequestGeneration()
     private var nextPage = 0
-    private var accountGeneration = 0
     // 暂停只阻止上报，清空和删除还会使列表读取失效。两者不能共用一次刷新代次。
+    // 多个章节上报可以同时有效，仅在清空、删除或暂停等操作后统一失效。
     private var recordGeneration = 0
     private var pauseGeneration = 0
     private var pauseKnown = false
@@ -33,42 +33,38 @@ final class ReadingHistoryStore: ObservableObject {
 
     // 切换账号时也可能没有打开历史页。会话代次区分退出后重新登录的同名账号。
     func syncAccount(_ account: String?) {
-        guard activeAccount != account else { return }
-        activeAccount = account
-        accountGeneration += 1
+        let identity = account.flatMap { session.identity(for: $0) }
+        guard activeSession != identity else { return }
+        activeSession = identity
         recordGeneration += 1
         pauseGeneration += 1
         pauseKnown = false
         changingPause = false
         isPaused = false
         invalidateReads()
-        items = account.map { cachedItems(for: $0) } ?? []
+        items = identity.map { cachedItems(for: $0.account) } ?? []
         canLoadMore = false
         nextPage = 0
     }
 
     private func invalidateReads() {
-        refreshGeneration += 1
+        refreshGeneration.invalidate()
         isLoading = false
         isLoadingMore = false
         errorMessage = nil
     }
 
-    private func isCurrent(_ account: String, _ generation: Int) -> Bool {
-        accountGeneration == generation && activeAccount == account && session.matchesAccount(account)
-    }
-
     func refresh(account: String?) async {
         guard let account, !account.isEmpty else { syncAccount(nil); return }
-        guard session.matchesAccount(account) else { return }
+        guard let identity = session.identity(for: account) else { return }
         syncAccount(account)
         invalidateReads()
-        let generation = refreshGeneration
+        let generation = refreshGeneration.begin()
         let pauseVersion = pauseGeneration
         let mayUpdatePause = !changingPause
         isLoading = true
         defer {
-            if generation == refreshGeneration { isLoading = false }
+            if refreshGeneration.isCurrent(generation) { isLoading = false }
         }
 
         do {
@@ -77,7 +73,7 @@ final class ReadingHistoryStore: ObservableObject {
             async let paused: Bool? = try? await api.readingHistoryPaused()
             let fetched = try await fetchedItems
             let historyPaused = await paused
-            guard generation == refreshGeneration, activeAccount == account, session.matchesAccount(account) else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             if mayUpdatePause, pauseVersion == pauseGeneration {
                 if let historyPaused { applyPause(historyPaused) }
                 else { pauseKnown = false }
@@ -87,32 +83,32 @@ final class ReadingHistoryStore: ObservableObject {
             canLoadMore = fetched.count == 20
             saveCache(items, for: account)
         } catch {
-            guard generation == refreshGeneration, activeAccount == account, session.matchesAccount(account) else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadMore(account: String?, retry: Bool = false) async {
-        guard let account, account == activeAccount, canLoadMore, !isLoading, !isLoadingMore else { return }
+        guard let account, let identity = session.identity(for: account), activeSession == identity, canLoadMore, !isLoading, !isLoadingMore else { return }
         guard errorMessage == nil || retry else { return }
-        let generation = refreshGeneration
+        let generation = refreshGeneration.begin()
         let page = nextPage
         isLoadingMore = true
         errorMessage = nil
         defer {
-            if generation == refreshGeneration { isLoadingMore = false }
+            if refreshGeneration.isCurrent(generation) { isLoadingMore = false }
         }
 
         do {
             let fetched = try await service(for: account).cloudReadingHistory(page: page)
-            guard generation == refreshGeneration, activeAccount == account, session.matchesAccount(account) else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             isLoadingMore = false
             items = deduplicated(items + fetched)
             nextPage += 1
             canLoadMore = fetched.count == 20
             saveCache(items, for: account)
         } catch {
-            guard generation == refreshGeneration, activeAccount == account, session.matchesAccount(account) else { return }
+            guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -126,13 +122,13 @@ final class ReadingHistoryStore: ObservableObject {
     func setPaused(_ paused: Bool, account: String) async throws {
         let api = try service(for: account)
         syncAccount(account)
-        guard !changingPause else { return }
+        guard let identity = activeSession, !changingPause else { return }
         changingPause = true
         pauseGeneration += 1
         let version = pauseGeneration
         defer { if version == pauseGeneration { changingPause = false } }
         try await api.setReadingHistoryPaused(paused)
-        guard version == pauseGeneration, session.matchesAccount(account) else { return }
+        guard version == pauseGeneration, session.matchesSession(identity) else { return }
         applyPause(paused)
         errorMessage = nil
     }
@@ -140,9 +136,9 @@ final class ReadingHistoryStore: ObservableObject {
     func clear(account: String) async throws {
         let api = try service(for: account)
         syncAccount(account)
-        let generation = accountGeneration
+        guard let identity = activeSession else { return }
         try await api.clearReadingHistory()
-        guard isCurrent(account, generation) else { return }
+        guard activeSession == identity, session.matchesSession(identity) else { return }
         invalidateReads()
         recordGeneration += 1
         items = []
@@ -157,9 +153,9 @@ final class ReadingHistoryStore: ObservableObject {
         }
         let api = try service(for: account)
         syncAccount(account)
-        let generation = accountGeneration
+        guard let identity = activeSession else { return }
         try await api.deleteReadingHistory(providerId: providerId, novelId: novelId)
-        guard isCurrent(account, generation) else { return }
+        guard activeSession == identity, session.matchesSession(identity) else { return }
         invalidateReads()
         recordGeneration += 1
         items.removeAll { $0.id == item.id }
@@ -171,7 +167,7 @@ final class ReadingHistoryStore: ObservableObject {
               let providerId = novel.providerId, let novelId = novel.novelId,
               !chapterId.isEmpty else { return }
 
-        guard session.matchesAccount(account) else { return }
+        guard let identity = session.identity(for: account) else { return }
         syncAccount(account)
         guard !changingPause, !pauseKnown || !isPaused else { return }
         let generation = recordGeneration
@@ -181,7 +177,7 @@ final class ReadingHistoryStore: ObservableObject {
             if !pauseKnown {
                 let paused = try await api.readingHistoryPaused()
                 guard generation == recordGeneration, version == pauseGeneration,
-                      session.matchesAccount(account), !changingPause else { return }
+                      session.matchesSession(identity), !changingPause else { return }
                 if !pauseKnown { applyPause(paused) }
             }
             guard !isPaused, !Task.isCancelled else { return }
@@ -190,7 +186,7 @@ final class ReadingHistoryStore: ObservableObject {
                 novelId: novelId,
                 chapterId: chapterId
             )
-            guard generation == recordGeneration, session.matchesAccount(account), !isPaused else { return }
+            guard generation == recordGeneration, session.matchesSession(identity), !isPaused else { return }
             invalidateReads()
             let item = NoveliaCloudReadingHistoryItem(
                 novel: novel,
@@ -199,7 +195,7 @@ final class ReadingHistoryStore: ObservableObject {
             items = deduplicated([item] + items)
             saveCache(items, for: account)
         } catch {
-            guard generation == recordGeneration, session.matchesAccount(account) else { return }
+            guard generation == recordGeneration, session.matchesSession(identity) else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -208,7 +204,9 @@ final class ReadingHistoryStore: ObservableObject {
         guard let providerId = item.novel.providerId, let novelId = item.novel.novelId else {
             throw NoveliaReadingHistoryError.unsupportedNovel
         }
+        guard let identity = session.identity(for: account) else { throw NoveliaReadingHistoryError.loginRequired }
         let detail = try await service(for: account).novelForContinuation(providerId: providerId, novelId: novelId)
+        guard session.matchesSession(identity) else { throw CancellationError() }
         guard !detail.novel.chapters.isEmpty else { throw NoveliaReadingHistoryError.noChapters }
         let chapterIndex = detail.lastReadChapterID.flatMap { chapterID in
             detail.novel.chapters.firstIndex { $0.id == chapterID }

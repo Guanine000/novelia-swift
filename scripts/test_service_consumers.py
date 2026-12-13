@@ -117,9 +117,9 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         return [SyntheticBookFactory.catalog().settingCloudFavoriteFolder(folderId)]
     }
     func cloudWenkuFavorites(folderId: String, page: Int, pageSize: Int) async throws -> WenkuNovelPage {
-        mark("wenkuFavorites"); return WenkuNovelPage(novels: [], pageCount: 1)
+        mark("wenkuFavorites"); try await hold("wenkuFavorites"); return WenkuNovelPage(novels: [], pageCount: 1)
     }
-    func addCloudFavorite(providerId: String, novelId: String, folderId: String) async throws { mark("add") }
+    func addCloudFavorite(providerId: String, novelId: String, folderId: String) async throws { mark("add"); try await hold("add") }
     func removeCloudFavorite(providerId: String, novelId: String, folderId: String) async throws { mark("remove") }
     func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem] {
         mark("history")
@@ -256,6 +256,68 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         precondition(!ranking.isLoading && ranking.errorMessage == nil && ranking.novels.isEmpty)
         await ranking.loadIfNeeded(page: 4)
         precondition(ranking.novels.first?.title == "rank4")
+
+        // 页面尚未收到登录变化通知时，旧请求也不能写入同名新会话。
+        do {
+            let isolated = TestAccountSession()
+            let service = Backend()
+            let history = ReadingHistoryStore(api: service, session: isolated, defaults: defaults)
+            let pending = await service.block("history")
+            let old = Task { await history.refresh(account: "alice") }
+            try await pending.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            pending.release()
+            await old.value
+            precondition(history.items.isEmpty && !history.isLoading)
+            precondition(defaults.data(forKey: "cloudReadingHistory.v1.alice") == nil)
+
+            let pause = await service.block("pause")
+            let report = Task { await history.recordRead(novel: SyntheticBookFactory.catalog(), chapterId: "1", account: "alice") }
+            try await pause.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            pause.release()
+            await report.value
+            let sent = await service.count("record")
+            precondition(sent == 0)
+
+            let shelf = FavoritesStore(api: service, session: isolated, defaults: defaults)
+            let edit = await service.block("add")
+            let save = Task { try await shelf.add(SyntheticBookFactory.catalog(), to: NoveliaCloudFolder(id: "folder", title: "Folder"), account: "alice") }
+            try await edit.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            edit.release()
+            try await save.value
+            precondition(shelf.novels.isEmpty)
+            let read = await service.block("favorites")
+            let load = Task { await shelf.refresh(account: "alice") }
+            try await read.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            read.release()
+            await load.value
+            precondition(shelf.novels.isEmpty && !shelf.isLoading)
+            await shelf.refreshIfNeeded(account: "alice")
+            precondition(shelf.novels.count == 1)
+
+            let library = WenkuStore(api: service, favorites: service, session: isolated)
+            let folders = await service.block("wenkuFavorites")
+            let listing = Task { await library.refreshFavorites(account: "alice") }
+            try await folders.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            folders.release()
+            await listing.value
+            precondition(library.folders.isEmpty && !library.isLoadingFavorites)
+            await library.refreshFavoritesIfNeeded(account: "alice")
+            precondition(library.folders.count == 1)
+
+            let forum = ForumStore(api: service, session: isolated)
+            let posts = await service.block("posts")
+            let privatePosts = Task { await forum.selectSource(.favorites) }
+            try await posts.waitForRequest()
+            isolated.sessionIdentity = AccountSessionIdentity(account: "alice")
+            posts.release()
+            await privatePosts.value
+            precondition(forum.posts.isEmpty && forum.total == 0 && !forum.isLoadingPosts)
+        }
 
         let favorites = FavoritesStore(api: backend, session: session, defaults: defaults)
         await favorites.refresh(account: "alice")
@@ -407,12 +469,12 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         let resumed = await backend.count("record")
         precondition(resumed == beforeBob + 1 && history.items.map { $0.novel.id } == ["new"])
 
-        let wenku = WenkuStore(api: backend, favorites: backend)
+        let wenku = WenkuStore(api: backend, favorites: backend, session: session)
         await wenku.search("test")
         precondition(wenku.novels.first?.id == "test0" && wenku.page == 1)
         await wenku.goTo(page: 2)
         precondition(wenku.novels.first?.id == "test1")
-        let forum = ForumStore(api: backend)
+        let forum = ForumStore(api: backend, session: session)
         await forum.loadCategories(); await forum.selectCategory("novel")
         precondition(forum.categories.count == 1 && forum.posts.isEmpty)
 
@@ -450,6 +512,19 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         _ = try await cache.chapter(listed, book: SyntheticBookFactory.catalog(), account: "alice", service: backend)
         let chapters = await backend.count("chapter")
         precondition(chapters == 1, "Paged chapter fetching must retain in-flight and completed cache reuse")
+        // 清理在途章节只作用于指定账号，迟到结果不能复活已删除的缓存。
+        let delayed = await backend.block("chapter")
+        let stale = Task { try await cache.chapter(listed, book: SyntheticBookFactory.catalog(), account: "bob", service: backend) }
+        try await delayed.waitForRequest()
+        try await cache.remove(account: "bob")
+        delayed.release()
+        do {
+            _ = try await stale.value
+            preconditionFailure("removed chapter returned")
+        } catch is CancellationError {}
+        let aliceIDs = await cache.cachedChapterIDs(bookID: SyntheticBookFactory.catalog().id, account: "alice")
+        let bobIDs = await cache.cachedChapterIDs(bookID: SyntheticBookFactory.catalog().id, account: "bob")
+        precondition(aliceIDs.contains(listed.id) && bobIDs.isEmpty)
         print("Service consumers passed: injected discovery/fallback/paging, stale success/error, cancellation retry, ranking reuse, favorites/session, history/logout/continuation, wenku, forum and chapter cache")
     }
 }

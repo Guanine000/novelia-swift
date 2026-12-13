@@ -207,6 +207,11 @@ struct AccountSessionIdentity: Equatable, Sendable {
 extension AccountSessionProviding {
     var username: String? { sessionIdentity?.account }
 
+    func identity(for account: String) -> AccountSessionIdentity? {
+        guard let identity = sessionIdentity, identity.account == account, matchesAccount(account) else { return nil }
+        return identity
+    }
+
     /// 异步操作开始前保存非空身份，返回时同时复核登录生命周期和实际凭据所属账号。
     func matchesSession(_ expected: AccountSessionIdentity) -> Bool {
         sessionIdentity == expected && matchesAccount(expected.account)

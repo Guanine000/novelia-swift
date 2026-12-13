@@ -13,6 +13,7 @@ struct ForumView: View {
             initialCategory: initialCategory,
             initialQuery: initialQuery,
             api: services.api.forum,
+            session: services.forumAccount,
             history: services.local.forumHistory
         )
     }
@@ -34,10 +35,10 @@ private struct ForumContentView: View {
     private let forumAPI: any ForumService
     private let history: ForumBrowseHistoryStore
 
-    init(initialCategory: String, initialQuery: String, api: any ForumService, history: ForumBrowseHistoryStore) {
+    init(initialCategory: String, initialQuery: String, api: any ForumService, session: any AccountSessionProviding, history: ForumBrowseHistoryStore) {
         forumAPI = api
         self.history = history
-        let store = ForumStore(api: api)
+        let store = ForumStore(api: api, session: session)
         store.selectedCategory = initialCategory
         store.query = initialQuery
         _store = StateObject(wrappedValue: store)
@@ -266,9 +267,9 @@ private struct ForumContentView: View {
             } message: {
                 Text("小说与论坛使用同一账号，会一起退出。")
             }
-            .onValueChange(of: auth.username) { _, _ in
+            .onValueChange(of: auth.sessionIdentity) { _, _ in
                 store.accountDidChange()
-                Task { await store.loadPosts() }
+                Task { await store.refresh() }
             }
             .onValueChange(of: store.query) { _, newValue in
                 guard newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

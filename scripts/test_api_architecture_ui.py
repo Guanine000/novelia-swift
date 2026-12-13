@@ -1683,8 +1683,7 @@ final class TapTests: XCTestCase {
  }
  func testOfflineChapterManagement() {
   let app = start(); defer { app.terminate() }
-  app.buttons["发现"].firstMatch.tap()
-  let novel = app.staticTexts["架构验证小说"].firstMatch; XCTAssertTrue(novel.waitForExistence(timeout: 15)); novel.tap()
+  openNovel(app)
   let offline = app.buttons["离线章节"].firstMatch; XCTAssertTrue(offline.waitForExistence(timeout: 15)); offline.tap()
   let last = app.textFields["末章"]; XCTAssertTrue(last.waitForExistence(timeout: 10)); last.tap(); last.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue + "1")
   app.buttons["下载所选章节"].tap()

@@ -21,24 +21,28 @@ final class WenkuStore: ObservableObject {
     private let api: any WenkuCatalogService
     private let favoritesAPI: any FavoritesService
 
-    init(api: any WenkuCatalogService, favorites: any FavoritesService) {
+    private let session: any AccountSessionProviding
+
+    init(api: any WenkuCatalogService, favorites: any FavoritesService, session: any AccountSessionProviding) {
+        self.session = session
         self.api = api
         self.favoritesAPI = favorites
     }
     private let pageSize = 24
     private var query = ""
-    private var searchGeneration = 0
-    private var favoriteGeneration = 0
-    private var activeFavoriteAccount: String?
+    private var searchGeneration = RequestGeneration()
+    private var favoriteGeneration = RequestGeneration()
+    private var activeSession: AccountSessionIdentity?
     private var loadedFavoriteAccount: String?
     private var activeFavoriteFolderID: String?
     private var nextFavoritePage = 0
     private var inFlightFavoritesRefresh: (account: String, task: Task<Void, Never>)?
     /// 最近一次成功加载的查询；从详情页返回时 `.task` 会重新触发，命中则不清空列表，保留滚动位置。
     private var loadedQuery: String?
+    private var loadedSession: AccountSessionIdentity?
 
     func hasLoaded(_ value: String) -> Bool {
-        loadedQuery == value.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadedSession == session.sessionIdentity && loadedQuery == value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func search(_ value: String) async {
@@ -50,34 +54,36 @@ final class WenkuStore: ObservableObject {
 
     /// 翻到当前查询的指定页；出错后重试也走这里。
     func goTo(page target: Int) async {
-        searchGeneration += 1
-        let generation = searchGeneration
+        let identity = session.sessionIdentity
+        let generation = searchGeneration.begin()
         loadedQuery = nil
         page = max(1, target)
         novels = []
         errorMessage = nil
         isLoading = true
-        defer { if generation == searchGeneration { isLoading = false } }
+        defer { if searchGeneration.isCurrent(generation) { isLoading = false } }
 
         do {
             let result = try await api.searchWenku(query: query, page: page - 1, pageSize: pageSize, level: 0)
-            guard generation == searchGeneration else { return }
+            guard searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             novels = result.novels
             pageCount = max(1, result.pageCount)
+            loadedSession = identity
             loadedQuery = query
         } catch {
-            guard generation == searchGeneration else { return }
+            guard searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     /// 启动或切换账号时仅清理旧账号状态，不自动发网络请求。
     func syncFavoriteAccount(_ account: String?) {
-        guard activeFavoriteAccount != account else { return }
+        let identity = account.flatMap { session.identity(for: $0) }
+        guard activeSession != identity else { return }
         inFlightFavoritesRefresh?.task.cancel()
         inFlightFavoritesRefresh = nil
-        favoriteGeneration += 1
-        activeFavoriteAccount = account
+        favoriteGeneration.invalidate()
+        activeSession = identity
         loadedFavoriteAccount = nil
         activeFavoriteFolderID = nil
         nextFavoritePage = 0
@@ -95,6 +101,8 @@ final class WenkuStore: ObservableObject {
             syncFavoriteAccount(nil)
             return
         }
+        guard session.matchesAccount(account) else { return }
+        syncFavoriteAccount(account)
         if loadedFavoriteAccount == account, favoriteErrorMessage == nil {
             return
         }
@@ -106,15 +114,15 @@ final class WenkuStore: ObservableObject {
             syncFavoriteAccount(nil)
             return
         }
+        guard let identity = session.identity(for: account) else { return }
+        syncFavoriteAccount(account)
         // 同账号已有刷新在途时复用同一个任务，避免重复翻页请求。
         if let existing = inFlightFavoritesRefresh, existing.account == account {
             await existing.task.value
             return
         }
         inFlightFavoritesRefresh?.task.cancel()
-        favoriteGeneration += 1
-        let generation = favoriteGeneration
-        activeFavoriteAccount = account
+        let generation = favoriteGeneration.begin()
         favoriteErrorMessage = nil
         isLoadingFavorites = true
         isLoadingMoreFavorites = false
@@ -122,7 +130,7 @@ final class WenkuStore: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.favoriteGeneration == generation {
+                if self.favoriteGeneration.isCurrent(generation) {
                     self.isLoadingFavorites = false
                     if self.inFlightFavoritesRefresh?.account == account {
                         self.inFlightFavoritesRefresh = nil
@@ -130,8 +138,10 @@ final class WenkuStore: ObservableObject {
                 }
             }
             do {
+                guard self.session.matchesSession(identity) else { return }
                 let availableFolders = try await self.favoritesAPI.cloudWenkuFavoriteFolders()
                 try Task.checkCancellation()
+                guard self.session.matchesSession(identity) else { return }
                 let targetFolderID = availableFolders.count > 1 ? "all" : availableFolders.first?.id
                 let batch: [WenkuNovelOutline]
                 if let targetFolderID {
@@ -140,7 +150,7 @@ final class WenkuStore: ObservableObject {
                     batch = []
                 }
                 try Task.checkCancellation()
-                guard generation == self.favoriteGeneration, self.activeFavoriteAccount == account else { return }
+                guard self.favoriteGeneration.isCurrent(generation), self.session.matchesSession(identity) else { return }
                 self.folders = availableFolders
                 self.activeFavoriteFolderID = targetFolderID
                 var seen = Set<String>()
@@ -151,7 +161,7 @@ final class WenkuStore: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
-                guard generation == self.favoriteGeneration, self.activeFavoriteAccount == account else { return }
+                guard self.favoriteGeneration.isCurrent(generation), self.session.matchesSession(identity) else { return }
                 self.favoriteErrorMessage = error.localizedDescription
             }
         }
@@ -160,43 +170,54 @@ final class WenkuStore: ObservableObject {
     }
 
     func loadMoreFavorites(account: String?) async {
-        guard let account, account == activeFavoriteAccount,
+        guard let account, let identity = session.identity(for: account), activeSession == identity,
               let folderID = activeFavoriteFolderID,
               canLoadMoreFavorites, !isLoadingFavorites, !isLoadingMoreFavorites else { return }
-        let generation = favoriteGeneration
+        let generation = favoriteGeneration.begin()
         let page = nextFavoritePage
         isLoadingMoreFavorites = true
         favoriteErrorMessage = nil
         defer {
-            if generation == favoriteGeneration { isLoadingMoreFavorites = false }
+            if favoriteGeneration.isCurrent(generation) { isLoadingMoreFavorites = false }
         }
         do {
             let result = try await favoritesAPI.cloudWenkuFavorites(folderId: folderID, page: page, pageSize: pageSize)
-            guard generation == favoriteGeneration, activeFavoriteAccount == account else { return }
+            guard favoriteGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             var seen = Set(favorites.map(\.id))
             let appended = result.novels.filter { seen.insert($0.id).inserted }
             favorites.append(contentsOf: appended)
             nextFavoritePage = page + 1
             canLoadMoreFavorites = result.novels.count >= pageSize
         } catch {
-            guard generation == favoriteGeneration, activeFavoriteAccount == account else { return }
+            guard favoriteGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             favoriteErrorMessage = error.localizedDescription
         }
     }
 
+    private func prepareEdit(_ account: String?) throws -> AccountSessionIdentity {
+        guard let account, let identity = session.identity(for: account) else { throw CancellationError() }
+        syncFavoriteAccount(account)
+        return identity
+    }
+
     func toggleFavorite(_ novel: WenkuNovelOutline, account: String) async throws {
+        let identity = try prepareEdit(account)
         if novel.favored != nil || favorites.contains(where: { $0.id == novel.id }) {
             guard let folderID = novel.favored ?? favorites.first(where: { $0.id == novel.id })?.favored else {
                 throw WenkuStoreError.favoriteFolderUnavailable
             }
             try await favoritesAPI.removeCloudWenkuFavorite(novelId: novel.id, folderId: folderID)
+            guard session.matchesSession(identity) else { throw CancellationError() }
             favorites.removeAll { $0.id == novel.id }
         } else {
             if folders.isEmpty {
-                folders = try await favoritesAPI.cloudWenkuFavoriteFolders()
+                let loaded = try await favoritesAPI.cloudWenkuFavoriteFolders()
+                guard session.matchesSession(identity) else { throw CancellationError() }
+                folders = loaded
             }
             guard let folder = folders.first else { throw WenkuStoreError.noFavoriteFolder }
             try await favoritesAPI.addCloudWenkuFavorite(novelId: novel.id, folderId: folder.id)
+            guard session.matchesSession(identity) else { throw CancellationError() }
             favorites.insert(
                 WenkuNovelOutline(id: novel.id, title: novel.title, titleZh: novel.titleZh, cover: novel.cover, favored: folder.id),
                 at: 0
@@ -210,21 +231,27 @@ final class WenkuStore: ObservableObject {
     }
 
     func createFolder(title: String) async throws {
+        let identity = try prepareEdit(session.username)
         guard folders.count < 20 else { throw WenkuStoreError.folderLimit }
         let id = try await favoritesAPI.createCloudWenkuFavoriteFolder(title: title)
+        guard session.matchesSession(identity) else { throw CancellationError() }
         folders.append(NoveliaCloudFolder(id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
         favoriteErrorMessage = nil
     }
 
     func renameFolder(id: String, title: String) async throws {
+        let identity = try prepareEdit(session.username)
         try await favoritesAPI.renameCloudWenkuFavoriteFolder(id: id, title: title)
+        guard session.matchesSession(identity) else { throw CancellationError() }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         folders = folders.map { $0.id == id ? NoveliaCloudFolder(id: id, title: trimmed) : $0 }
         favoriteErrorMessage = nil
     }
 
     func deleteFolder(id: String, account: String?) async throws {
+        let identity = try prepareEdit(account)
         try await favoritesAPI.deleteCloudWenkuFavoriteFolder(id: id)
+        guard session.matchesSession(identity) else { throw CancellationError() }
         folders.removeAll { $0.id == id }
         await refreshFavorites(account: account)
     }

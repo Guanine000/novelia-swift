@@ -16,10 +16,18 @@ code = (
     + (root/'Sources/NoveliaIOSCore/Features/Community/ReplyPaging.swift').read_text() + '\n'
 )
 services = (root/'Sources/NoveliaIOSCore/Domain/APIServices.swift').read_text()
-code += services[services.index('public protocol ForumService'):services.index('@MainActor\nprotocol AccountSessionProviding')]
+code += services[services.index('public protocol ForumService'):services.index('public struct APIServiceCollection')]
 code += '\nextension ForumAPIClient: ForumService {}\n'
+code += (root/'Sources/NoveliaIOSCore/Support/RequestGeneration.swift').read_text() + '\n'
 code += view[view.index('@MainActor\nfinal class ForumStore'):]
 code += r'''
+@MainActor final class ForumSession: AccountSessionProviding {
+    var sessionIdentity: AccountSessionIdentity? = AccountSessionIdentity(account: "alice")
+    var isRefreshing = false
+    func refreshSession() async -> Bool { true }
+    func logout() { sessionIdentity = nil }
+    func matchesAccount(_ account: String) -> Bool { username == account }
+}
 enum NoveliaForumSessionTokenVault { static func read() -> String? { nil } }
 enum NoveliaRequestTimeout { static let api: TimeInterval = 30 }
 enum NoveliaSessionRenewal {
@@ -43,7 +51,7 @@ func query() -> [String:String] { Dictionary(uniqueKeysWithValues: URLComponents
   let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [Mock.self]
   let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
   let api = ForumAPIClient(baseURL: URL(string: "https://example.com/api/v1/")!, session: session)
-  let store = ForumStore(api: api)
+  let store = ForumStore(api: api, session: ForumSession())
   await store.loadCategories(); await store.selectCategory("novel")
   precondition(store.filterTags.map(\.name) == ["书单", "工具", "教程", "资源"])
   for tag in store.filterTags {

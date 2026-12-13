@@ -29,6 +29,7 @@ final class ForumStore: ObservableObject {
 
     // 同一次查询的翻页或刷新失败可保留原页，筛选条件改变后不能再展示原结果。
     private struct Feed: Equatable {
+        let identity: AccountSessionIdentity?
         let source: ForumFeedSource
         let category: String
         let query: String
@@ -39,10 +40,14 @@ final class ForumStore: ObservableObject {
     private let pageSize = 20
     var pageCount: Int { max(1, Int((total + Int64(pageSize) - 1) / Int64(pageSize))) }
     var hasNextPage: Bool { Int64((page + 1) * pageSize) < total }
-    private var requestGeneration = 0
+    private var categoryGeneration = RequestGeneration()
+    private var requestGeneration = RequestGeneration()
     private let api: any ForumService
 
-    init(api: any ForumService) {
+    private let session: any AccountSessionProviding
+
+    init(api: any ForumService, session: any AccountSessionProviding) {
+        self.session = session
         self.api = api
     }
 
@@ -54,31 +59,34 @@ final class ForumStore: ObservableObject {
 
     func loadCategories() async {
         guard !isLoadingCategories else { return }
+        let identity = session.sessionIdentity
+        let generation = categoryGeneration.begin()
         isLoadingCategories = true
-        defer { isLoadingCategories = false }
+        defer { if categoryGeneration.isCurrent(generation) { isLoadingCategories = false } }
         do {
             let fetched = try await api.categories().sorted { categoryOrder($0.slug) < categoryOrder($1.slug) }
+            guard categoryGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             categories = fetched
             if !fetched.contains(where: { $0.slug == selectedCategory }) {
                 selectedCategory = fetched.first?.slug ?? ""
             }
         } catch {
+            guard categoryGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadPosts(page requestedPage: Int = 0) async {
         guard requestedPage >= 0 else { return }
-        requestGeneration += 1
-        let generation = requestGeneration
+        let generation = requestGeneration.begin()
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         activeServerQuery = source == .all ? normalizedQuery : ""
         let tagID = filterTags.contains(where: { $0.id == selectedTagID }) ? selectedTagID : nil
-        let feed = Feed(source: source, category: selectedCategory, query: activeServerQuery, sort: sort, tagID: tagID)
+        let feed = Feed(identity: session.sessionIdentity, source: source, category: selectedCategory, query: activeServerQuery, sort: sort, tagID: tagID)
         if displayedFeed != feed { clearResults() }
         isLoadingPosts = true
         errorMessage = nil
-        defer { if generation == requestGeneration { isLoadingPosts = false } }
+        defer { if requestGeneration.isCurrent(generation) { isLoadingPosts = false } }
         do {
             let result = try await api.posts(
                 page: requestedPage,
@@ -89,13 +97,13 @@ final class ForumStore: ObservableObject {
                 tagID: tagID,
                 source: source
             )
-            guard generation == requestGeneration else { return }
+            guard requestGeneration.isCurrent(generation), session.sessionIdentity == feed.identity else { return }
             displayedFeed = feed
             posts = result.items
             total = result.total
             page = requestedPage
         } catch {
-            guard generation == requestGeneration else { return }
+            guard requestGeneration.isCurrent(generation), session.sessionIdentity == feed.identity else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -115,7 +123,9 @@ final class ForumStore: ObservableObject {
     }
 
     func refresh() async {
+        let identity = session.sessionIdentity
         if categories.isEmpty { await loadCategories() }
+        guard identity == session.sessionIdentity else { return }
         await loadPosts(page: 0)
     }
 
@@ -131,7 +141,9 @@ final class ForumStore: ObservableObject {
     }
 
     func accountDidChange() {
-        requestGeneration += 1
+        categoryGeneration.invalidate()
+        isLoadingCategories = false
+        requestGeneration.invalidate()
         isLoadingPosts = false
         errorMessage = nil
         source = .all

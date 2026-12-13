@@ -659,9 +659,10 @@ struct OfflineChapterManagementView: View {
         guard let novel, let range else { return }
         let owner = account
         message = nil
+        let identity = auth.sessionIdentity
         batch.start(book: novel, range: range, account: owner, cache: settings.offlineChapters,
                     service: services.api.content) { [auth] in
-            auth.offlineAccountScope == owner
+            auth.sessionIdentity == identity && auth.offlineAccountScope == owner
         }
     }
 }

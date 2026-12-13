@@ -397,7 +397,7 @@ struct RootView: View {
         _webDAVSync = StateObject(wrappedValue: services.local.sync)
         _favorites = StateObject(wrappedValue: FavoritesStore(api: services.api.favorites, session: services.account))
         _readingHistory = StateObject(wrappedValue: ReadingHistoryStore(api: services.api.history, session: services.account))
-        _wenkuStore = StateObject(wrappedValue: WenkuStore(api: services.api.wenku, favorites: services.api.favorites))
+        _wenkuStore = StateObject(wrappedValue: WenkuStore(api: services.api.wenku, favorites: services.api.favorites, session: services.account))
         _webNovelDownloads = StateObject(wrappedValue: WebNovelDownloadStore(api: services.api.downloads, prepareEPUBUpdate: { book, old, new in
             try await WebNovelEPUBUpdate.prepare(book: book, old: old, new: new, local: services.local)
         }))
@@ -507,7 +507,7 @@ struct RootView: View {
                                          readerSettings: services.local.readerSettings,
                                          characters: services.local.readerSettings.characters))
         .task { if services.performsUpdateChecks { await updates.check() } }
-        .task(id: auth.username) {
+        .task(id: auth.sessionIdentity) {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。

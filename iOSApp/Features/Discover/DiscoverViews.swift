@@ -506,7 +506,7 @@ private struct DiscoverContentView: View {
         }
         }
         .task(id: requestKey) { await store.searchIfNeeded(query: query, filter: filter) }
-        .task(id: auth.username) {
+        .task(id: auth.sessionIdentity) {
             guard let username = auth.username, !username.isEmpty else { return }
             if readingHistory.items.isEmpty && !readingHistory.isLoading {
                 await readingHistory.refresh(account: username)
@@ -523,20 +523,23 @@ private struct DiscoverContentView: View {
     }
 
     private func resumeOnline(_ item: NoveliaCloudReadingHistoryItem) {
-        guard resumingItemID == nil, let username = auth.username, !username.isEmpty else { return }
+        guard resumingItemID == nil, let identity = auth.sessionIdentity else { return }
         NoveliaHaptics.selection()
         resumingItemID = item.id
         resumeErrorMessage = nil
         Task {
             defer { resumingItemID = nil }
             do {
-                let continuation = try await readingHistory.continuation(for: item, account: username)
+                guard auth.sessionIdentity == identity else { return }
+                let continuation = try await readingHistory.continuation(for: item, account: identity.account)
+                guard auth.sessionIdentity == identity else { return }
                 if let keyboardRead {
                     keyboardRead(.online(continuation.novel, continuation.chapterIndex))
                 } else {
                     resumedTarget = continuation
                 }
             } catch {
+                guard auth.sessionIdentity == identity else { return }
                 resumeErrorMessage = error.localizedDescription
             }
         }

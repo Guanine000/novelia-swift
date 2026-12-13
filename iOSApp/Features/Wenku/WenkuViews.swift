@@ -1,6 +1,13 @@
 import SwiftUI
 
+// 同一查询或作品在不同登录周期内的收藏状态可能不同。
+private struct WenkuTaskKey: Equatable {
+    let value: String
+    let session: AccountSessionIdentity?
+}
+
 struct WenkuView: View {
+    @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var localLibrary: WenkuLocalLibraryStore
     @EnvironmentObject private var store: WenkuStore
     @State private var query = ""
@@ -85,7 +92,7 @@ struct WenkuView: View {
         .task {
             await localLibrary.refreshMissingMetadata()
         }
-        .task(id: query) {
+        .task(id: WenkuTaskKey(value: query, session: auth.sessionIdentity)) {
             guard !store.hasLoaded(query) else { return }
             do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
             await store.search(query)
@@ -152,7 +159,7 @@ struct WenkuFavoritesView: View {
                               rename: { try await store.renameFolder(id: $0, title: $1) },
                               delete: { try await store.deleteFolder(id: $0, account: auth.username) })
         }
-        .task(id: auth.username) { await store.refreshFavoritesIfNeeded(account: auth.username) }
+        .task(id: auth.sessionIdentity) { await store.refreshFavoritesIfNeeded(account: auth.username) }
     }
 }
 
@@ -496,7 +503,7 @@ struct WenkuDetailView: View {
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle(detail?.displayTitle ?? outline.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: outline.id) {
+        .task(id: WenkuTaskKey(value: outline.id, session: auth.sessionIdentity)) {
             await loadDetail()
         }
         .sheet(item: $downloadRequest) { request in
@@ -554,8 +561,9 @@ struct WenkuDetailView: View {
                 Spacer(minLength: 4)
                 Button {
                     NoveliaHaptics.light()
+                    guard let identity = auth.sessionIdentity else { auth.isLoginPresented = true; return }
                     Task {
-                        guard let account = auth.username else { auth.isLoginPresented = true; return }
+                        guard auth.sessionIdentity == identity else { return }
                         let target = WenkuNovelOutline(
                             id: detail.id,
                             title: detail.title,
@@ -564,12 +572,13 @@ struct WenkuDetailView: View {
                             favored: detail.favored
                         )
                         do {
-                            try await store.toggleFavorite(target, account: account)
+                            try await store.toggleFavorite(target, account: identity.account)
+                            guard auth.sessionIdentity == identity else { return }
                             let folder = store.favorites.first(where: { $0.id == detail.id })?.favored
                             self.detail = withFavorite(detail, folderID: folder)
                             favoriteError = nil
                         }
-                        catch { favoriteError = error.localizedDescription }
+                        catch { if auth.sessionIdentity == identity { favoriteError = error.localizedDescription } }
                     }
                 } label: {
                     Label(detail.favored == nil ? "收藏文库" : "已收藏", systemImage: detail.favored == nil ? "heart" : "heart.fill")
@@ -749,10 +758,19 @@ struct WenkuDetailView: View {
     }
 
     private func loadDetail() async {
+        let identity = auth.sessionIdentity
+        detail = nil
         isLoading = true
-        defer { isLoading = false }
-        do { detail = try await api.wenkuNovel(id: outline.id); error = nil }
-        catch { self.error = error.localizedDescription }
+        defer { if auth.sessionIdentity == identity { isLoading = false } }
+        do {
+            let loaded = try await api.wenkuNovel(id: outline.id)
+            guard !Task.isCancelled, auth.sessionIdentity == identity else { return }
+            detail = loaded
+            error = nil
+        } catch {
+            guard !Task.isCancelled, auth.sessionIdentity == identity else { return }
+            self.error = error.localizedDescription
+        }
     }
 
     private func withFavorite(_ old: WenkuNovelDetail, folderID: String?) -> WenkuNovelDetail {

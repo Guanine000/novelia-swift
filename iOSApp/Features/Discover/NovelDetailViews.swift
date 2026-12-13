@@ -450,7 +450,7 @@ struct NovelDetailView: View {
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .navigationTitle("作品详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(novel.id)|\(auth.username ?? "")") { await loadDetail() }
+        .task(id: DetailKey(book: novel.id, session: auth.sessionIdentity)) { await loadDetail() }
         .sheet(item: $downloadRequest) { requestedNovel in
             WebNovelDownloadSheet(
                 novel: requestedNovel,
@@ -482,15 +482,17 @@ struct NovelDetailView: View {
         .confirmationDialog("收藏到网页端", isPresented: $showCloudFavoriteOptions, titleVisibility: .visible) {
             ForEach(cloudFolders) { folder in
                 Button(folder.title) {
-                    guard let account = auth.username else { return }
+                    guard let identity = auth.sessionIdentity else { return }
                     isUpdatingFavorite = true
                     Task {
                         defer { isUpdatingFavorite = false }
+                        guard auth.sessionIdentity == identity else { return }
                         do {
-                            try await favorites.add(displayNovel, to: folder, account: account)
+                            try await favorites.add(displayNovel, to: folder, account: identity.account)
+                            guard auth.sessionIdentity == identity else { return }
                             displayNovel = displayNovel.settingCloudFavoriteFolder(folder.id)
                         }
-                        catch { presentFavoriteError(error) }
+                        catch { if auth.sessionIdentity == identity { presentFavoriteError(error) } }
                     }
                 }
             }
@@ -508,32 +510,45 @@ struct NovelDetailView: View {
         }
     }
 
+    private struct DetailKey: Equatable {
+        let book: String
+        let session: AccountSessionIdentity?
+    }
+
     @MainActor
     private func loadDetail() async {
+        let identity = auth.sessionIdentity
         let offlineStore = services.local.readerSettings.offlineChapters
         let offlineAccount = auth.offlineAccountScope
-        cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: novel.id, account: offlineAccount)
+        let ids = await offlineStore.cachedChapterIDs(bookID: novel.id, account: offlineAccount)
+        guard !Task.isCancelled, identity == auth.sessionIdentity else { return }
+        cachedChapterIDs = ids
 
         guard novel.isRemote, let providerId = novel.providerId, let novelId = novel.novelId else { return }
         let account = auth.username
         let api = services.api.history
         isLoadingDetail = true
         detailError = nil
-        defer { isLoadingDetail = false }
+        defer { if identity == auth.sessionIdentity { isLoadingDetail = false } }
         do {
             let detail = try await api.novelForContinuation(providerId: providerId, novelId: novelId)
-            guard !Task.isCancelled, auth.username == account else { return }
+            guard !Task.isCancelled, auth.sessionIdentity == identity else { return }
             displayNovel = detail.novel
             cloudLastReadChapterID = detail.lastReadChapterID
             isUsingOfflineCatalog = false
             favorites.updateStatus(from: detail.novel, account: account)
             try? await offlineStore.saveCatalog(detail.novel, account: offlineAccount)
-            cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: detail.novel.id, account: offlineAccount)
+            let chapters = await offlineStore.cachedChapterIDs(bookID: detail.novel.id, account: offlineAccount)
+            guard !Task.isCancelled, identity == auth.sessionIdentity else { return }
+            cachedChapterIDs = chapters
         } catch {
-            guard !Task.isCancelled else { return }
-            if let cached = await offlineStore.cachedCatalog(bookID: novel.id, account: offlineAccount) {
+            let cached = await offlineStore.cachedCatalog(bookID: novel.id, account: offlineAccount)
+            guard !Task.isCancelled, identity == auth.sessionIdentity else { return }
+            if let cached {
                 displayNovel = cached
-                cachedChapterIDs = await offlineStore.cachedChapterIDs(bookID: cached.id, account: offlineAccount)
+                let chapters = await offlineStore.cachedChapterIDs(bookID: cached.id, account: offlineAccount)
+                guard !Task.isCancelled, identity == auth.sessionIdentity else { return }
+                cachedChapterIDs = chapters
                 isUsingOfflineCatalog = true
                 detailError = nil
             } else if !displayNovel.chapters.isEmpty {
@@ -551,7 +566,7 @@ struct NovelDetailView: View {
     }
 
     private func favoriteTapped() {
-        guard let account = auth.username else {
+        guard let identity = auth.sessionIdentity else {
             auth.isLoginPresented = true
             return
         }
@@ -560,26 +575,30 @@ struct NovelDetailView: View {
             isUpdatingFavorite = true
             Task {
                 defer { isUpdatingFavorite = false }
+                guard auth.sessionIdentity == identity else { return }
                 do {
-                    try await favorites.remove(displayNovel, account: account)
+                    try await favorites.remove(displayNovel, account: identity.account)
+                    guard auth.sessionIdentity == identity else { return }
                     displayNovel = displayNovel.settingCloudFavoriteFolder(nil)
                 }
-                catch { presentFavoriteError(error) }
+                catch { if auth.sessionIdentity == identity { presentFavoriteError(error) } }
             }
             return
         }
         isUpdatingFavorite = true
         Task {
             defer { isUpdatingFavorite = false }
+            guard auth.sessionIdentity == identity else { return }
             do {
-                cloudFolders = try await favorites.folders(account: account)
-                guard auth.username == account else { return }
+                let loaded = try await favorites.folders(account: identity.account)
+                guard auth.sessionIdentity == identity else { return }
+                cloudFolders = loaded
                 if cloudFolders.isEmpty {
                     throw NoveliaFavoritesUIError.noFolders
                 }
                 showCloudFavoriteOptions = true
             } catch {
-                presentFavoriteError(error)
+                if auth.sessionIdentity == identity { presentFavoriteError(error) }
             }
         }
     }
