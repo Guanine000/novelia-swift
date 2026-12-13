@@ -241,6 +241,32 @@ enum LocalLibraryBackupService {
             return destination
         }
 
+        // 先把完整备份校验到当前任务的暂存目录，避免第二本损坏时第一本已经入库。
+        // 即使本地已有同 ID 书籍也要校验；后续合并复用已解压的文件。
+        guard meta.webBookCount == manifest.webBooks.count, meta.wenkuBookCount == manifest.wenkuBooks.count,
+              let assets = manifest.backupBookAssets() else { throw LocalBackupError.invalidArchive }
+        let entries = try await archive.entries()
+        let blobs = entries.filter { $0.path.hasPrefix("blobs/") && $0.path != "blobs/" }
+        guard Set(entries.map(\.path)).count == entries.count, meta.blobCount == blobs.count else {
+            throw LocalBackupError.invalidArchive
+        }
+        for asset in assets {
+            try Task.checkCancellation()
+            _ = try await ensureBlob(asset.hash, displayName: asset.filename)
+        }
+        for entry in blobs {
+            try Task.checkCancellation()
+            let hash = String(entry.path.dropFirst("blobs/".count))
+            _ = try await ensureBlob(hash, displayName: entry.path)
+        }
+        for (key, background) in manifest.backgrounds ?? [:] {
+            for hash in [background.portraitHash, background.landscapeHash].compactMap({ $0 }) {
+                let file = try await ensureBlob(hash, displayName: "background-\(key)")
+                guard local.isValidBackgroundImage(file) else { throw LocalBackupError.corruptBlob("background-\(key)") }
+            }
+        }
+        let validatedCharacters = try characters?.validated()
+        try Task.checkCancellation()
         var summary = LocalBackupSummary()
 
         // 1. 恢复缺失的网络小说与文库书籍；已存在的同版本文库书合并较新的编辑信息。
@@ -257,6 +283,7 @@ enum LocalLibraryBackupService {
                 guard WebDAVAsset.isSafeFilename(asset.filename) else { throw LocalBackupError.invalidArchive }
                 files[asset.filename] = try await ensureBlob(asset.hash, displayName: asset.filename)
             }
+            try Task.checkCancellation()
             try await web.restoreFromSync(item.record, files: files)
             summary.restoredBooks += 1
         }
@@ -287,10 +314,12 @@ enum LocalLibraryBackupService {
                 guard WebDAVAsset.isSafeFilename(asset.filename) else { throw LocalBackupError.invalidArchive }
                 files[asset.filename] = try await ensureBlob(asset.hash, displayName: asset.filename)
             }
+            try Task.checkCancellation()
             try await wenku.restoreFromSync(item.record, files: files)
             summary.restoredBooks += 1
         }
 
+        try Task.checkCancellation()
         // 2. 合并阅读进度、系列、书签、摘录、文字处理、TXT 分章与标签。
         progress("正在合并阅读进度与书签…")
         if !manifest.positions.isEmpty {
@@ -358,8 +387,7 @@ enum LocalLibraryBackupService {
         if let maps = webEPUBMaps, !maps.isEmpty {
             try local.applyWebEPUBMaps(maps)
         }
-        if let remoteChars = characters, let characterSync = local.characterSync {
-            let validated = try remoteChars.validated()
+        if let validated = validatedCharacters, let characterSync = local.characterSync {
             let current = try characterSync.characterSnapshot()
             let merged = try CharacterSyncState.merged(current, validated)
             for hash in merged.portraitHashes where characterSync.portraitFile(hash) == nil {

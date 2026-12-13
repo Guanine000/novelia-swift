@@ -538,7 +538,7 @@ WebDAV 请求使用 `reloadIgnoringLocalCacheData` 与 `Cache-Control: no-cache,
 - 自动同步状态（`webdav.autoSync.state.v1`）分清单内容与阅读时长两部分，各自记录指纹、成功时间与失败退避，成功后记录时间，但指纹仅按上述确认规则更新；内容失败时不再同步统计，统计失败不影响已完成的内容同步；进入背景时用后台时间完成，到期取消，依赖“清单最后写入”保证中断安全。
 - 执行失败或取消时，已传输文件不自动回滚。
 - 清单在流程末尾写入；标签、系列、书签、摘录与笔记、TXT 手工分章、背景和字体在清单写成功后才应用。单书简繁与文字替换以 `textProjections` 随书籍同步，按书键取较新的 `updatedAt`，只同步清单中本机 EPUB/TXT 的记录；单条记录超过编码体积上限时留在本机。摘录与笔记以 `annotations` 随书籍同步，按标注 ID 与 `updatedAt` 合并，远端记录先校验体积与范围，超出总量上限时保留最近更新。TXT 手工分章以 `txtChapterAdjustments` 随书籍同步，按文件 SHA-256 与 `updatedAt` 合并。应用远端记录后调用 `ReaderSettings.applyTextProjectionRecords`／`applySyncedTXTAdjustments` 并推进对应修订号，打开的阅读器按既有重排路径更新正文；标注经 `ReaderAnnotationStore.applySynced` 写回同一实例。书签套用必须持久化成功，失败时向调用方抛错，保留待重试状态；远端已提交的清单不回滚。
-- 本地整库备份与恢复位于 `iOSApp/Features/Sync/LocalLibraryBackup.swift`（设置页“同步 → 本地备份与恢复”）：复用 `LocalAppServices.syncLocalState`、`SyncBookLibrary`、`ReadingStatisticsSyncing` 与 `WebDAVManifest`，将全部本机书籍文件、进度、书签、摘录、TXT 手工分章、文字处理、系列、标签、背景、字体、网络小说映射、人物卡及阅读统计打包为单份 `.zip`（`backup-meta.json`、`manifest.json`、可选附加 JSON 与去重的 `blobs/<sha256>`）；恢复时先校验版本、安全文件名与全部 blob SHA-256，再执行非破坏性时间戳合并。备份不包含账号凭据、WebDAV 密码和 AI 密钥。
+- 本地整库备份与恢复位于 `iOSApp/Features/Sync/LocalLibraryBackup.swift`（设置页“同步 → 本地备份与恢复”）：复用 `LocalAppServices.syncLocalState`、`SyncBookLibrary`、`ReadingStatisticsSyncing` 与 `WebDAVManifest`，将全部本机书籍文件、进度、书签、摘录、TXT 手工分章、文字处理、系列、标签、背景、字体、网络小说映射、人物卡及阅读统计打包为单份 `.zip`（`backup-meta.json`、`manifest.json`、可选附加 JSON 与去重的 `blobs/<sha256>`）；恢复时先核对版本、计数、书籍 ID、主文件、文件名与全部归档 blob SHA-256，通过后复用暂存文件执行非破坏性时间戳合并。写入按书提交，中断后可重试，不提供整个书库的原子回滚。备份不包含账号凭据、WebDAV 密码和 AI 密钥。
 - 自动同步不逐个检查远端 blob；手动同步列目录并在本机仍有文件时补传缺失 blob，列目录不受支持时不补传。
 
 ## 网络、缓存与诊断约定

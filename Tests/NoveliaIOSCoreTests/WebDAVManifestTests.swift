@@ -77,3 +77,25 @@ final class WebDAVManifestTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(WebDAVAsset.self, from: JSONEncoder().encode(sized)), sized)
     }
 }
+
+extension WebDAVManifestTests {
+    func testBackupChecksEveryBookBeforeRestoringSharedBlobs() {
+        let first = LocalWenkuEPUB(id: UUID(), title: "甲", filename: "a.txt", addedAt: date(1))
+        let second = LocalWenkuEPUB(id: UUID(), title: "乙", filename: "b.txt", addedAt: date(2))
+        let hash = String(repeating: "a", count: 64)
+        let asset = WebDAVAsset(filename: first.filename, hash: hash)
+        var manifest = WebDAVManifest()
+        manifest.wenkuBooks = [.init(record: first, assets: [asset]),
+                               .init(record: second, assets: [.init(filename: second.filename, hash: hash)])]
+        XCTAssertEqual(manifest.backupBookAssets(), [asset])
+        // 即使内容哈希已见过，后一本书的文件名、主文件和身份也必须单独核对。
+        for invalid in [[asset], [], [.init(filename: "../b.txt", hash: hash)],
+                        [.init(filename: "b.txt", hash: "invalid")],
+                        [.init(filename: "b.txt", hash: hash), .init(filename: "b.txt", hash: hash)]] as [[WebDAVAsset]] {
+            manifest.wenkuBooks[1] = .init(record: second, assets: invalid)
+            XCTAssertNil(manifest.backupBookAssets())
+        }
+        manifest.wenkuBooks[1] = manifest.wenkuBooks[0]
+        XCTAssertNil(manifest.backupBookAssets())
+    }
+}

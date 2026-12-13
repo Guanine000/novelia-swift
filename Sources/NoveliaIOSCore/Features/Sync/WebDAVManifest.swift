@@ -253,3 +253,26 @@ struct CharacterSyncState: Codable, Equatable {
     }
     var portraitHashes: Set<String> { Set(portraits.values.compactMap { $0.value?.hash }) }
 }
+
+extension WebDAVManifest {
+    /// 整库 ZIP 共用同步清单，但必须在第一次入库前确认所有书籍都有唯一、可读取的主文件。
+    /// 本地文件名会在恢复时重建，不能据此合并不同书籍；相同内容则只校验一次。
+    func backupBookAssets() -> [WebDAVAsset]? {
+        guard Set(webBooks.map { $0.record.id }).count == webBooks.count,
+              Set(wenkuBooks.map { $0.record.id }).count == wenkuBooks.count else { return nil }
+        var seen = Set<String>()
+        var result: [WebDAVAsset] = []
+        func collect(_ assets: [WebDAVAsset], primary: String) -> Bool {
+            var names = Set<String>()
+            for asset in assets {
+                guard WebDAVAsset.isSafeFilename(asset.filename), names.insert(asset.filename).inserted,
+                      WebDAVAsset.isValidHash(asset.hash) else { return false }
+                if seen.insert(asset.hash).inserted { result.append(asset) }
+            }
+            return names.contains(primary)
+        }
+        for item in webBooks where !collect(item.assets, primary: item.record.fileFilename) { return nil }
+        for item in wenkuBooks where !collect(item.assets, primary: item.record.filename) { return nil }
+        return result
+    }
+}
