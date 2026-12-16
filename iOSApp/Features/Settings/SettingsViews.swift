@@ -5,7 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var forumAuth: ForumAuthStore
     @EnvironmentObject private var updates: NoveliaUpdateStore
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var settingsDeps: SettingsDependencies
     @EnvironmentObject private var readerSettings: ReaderSettings
     @EnvironmentObject private var statistics: ReadingStatisticsStore
     @EnvironmentObject private var webDAVSync: WebDAVSyncStore
@@ -58,7 +58,7 @@ struct SettingsView: View {
     }
 
     private var aiStatusText: String {
-        services.readingAI.configuration.isEnabled ? "已开启" : "未开启"
+        settingsDeps.readingAI.configuration.isEnabled ? "已开启" : "未开启"
     }
 
     private static func compactDuration(_ seconds: TimeInterval) -> String {
@@ -283,14 +283,14 @@ struct SettingsView: View {
             .buttonStyle(.plain)
 
             NavigationLink {
-                ReadingAISettingsView(store: services.readingAI)
+                ReadingAISettingsView(store: settingsDeps.readingAI)
             } label: {
                 MeQuickTile(
                     title: "AI 阅读辅助",
                     subtitle: aiStatusText,
                     systemImage: "sparkles",
                     tint: Color.indigo,
-                    highlightsSubtitle: services.readingAI.configuration.isEnabled
+                    highlightsSubtitle: settingsDeps.readingAI.configuration.isEnabled
                 )
             }
             .buttonStyle(.plain)
@@ -557,7 +557,7 @@ struct SettingsView: View {
     private var dataAndNetworkSection: some View {
         MeCardSection(title: "数据与连接") {
             NavigationLink {
-                ForumStrikesView(api: services.api.forum, isLoggedIn: forumAuth.username != nil)
+                ForumStrikesView(api: settingsDeps.forum, isLoggedIn: forumAuth.username != nil)
             } label: {
                 MeNavigationRow(
                     title: "处罚记录",
@@ -644,7 +644,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         MeCardSection(title: "关于与高级") {
-            if services.performsUpdateChecks {
+            if settingsDeps.performsUpdateChecks {
                 Button {
                     Task { await checkForUpdates() }
                 } label: {

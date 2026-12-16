@@ -3,7 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct NovelDetailView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var discoverDeps: DiscoverDependencies
+    @EnvironmentObject private var readerSettings: ReaderSettings
     @EnvironmentObject private var blocked: BlockedTagsStore
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var favorites: FavoritesStore
@@ -455,7 +456,7 @@ struct NovelDetailView: View {
             WebNovelDownloadSheet(
                 novel: requestedNovel,
                 availableSources: availableTranslationSources,
-                defaults: services.local.readerSettings.defaults
+                defaults: readerSettings.defaults
             )
         }
         .modifier(DetailToolbar(offline: offlineItem, favorite: favoriteItem))
@@ -498,7 +499,7 @@ struct NovelDetailView: View {
     @MainActor
     private func loadDetail() async {
         let identity = auth.sessionIdentity
-        let offlineStore = services.local.readerSettings.offlineChapters
+        let offlineStore = readerSettings.offlineChapters
         let offlineAccount = auth.offlineAccountScope
         let ids = await offlineStore.cachedChapterIDs(bookID: novel.id, account: offlineAccount)
         guard !Task.isCancelled, identity == auth.sessionIdentity else { return }
@@ -506,7 +507,7 @@ struct NovelDetailView: View {
 
         guard novel.isRemote, let providerId = novel.providerId, let novelId = novel.novelId else { return }
         let account = auth.username
-        let api = services.api.history
+        let api = discoverDeps.history
         isLoadingDetail = true
         detailError = nil
         defer { if identity == auth.sessionIdentity { isLoadingDetail = false } }

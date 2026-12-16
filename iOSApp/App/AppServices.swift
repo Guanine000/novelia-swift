@@ -21,6 +21,9 @@ final class AppServices: ObservableObject {
     let libraryDependencies: LibraryDependencies
     let communityDependencies: CommunityDependencies
     let syncDependencies: SyncDependencies
+    let discoverDependencies: DiscoverDependencies
+    let wenkuDependencies: WenkuDependencies
+    let settingsDependencies: SettingsDependencies
 
     init(configuration: APIConfiguration, api: APIServiceCollection,
          account: AccountAuthStore, forumAccount: ForumAuthStore, local: LocalAppServices? = nil,
@@ -57,6 +60,21 @@ final class AppServices: ObservableObject {
         syncDependencies = SyncDependencies(
             localState: self.local.syncLocalState,
             statistics: self.local.statistics
+        )
+        discoverDependencies = DiscoverDependencies(
+            catalog: api.catalog,
+            wenku: api.wenku,
+            history: api.history,
+            bookComments: api.bookComments
+        )
+        wenkuDependencies = WenkuDependencies(
+            wenku: api.wenku,
+            downloads: api.downloads
+        )
+        settingsDependencies = SettingsDependencies(
+            readingAI: self.readingAI,
+            forum: api.forum,
+            performsUpdateChecks: performsUpdateChecks
         )
     }
 

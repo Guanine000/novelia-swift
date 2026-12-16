@@ -13,7 +13,8 @@ struct AboutAndDiagnosticsView: View {
     private var paginationEngine: ReaderEnginePolicy.Engine {
         policy.engine(for: .epub, paged: true, prefersReadium: epubUsesReadium)
     }
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var settingsDeps: SettingsDependencies
+    @EnvironmentObject private var webDAVSync: WebDAVSyncStore
     @State private var isExportingLogs = false
     @State private var isShowingLogShare = false
     @State private var logFileURL: URL?
@@ -148,10 +149,10 @@ struct AboutAndDiagnosticsView: View {
         guard !isExportingLogs else { return }
         isExportingLogs = true
         let readerEngine = policy.paginationDiagnostic(prefersReadium: epubUsesReadium)
-        let aiConfig = services.readingAI.configuration
+        let aiConfig = settingsDeps.readingAI.configuration
         let summary = ApplicationLogExporter.EnvironmentSummary(
             readerEngine: readerEngine,
-            webDAVEnabled: services.local.sync.isEnabled,
+            webDAVEnabled: webDAVSync.isEnabled,
             echEnabled: echEnabled,
             aiEnabled: aiConfig.isEnabled,
             aiFormat: aiConfig.requestFormat.rawValue

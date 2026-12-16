@@ -14,16 +14,10 @@ def violations(root=ROOT):
          "Domain must not depend on UI, composition or concrete API clients"),
         ("Sources/NoveliaIOSCore/Infrastructure", r"\b(?:SwiftUI|AppServices|RootView)\b",
          "API infrastructure must not depend on UI or App composition"),
-        ("iOSApp/Features", r"\b(?:NoveliaAPIClient|ForumAPIClient)\b",
-         "Features must consume Domain service contracts"),
-        ("iOSApp/Features/Reader", r"\b(?:WebDAVSyncStore|ReadingStatisticsStore|AppServices)\b",
+        ("iOSApp/Features", r"\b(?:NoveliaAPIClient|ForumAPIClient|AppServices)\b",
+         "Features must consume feature-scoped dependencies and Domain contracts, never concrete API clients or full AppServices"),
+        ("iOSApp/Features/Reader", r"\b(?:WebDAVSyncStore|ReadingStatisticsStore)\b",
          "Readers must use ReaderDependencies, progress and activity contracts"),
-        ("iOSApp/Features/Library", r"\bAppServices\b",
-         "Library features must use LibraryDependencies instead of full AppServices"),
-        ("iOSApp/Features/Community", r"\bAppServices\b",
-         "Community features must use CommunityDependencies instead of full AppServices"),
-        ("iOSApp/Features/Sync", r"\bAppServices\b",
-         "Sync features must use SyncDependencies instead of full AppServices"),
     ]
     for folder, pattern, reason in rules:
         for path in sorted((root / folder).rglob("*.swift")):

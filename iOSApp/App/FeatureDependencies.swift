@@ -76,3 +76,54 @@ final class SyncDependencies: ObservableObject {
         self.statistics = statistics
     }
 }
+
+@MainActor
+final class DiscoverDependencies: ObservableObject {
+    let catalog: any NovelCatalogService
+    let wenku: any WenkuCatalogService
+    let history: any ReadingHistoryService
+    let bookComments: any BookCommentsService
+
+    init(
+        catalog: any NovelCatalogService,
+        wenku: any WenkuCatalogService,
+        history: any ReadingHistoryService,
+        bookComments: any BookCommentsService
+    ) {
+        self.catalog = catalog
+        self.wenku = wenku
+        self.history = history
+        self.bookComments = bookComments
+    }
+}
+
+@MainActor
+final class WenkuDependencies: ObservableObject {
+    let wenku: any WenkuCatalogService
+    let downloads: any NovelDownloadService
+
+    init(
+        wenku: any WenkuCatalogService,
+        downloads: any NovelDownloadService
+    ) {
+        self.wenku = wenku
+        self.downloads = downloads
+    }
+}
+
+@MainActor
+final class SettingsDependencies: ObservableObject {
+    let readingAI: ReadingAIStore
+    let forum: any ForumService
+    let performsUpdateChecks: Bool
+
+    init(
+        readingAI: ReadingAIStore,
+        forum: any ForumService,
+        performsUpdateChecks: Bool
+    ) {
+        self.readingAI = readingAI
+        self.forum = forum
+        self.performsUpdateChecks = performsUpdateChecks
+    }
+}

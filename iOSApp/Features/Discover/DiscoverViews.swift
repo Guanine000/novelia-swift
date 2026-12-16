@@ -230,13 +230,13 @@ struct PageNavigator: View {
 }
 
 struct DiscoverView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var discoverDeps: DiscoverDependencies
     var initialQuery: String = ""
     var showsNavigationBar = false
     var embedded = false
     var body: some View {
         DiscoverContentView(initialQuery: initialQuery, showsNavigationBar: showsNavigationBar,
-                            embedded: embedded, api: services.api.catalog, wenku: services.api.wenku)
+                            embedded: embedded, api: discoverDeps.catalog, wenku: discoverDeps.wenku)
     }
 }
 
@@ -750,8 +750,8 @@ private extension NovelCatalogFilter.Sort {
 }
 
 private struct RankingView: View {
-    @EnvironmentObject private var services: AppServices
-    var body: some View { RankingContentView(api: services.api.catalog) }
+    @EnvironmentObject private var discoverDeps: DiscoverDependencies
+    var body: some View { RankingContentView(api: discoverDeps.catalog) }
 }
 
 private struct RankingContentView: View {
@@ -850,10 +850,10 @@ private struct RankingContentView: View {
 }
 
 struct TagSearchResultsView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var discoverDeps: DiscoverDependencies
     let tag: String
     var body: some View {
-        TagSearchContentView(tag: tag, api: services.api.catalog, wenku: services.api.wenku)
+        TagSearchContentView(tag: tag, api: discoverDeps.catalog, wenku: discoverDeps.wenku)
     }
 }
 

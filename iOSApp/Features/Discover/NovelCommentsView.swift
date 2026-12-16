@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct NovelCommentsView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var discoverDeps: DiscoverDependencies
     @EnvironmentObject private var auth: AccountAuthStore
     let title: String
     let subjectKey: String
@@ -299,7 +299,7 @@ struct NovelCommentsView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let api = services.api.bookComments
+            let api = discoverDeps.bookComments
             let result = try await api.novelComments(subjectKey: subjectKey, page: targetPage, pageSize: pageSize)
             commentPage = result
             page = targetPage
@@ -319,7 +319,7 @@ struct NovelCommentsView: View {
         isSending = true
         defer { isSending = false }
         do {
-            let api = services.api.bookComments
+            let api = discoverDeps.bookComments
             let wasEditing = editing != nil
             let wasReplying = replyTarget != nil
             if let editing {
@@ -346,7 +346,7 @@ struct NovelCommentsView: View {
         guard loadingReplyIDs.insert(comment.id).inserted else { return }
         defer { loadingReplyIDs.remove(comment.id) }
         do {
-            let api = services.api.bookComments
+            let api = discoverDeps.bookComments
             var paging = replyPaging[comment.id] ?? ReplyPaging()
             let result = try await api.novelCommentReplies(
                 subjectKey: subjectKey,
@@ -460,7 +460,7 @@ struct NovelCommentsView: View {
         pendingDelete = nil
         guard canModify(comment) else { sendError = "评论删除时限已过。"; return }
         do {
-            try await services.api.bookComments.deleteNovelComment(id: comment.id)
+            try await discoverDeps.bookComments.deleteNovelComment(id: comment.id)
             extraReplies.removeAll()
             replyPaging.removeAll()
             await loadComments(page: page)
@@ -471,7 +471,7 @@ struct NovelCommentsView: View {
     private func block(_ comment: NoveliaComment) async {
         pendingBlock = nil
         do {
-            try await services.api.bookComments.setNovelCommentAuthorBlocked(userID: comment.authorId, blocked: true)
+            try await discoverDeps.bookComments.setNovelCommentAuthorBlocked(userID: comment.authorId, blocked: true)
             hiddenAuthors.insert(comment.authorId)
             await loadComments(page: page)
         } catch { sendError = error.localizedDescription }

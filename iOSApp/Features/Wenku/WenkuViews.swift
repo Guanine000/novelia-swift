@@ -403,8 +403,9 @@ struct WenkuDetailView: View {
     @State private var downloadRequest: WenkuDownloadRequest?
     @State private var favoriteError: String?
 
-    @EnvironmentObject private var services: AppServices
-    private var api: any WenkuCatalogService { services.api.wenku }
+    @EnvironmentObject private var wenkuDeps: WenkuDependencies
+    @EnvironmentObject private var readerSettings: ReaderSettings
+    private var api: any WenkuCatalogService { wenkuDeps.wenku }
 
     var body: some View {
         Group {
@@ -510,7 +511,7 @@ struct WenkuDetailView: View {
             WenkuDownloadSheet(
                 detail: request.detail,
                 volume: request.volume,
-                defaults: services.local.readerSettings.defaults
+                defaults: readerSettings.defaults
             )
             .environmentObject(localLibrary)
         }
@@ -828,8 +829,8 @@ private struct WenkuDownloadSheet: View {
     @State private var translationsMode: WenkuTranslationsMode = .priority
     @StateObject private var intake = DownloadedEPUBIntake()
 
-    @EnvironmentObject private var services: AppServices
-    private var api: any NovelDownloadService { services.api.downloads }
+    @EnvironmentObject private var wenkuDeps: WenkuDependencies
+    private var api: any NovelDownloadService { wenkuDeps.downloads }
     private var downloadKey: String { "\(detail.id)/\(volume.volumeId)" }
     private var isDownloading: Bool { localLibrary.activeDownloadKeys.contains(downloadKey) }
     private var errorMessage: String? { localLibrary.downloadErrors[downloadKey] }
