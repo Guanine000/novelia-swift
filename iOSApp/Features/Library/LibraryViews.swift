@@ -62,6 +62,8 @@ struct LibraryView: View {
     @AppStorage("library.booksLayout") private var booksLayout: LibraryBooksLayout = .list
     /// 阅读状态筛选；首次默认选中「在读」，之后记住上次选择。
     @AppStorage("library.readingStatusFilter") private var statusFilter: LibraryBookStatusFilter = .reading
+    /// 书库顶栏书架模式：本地书库 / 网络小说，记住上次选择。
+    @AppStorage("library.shelfMode") private var shelfMode: LibraryShelfMode = .local
 
     private var allBooks: [LibraryBook] {
         // 只给哈希／孤立状态清理完整书库，不能把尚未读取的另一库误判为已删除。
@@ -149,6 +151,33 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        Group {
+            if shelfMode == .webNovel {
+                WebNovelBookshelfView(shelfMode: $shelfMode)
+                    .onReceive(libraryDeps.speechHandoff.$openRequest) { request in
+                        guard let request else { return }
+                        if case .online = request.route {
+                            openSpeechBook(request)
+                        } else {
+                            shelfMode = .local
+                        }
+                    }
+                    .onValueChange(of: incomingDocuments.pending) { _, pending in
+                        if !pending.isEmpty { shelfMode = .local }
+                    }
+                    .compatNavigationDestination(item: $onlineSpeechTarget) { request in
+                        if case .online(let novel) = request.route {
+                            ReaderView(novel: novel, startingAt: libraryDeps.speechHandoff.pendingResume?.chapterIndex ?? 0)
+                        }
+                    }
+            } else {
+                localLibraryBody
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localLibraryBody: some View {
         let sourceBooks = allBooks
         let sourceFiltered = state.displayBooks(from: sourceBooks).filter { sourceFilter.includes(isWenku: $0.isWenku) }
         let isActiveSearch = isSearching && !LibraryOrganizer.normalized(query).isEmpty
@@ -175,9 +204,8 @@ struct LibraryView: View {
             .compatScrollDismissesKeyboardInteractively()
             .safeAreaInset(edge: .top) { searchBar }
             .background(NoveliaStyle.paper.ignoresSafeArea())
-            .navigationTitle("书库")
-            // 搜索时改为行内标题，避免大标题区域在搜索栏上方留下空白。
-            .navigationBarTitleDisplayMode(isSearching ? .inline : .large)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .modifier(ExclusiveToolbar(
                 useFirst: bookActions.isSelecting,
                 first: LibrarySelectionToolbar(books: sortedSelectable, actions: bookActions),
@@ -328,6 +356,12 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func libraryListContent(sourceBooks: [LibraryBook], sourceFiltered: [LibraryBook], books: [LibraryBook], ungrouped: [LibraryBook], sortedSelectable: [LibraryBook], isActiveSearch: Bool) -> some View {
+        if !isSearching && !bookActions.isSelecting {
+            LibraryShelfSwitcherMenu(mode: $shelfMode)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+                .libraryListRow()
+        }
         if shelfUpdates.isChecking || shelfUpdates.isBannerVisible {
             LibraryShelfUpdateBanner(store: shelfUpdates) {
                 shelfUpdates.isShowingDetails = true

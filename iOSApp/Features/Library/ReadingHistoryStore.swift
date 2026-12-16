@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 final class ReadingHistoryStore: ObservableObject {
     @Published private(set) var items: [NoveliaCloudReadingHistoryItem] = []
+    /// 当前账号作用域下的本机实际阅读记录，仅在阅读器真正展示/加载章节时写入。
+    @Published private(set) var localRecords: [WebNovelLocalReadRecord] = []
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingMore = false
     @Published private(set) var canLoadMore = false
@@ -16,6 +18,8 @@ final class ReadingHistoryStore: ObservableObject {
     private let session: any AccountSessionProviding
     private let defaults: UserDefaults
     private var activeSession: AccountSessionIdentity?
+    private var activeLocalScope = "anonymous"
+    private var loadedAccount: String?
     private var refreshGeneration = RequestGeneration()
     private var nextPage = 0
     // 暂停只阻止上报，清空和删除还会使列表读取失效。两者不能共用一次刷新代次。
@@ -29,13 +33,19 @@ final class ReadingHistoryStore: ObservableObject {
         self.api = api
         self.session = session
         self.defaults = defaults
+        self.localRecords = cachedLocalRecords(for: "anonymous")
     }
 
     // 切换账号时也可能没有打开历史页。会话代次区分退出后重新登录的同名账号。
     func syncAccount(_ account: String?) {
         let identity = account.flatMap { session.identity(for: $0) }
-        guard activeSession != identity else { return }
+        let scope = Self.localScope(for: identity?.account)
+        let sessionChanged = activeSession != identity
+        let scopeChanged = activeLocalScope != scope
+        guard sessionChanged || scopeChanged else { return }
         activeSession = identity
+        activeLocalScope = scope
+        loadedAccount = nil
         recordGeneration += 1
         pauseGeneration += 1
         pauseKnown = false
@@ -43,8 +53,22 @@ final class ReadingHistoryStore: ObservableObject {
         isPaused = false
         invalidateReads()
         items = identity.map { cachedItems(for: $0.account) } ?? []
+        localRecords = cachedLocalRecords(for: scope)
         canLoadMore = false
         nextPage = 0
+    }
+
+    /// 书架按需刷新：同账号已成功加载时直接复用，避免切换分页重复请求。
+    func refreshIfNeeded(account: String?) async {
+        guard let account, !account.isEmpty else {
+            syncAccount(nil)
+            return
+        }
+        syncAccount(account)
+        if loadedAccount == account, errorMessage == nil {
+            return
+        }
+        await refresh(account: account)
     }
 
     private func invalidateReads() {
@@ -81,6 +105,7 @@ final class ReadingHistoryStore: ObservableObject {
             items = deduplicated(fetched)
             nextPage = 1
             canLoadMore = fetched.count == 20
+            loadedAccount = account
             saveCache(items, for: account)
         } catch {
             guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
@@ -145,6 +170,9 @@ final class ReadingHistoryStore: ObservableObject {
         canLoadMore = false
         nextPage = 0
         saveCache([], for: account)
+        let scope = Self.localScope(for: account)
+        saveLocalRecords([], for: scope)
+        if activeLocalScope == scope { localRecords = [] }
     }
 
     func delete(_ item: NoveliaCloudReadingHistoryItem, account: String) async throws {
@@ -160,6 +188,45 @@ final class ReadingHistoryStore: ObservableObject {
         recordGeneration += 1
         items.removeAll { $0.id == item.id }
         saveCache(items, for: account)
+        deleteLocalRecord(novelID: item.novel.id, accountScope: Self.localScope(for: account))
+    }
+
+    /// 仅在阅读器真正展示/加载章节时调用，按账号作用域保存最近实际阅读位置，绝不串号。
+    func recordLocalRead(
+        novel: Novel,
+        chapterID: String,
+        chapterIndex: Int,
+        chapterTitle: String?,
+        accountScope: String,
+        readAt: Date = Date()
+    ) {
+        guard !novel.id.isEmpty, !chapterID.isEmpty, chapterIndex >= 0 else { return }
+        let record = WebNovelLocalReadRecord(
+            novel: WebNovelBookshelfLogic.compactNovel(novel),
+            chapterID: chapterID,
+            chapterIndex: chapterIndex,
+            chapterTitle: chapterTitle?.isEmpty == true ? nil : chapterTitle,
+            readAt: readAt
+        )
+        var existing = accountScope == activeLocalScope ? localRecords : cachedLocalRecords(for: accountScope)
+        existing.removeAll { $0.novel.id == record.novel.id }
+        existing.insert(record, at: 0)
+        if existing.count > 200 {
+            existing = Array(existing.prefix(200))
+        }
+        saveLocalRecords(existing, for: accountScope)
+        if accountScope == activeLocalScope {
+            localRecords = existing
+        }
+    }
+
+    func deleteLocalRecord(novelID: String, accountScope: String) {
+        var existing = accountScope == activeLocalScope ? localRecords : cachedLocalRecords(for: accountScope)
+        existing.removeAll { $0.novel.id == novelID }
+        saveLocalRecords(existing, for: accountScope)
+        if accountScope == activeLocalScope {
+            localRecords = existing
+        }
     }
 
     func recordRead(novel: Novel, chapterId: String, account: String?) async {
@@ -225,7 +292,13 @@ final class ReadingHistoryStore: ObservableObject {
         return api
     }
 
+    private static func localScope(for account: String?) -> String {
+        guard let account, !account.isEmpty else { return "anonymous" }
+        return "account:" + account
+    }
+
     private func cacheKey(for account: String) -> String { "cloudReadingHistory.v1.\(account)" }
+    private func localReadCacheKey(for scope: String) -> String { "localWebReadHistory.v1.\(scope)" }
 
     private func cachedItems(for account: String) -> [NoveliaCloudReadingHistoryItem] {
         guard let data = defaults.data(forKey: cacheKey(for: account)),
@@ -236,6 +309,17 @@ final class ReadingHistoryStore: ObservableObject {
     private func saveCache(_ items: [NoveliaCloudReadingHistoryItem], for account: String) {
         guard let data = try? JSONEncoder().encode(items) else { return }
         defaults.set(data, forKey: cacheKey(for: account))
+    }
+
+    private func cachedLocalRecords(for scope: String) -> [WebNovelLocalReadRecord] {
+        guard let data = defaults.data(forKey: localReadCacheKey(for: scope)),
+              let saved = try? JSONDecoder().decode([WebNovelLocalReadRecord].self, from: data) else { return [] }
+        return saved
+    }
+
+    private func saveLocalRecords(_ records: [WebNovelLocalReadRecord], for scope: String) {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        defaults.set(data, forKey: localReadCacheKey(for: scope))
     }
 
     private func deduplicated(_ items: [NoveliaCloudReadingHistoryItem]) -> [NoveliaCloudReadingHistoryItem] {

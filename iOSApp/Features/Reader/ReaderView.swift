@@ -439,6 +439,13 @@ struct ReaderView: View {
                 guard await loadChapter(refresh: refresh, loadToken: loadToken),
                       !Task.isCancelled,
                       onlineSession.completeScrollLoad(loadToken) else { return }
+                readingHistory.recordLocalRead(
+                    novel: novel,
+                    chapterID: chapterID,
+                    chapterIndex: chapterIndex,
+                    chapterTitle: chapter.title,
+                    accountScope: auth.offlineAccountScope
+                )
                 await readingHistory.recordRead(novel: novel, chapterId: chapterID, account: auth.username)
             }
         }
@@ -1220,7 +1227,16 @@ private struct OnlinePagedReader: View {
             let history = readingHistory
             let currentNovel = novel
             let account = auth.username
+            let accountScope = auth.offlineAccountScope
+            let chapterTitle = currentNovel.chapters.indices.contains(unit) ? currentNovel.chapters[unit].title : nil
             reportHistory = {
+                history.recordLocalRead(
+                    novel: currentNovel,
+                    chapterID: chapterID,
+                    chapterIndex: unit,
+                    chapterTitle: chapterTitle,
+                    accountScope: accountScope
+                )
                 await history.recordRead(novel: currentNovel, chapterId: chapterID, account: account)
             }
         } else {

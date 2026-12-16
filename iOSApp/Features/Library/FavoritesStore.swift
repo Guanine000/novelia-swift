@@ -65,7 +65,7 @@ final class FavoritesStore: ObservableObject {
             return
         }
         novels = cachedNovels(for: account)
-        folders = []
+        folders = cachedFolders(for: account)
     }
 
     /// 收藏页按需加载：同账号已成功加载时直接复用当前结果，避免重复全量请求。
@@ -148,6 +148,7 @@ final class FavoritesStore: ObservableObject {
                 self.canLoadMore = targetFolderID != nil && batch.count >= 20
                 self.loadedAccount = account
                 self.saveCache(self.novels, for: account)
+                self.saveFoldersCache(self.folders, for: account)
             } catch is CancellationError {
                 return
             } catch {
@@ -195,6 +196,7 @@ final class FavoritesStore: ObservableObject {
         let loaded = try await service(for: account).cloudFavoriteFolders()
         guard session.matchesSession(identity) else { throw CancellationError() }
         folders = loaded
+        saveFoldersCache(loaded, for: account)
         return loaded
     }
 
@@ -204,6 +206,7 @@ final class FavoritesStore: ObservableObject {
         let id = try await service(for: account).createCloudFavoriteFolder(title: title)
         guard session.matchesSession(identity) else { return }
         folders.append(NoveliaCloudFolder(id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
+        saveFoldersCache(folders, for: account)
         errorMessage = nil
     }
 
@@ -213,6 +216,7 @@ final class FavoritesStore: ObservableObject {
         guard session.matchesSession(identity) else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         folders = folders.map { $0.id == id ? NoveliaCloudFolder(id: id, title: trimmed) : $0 }
+        saveFoldersCache(folders, for: account)
         errorMessage = nil
     }
 
@@ -221,6 +225,7 @@ final class FavoritesStore: ObservableObject {
         try await service(for: account).deleteCloudFavoriteFolder(id: id)
         guard session.matchesSession(identity) else { return }
         folders.removeAll { $0.id == id }
+        saveFoldersCache(folders, for: account)
         await refresh(account: account)
     }
 
@@ -287,9 +292,19 @@ final class FavoritesStore: ObservableObject {
         "cloudFavorites.v1.\(account)"
     }
 
+    private func foldersCacheKey(for account: String) -> String {
+        "cloudFavoriteFolders.v1.\(account)"
+    }
+
     private func cachedNovels(for account: String) -> [Novel] {
         guard let data = defaults.data(forKey: cacheKey(for: account)),
               let saved = try? JSONDecoder().decode([Novel].self, from: data) else { return [] }
+        return saved
+    }
+
+    private func cachedFolders(for account: String) -> [NoveliaCloudFolder] {
+        guard let data = defaults.data(forKey: foldersCacheKey(for: account)),
+              let saved = try? JSONDecoder().decode([NoveliaCloudFolder].self, from: data) else { return [] }
         return saved
     }
 
@@ -298,6 +313,11 @@ final class FavoritesStore: ObservableObject {
             compact($0, folderID: $0.cloudFavoriteFolderID ?? "")
         }) else { return }
         defaults.set(data, forKey: cacheKey(for: account))
+    }
+
+    private func saveFoldersCache(_ folders: [NoveliaCloudFolder], for account: String) {
+        guard let data = try? JSONEncoder().encode(folders) else { return }
+        defaults.set(data, forKey: foldersCacheKey(for: account))
     }
 
     private func compact(_ novel: Novel, folderID: String) -> Novel {

@@ -917,3 +917,11 @@ EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `
 人物资料生成以“阅读助手”对话面板展示：用户范围请求、真实章节处理事件、运行状态及结果摘要按顺序呈现；支持暂停、继续更新、查看人物卡和关闭自动跟随。原始回复片段折叠在运行详情中。仅展示最近一轮内存记录，不新增模型请求或自由聊天接口。
 
 阅读助手同时流式展示 AI 实际回复：结构化人物提取中已完整收到的人名和描述直接投影为消息，保留原文，不额外概括；未闭合字段等待后续数据，原始回复可展开。已接收回复不代表事实已核验。按本轮会话隔离，完成及暂停后仍可查看；最多16条/4 MiB，仅内存保留，退出进程即清空，不进入日志、偏好或同步。
+
+### 网络小说书架（第一版）
+
+`Sources/NoveliaIOSCore/Features/Library/WebNovelBookshelf.swift` 与 `iOSApp/Features/Library/WebNovelBookshelfView.swift` 在不突破 5.1 窄依赖边界（`LibraryDependencies`）的前提下，在「书库」Tab 顶栏提供「本地书库⌄ / 网络小说⌄」切换并记住上次选择（`library.shelfMode`），保留原有本地书库布局与「发现」入口不变。
+
+- **单一数据源与账号隔离**：收藏复用 `FavoritesStore`（新增按账号缓存文件夹列表，不改服务端收藏顺序）；阅读历史复用 `ReadingHistoryStore`（新增按 `offlineAccountScope` 隔离的 `localRecords`，仅在 `ReaderView` 实际加载/展示章节时写入，不把打开详情或预加载计作实际阅读，不修改 WebDAV 同步格式）；离线缓存复用 `ReaderSettings.offlineChapters`（新增 `catalogSnapshots(account:)` 与 `cachedChapter(entryID:account:)` 以便列出仅缓存目录快照和无快照散章，清理缓存不影响阅读历史、进度与书签）。
+- **离线直显与续读保护**：`WebNovelBookshelfLogic` 负责按稳定作品 ID 固定文字封面配色、按实际阅读时间排序收藏、选取唯一「继续阅读」横卡候选（允许未收藏作品；无记录时不留空卡）、聚合已缓存目录/章节并区分「断网无法加载」与「确实为空」。离线且续读目标章未缓存时，明确提示并允许用户手动选择本机已缓存章节，绝不自动跳章或改写进度。
+- **验证**：`WebNovelBookshelfTests` 覆盖排序、续读候选、缓存聚合、离线续读保护、空状态区分、跨账号隔离与清理缓存保留进度/书签；`scripts/test_service_consumers.py`、`scripts/check_architecture_boundaries.py` 与双目标编译同步校验。

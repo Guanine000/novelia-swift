@@ -237,17 +237,41 @@ actor OnlineChapterOfflineStore {
         )
     }
 
+    /// 列出指定账号在 `catalogs/` 下实际保存的全部作品目录快照（不含无快照的散章），按保存时间倒序。
+    func catalogSnapshots(account: String) -> [CatalogSnapshot] {
+        guard FileManager.default.fileExists(atPath: catalogsDirectory.path),
+              let files = try? FileManager.default.contentsOfDirectory(at: catalogsDirectory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var snapshots: [CatalogSnapshot] = []
+        let decoder = JSONDecoder()
+        for url in files where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? decoder.decode(CatalogSnapshot.self, from: data),
+                  snapshot.account == account else { continue }
+            snapshots.append(snapshot)
+        }
+        return snapshots.sorted { $0.savedAt > $1.savedAt }
+    }
+
     func cachedChapterIDs(bookID: String, account: String) -> Set<String> {
         guard let index = try? loadIndexIfNeeded() else { return [] }
         return Set(index.values.lazy.filter { $0.account == account && $0.bookID == bookID }.map(\.chapterID))
     }
-    /// 返回指定账号的离线章节轻量清单（仅含元数据与字节数，不含章节正文；读正文请调用 `cached`/`chapter`）。
+    /// 返回指定账号的离线章节轻量清单（仅含元数据与字节数，不含章节正文；读正文请调用 `cached`/`cachedChapter`/`chapter`）。
     func entries(account: String) throws -> [Entry] {
         let index = try loadIndexIfNeeded()
         return index.values
             .filter { $0.account == account }
             .map { $0.toLightweightEntry() }
             .sorted { $0.savedAt > $1.savedAt }
+    }
+    /// 按单章缓存条目 ID 读取正文，供无目录快照但有本机章节的场景直接打开离线正文。
+    func cachedChapter(entryID: String, account: String) -> NovelChapter? {
+        guard let data = try? Data(contentsOf: path(entryID)),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              entry.account == account else { return nil }
+        return entry.chapter
     }
     func cached(book: Novel, chapter: String, account: String) -> NovelChapter? {
         guard let data = try? Data(contentsOf: path(identity(book: book, chapter: chapter, account: account))),

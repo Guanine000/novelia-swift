@@ -19,7 +19,7 @@ code = '\n'.join((root / layout[name]).read_text() for name in [
     'APIConfiguration.swift', 'Novel.swift', 'WenkuNovel.swift',
     'NoveliaAPIClient.swift', 'NoveliaAPISessionAndDTOs.swift', 'ForumAPIClient.swift', 'APIServices.swift', 'NoveliaServices.swift'])
 code += '\n' + '\n'.join((root / layout[name]).read_text() for name in [
-    'RequestGeneration.swift', 'DiscoverStore.swift', 'FavoritesStore.swift', 'ReadingHistoryStore.swift'])
+    'RequestGeneration.swift', 'DiscoverStore.swift', 'FavoritesStore.swift', 'WebNovelBookshelf.swift', 'ReadingHistoryStore.swift'])
 forum = (root / layout['ForumStore.swift']).read_text()
 code += '\n' + forum[forum.index('@MainActor\nfinal class ForumStore'):]
 wenku = (root / layout['WenkuStore.swift']).read_text()
