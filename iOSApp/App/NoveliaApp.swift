@@ -480,6 +480,10 @@ struct RootView: View {
         // 重建整棵 TabView 让全部界面立即跟随（tab 选择状态在本视图上，不受影响）。
         .id(paperStyleRaw)
         .environmentObject(services)
+        .environmentObject(services.readerDependencies)
+        .environmentObject(services.libraryDependencies)
+        .environmentObject(services.communityDependencies)
+        .environmentObject(services.syncDependencies)
         .environmentObject(services.local.readerSettings)
         .environmentObject(services.local.readerSettings.offlineChapterBatch)
         .environmentObject(services.local.library)
@@ -563,6 +567,7 @@ struct RootView: View {
                 EPUBReaderHost(initialURL: nil)
             }
             .environmentObject(services)
+            .environmentObject(services.readerDependencies)
             .environment(\.speechHandoff, services.speechHandoff)
             .environmentObject(services.local.readerSettings)
             .environmentObject(services.local.readerSettings.offlineChapterBatch)

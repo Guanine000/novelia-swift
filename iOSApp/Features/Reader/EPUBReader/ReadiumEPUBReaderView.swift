@@ -22,7 +22,7 @@ struct ReadiumEPUBReaderView: View {
 }
 
 private struct ReadiumEPUBReaderViewContent: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @Environment(\.speechBookRoute) private var bookRoute
     @Environment(\.speechHandoff) private var speechHandoff
     @Environment(\.libraryReaderContext) private var libraryReaderContext
@@ -179,7 +179,7 @@ private struct ReadiumEPUBReaderViewContent: View {
             model.onCenterTap = { withAnimation(.easeInOut(duration: 0.15)) { showChrome.toggle() } }
         }
         .task {
-            model.speechSelection = services.speech
+            model.speechSelection = readerDeps.speech
             if let textBook { await model.open(textBook: textBook, systemIsDark: colorScheme == .dark) }
             else if let bookURL { await model.open(url: bookURL, systemIsDark: colorScheme == .dark) }
         }

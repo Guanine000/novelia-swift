@@ -166,6 +166,7 @@
 		F8A000000000000000000001 /* APIConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000001 /* APIConfiguration.swift */; };
 		F8A000000000000000000002 /* APIServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000002 /* APIServices.swift */; };
 		F8A000000000000000000003 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000003 /* AppServices.swift */; };
+		A50100000000000000000001 /* FeatureDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50100000000000000000002 /* FeatureDependencies.swift */; };
 		F9A000000000000000000001 /* LocalServiceContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B000000000000000000001 /* LocalServiceContracts.swift */; };
 		F9A000000000000000000002 /* ReadingPositionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B000000000000000000002 /* ReadingPositionStore.swift */; };
 		F9A000000000000000000003 /* TXTReadingPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B000000000000000000003 /* TXTReadingPosition.swift */; };
@@ -214,6 +215,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F00000000000000000010 /* ReadingPositionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B000000000000000000002 /* ReadingPositionStore.swift */; };
 		A15F00000000000000000011 /* LocalServiceContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B000000000000000000001 /* LocalServiceContracts.swift */; };
 		A15F00000000000000000012 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000003 /* AppServices.swift */; };
+		A50100000000000000000003 /* FeatureDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50100000000000000000002 /* FeatureDependencies.swift */; };
 		A15F00000000000000000013 /* APIServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000002 /* APIServices.swift */; };
 		A15F00000000000000000014 /* APIConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B000000000000000000001 /* APIConfiguration.swift */; };
 		A15F00000000000000000015 /* NoveliaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* NoveliaApp.swift */; };
@@ -569,6 +571,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		F8B000000000000000000001 /* APIConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Infrastructure/API/APIConfiguration.swift; sourceTree = "<group>"; };
 		F8B000000000000000000002 /* APIServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain/APIServices.swift; sourceTree = "<group>"; };
 		F8B000000000000000000003 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppServices.swift; sourceTree = "<group>"; };
+		A50100000000000000000002 /* FeatureDependencies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/FeatureDependencies.swift; sourceTree = "<group>"; };
 		F9B000000000000000000001 /* LocalServiceContracts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain/LocalServiceContracts.swift; sourceTree = "<group>"; };
 		F9B000000000000000000002 /* ReadingPositionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReadingPositionStore.swift; sourceTree = "<group>"; };
 		F9B000000000000000000003 /* TXTReadingPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain/TXTReadingPosition.swift; sourceTree = "<group>"; };
@@ -753,6 +756,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				FAB000000000000000000002 /* WebNovelDownloadStore.swift */,
 				FAB000000000000000000001 /* WenkuLocalLibraryStore.swift */,
 				F8B000000000000000000003 /* AppServices.swift */,
+				A50100000000000000000002 /* FeatureDependencies.swift */,
 				B10000000000000000000001 /* NoveliaApp.swift */,
 				B100000000000000000000F4 /* IncomingDocuments.swift */,
 				B10000000000000000000002 /* ShelfViews.swift */,
@@ -1207,6 +1211,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				F9A000000000000000000002 /* ReadingPositionStore.swift in Sources */,
 				F9A000000000000000000001 /* LocalServiceContracts.swift in Sources */,
 				F8A000000000000000000003 /* AppServices.swift in Sources */,
+				A50100000000000000000001 /* FeatureDependencies.swift in Sources */,
 				F8A000000000000000000002 /* APIServices.swift in Sources */,
 				F8A000000000000000000001 /* APIConfiguration.swift in Sources */,
 				A10000000000000000000001 /* NoveliaApp.swift in Sources */,
@@ -1429,6 +1434,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F00000000000000000010 /* ReadingPositionStore.swift in Sources */,
 				A15F00000000000000000011 /* LocalServiceContracts.swift in Sources */,
 				A15F00000000000000000012 /* AppServices.swift in Sources */,
+				A50100000000000000000003 /* FeatureDependencies.swift in Sources */,
 				A15F00000000000000000013 /* APIServices.swift in Sources */,
 				A15F00000000000000000014 /* APIConfiguration.swift in Sources */,
 				A15F00000000000000000015 /* NoveliaApp.swift in Sources */,

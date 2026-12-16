@@ -37,7 +37,7 @@ struct LibraryView: View {
     @EnvironmentObject private var cloudBooks: CloudBookStore
     @EnvironmentObject private var state: LibraryStateStore
     @EnvironmentObject private var readerSettings: ReaderSettings
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
     @EnvironmentObject private var incomingDocuments: IncomingDocumentCoordinator
     @StateObject private var importer = LibraryImportModel()
     @StateObject private var bookActions = LibraryBookActions()
@@ -82,7 +82,7 @@ struct LibraryView: View {
         switch request.route {
         case .online(let novel):
             if let browseReading {
-                browseReading(.online(novel, services.speechHandoff.pendingResume?.chapterIndex ?? 0))
+                browseReading(.online(novel, libraryDeps.speechHandoff.pendingResume?.chapterIndex ?? 0))
             } else { onlineSpeechTarget = request }
         case .library(let key):
             guard let book = allBooks.first(where: { $0.key == key }) else { return }
@@ -190,12 +190,12 @@ struct LibraryView: View {
                 if target == nil { state.reloadPositions(books: sourceBooks) }
             }
             // 迷你条请求回到朗读处：按书籍身份找到书并打开，阅读器起来后从该位置继续朗读。
-            .onReceive(services.speechHandoff.$openRequest) { request in openSpeechBook(request) }
-            .onValueChange(of: sourceBooks) { _, _ in openSpeechBook(services.speechHandoff.openRequest) }
-            .onValueChange(of: state.hashByBook) { _, _ in openSpeechBook(services.speechHandoff.openRequest) }
+            .onReceive(libraryDeps.speechHandoff.$openRequest) { request in openSpeechBook(request) }
+            .onValueChange(of: sourceBooks) { _, _ in openSpeechBook(libraryDeps.speechHandoff.openRequest) }
+            .onValueChange(of: state.hashByBook) { _, _ in openSpeechBook(libraryDeps.speechHandoff.openRequest) }
             .compatNavigationDestination(item: $onlineSpeechTarget) { request in
                 if case .online(let novel) = request.route {
-                    ReaderView(novel: novel, startingAt: services.speechHandoff.pendingResume?.chapterIndex ?? 0)
+                    ReaderView(novel: novel, startingAt: libraryDeps.speechHandoff.pendingResume?.chapterIndex ?? 0)
                 }
             }
             .onValueChange(of: webDAVSync.isSyncing) { _, syncing in
@@ -436,8 +436,8 @@ struct LibraryView: View {
         return LibraryShelfUpdateDetailSheet(
             store: shelfUpdates,
             booksByID: webBooksByID,
-            onRecheckAll: { shelfUpdates.startCheck(books: webDownloads.books, catalog: services.api.catalog) },
-            onRetryFailed: { shelfUpdates.retryFailed(books: webDownloads.books, catalog: services.api.catalog) },
+            onRecheckAll: { shelfUpdates.startCheck(books: webDownloads.books, catalog: libraryDeps.catalog) },
+            onRetryFailed: { shelfUpdates.retryFailed(books: webDownloads.books, catalog: libraryDeps.catalog) },
             onBatchUpdateAll: {
                 shelfUpdates.startBatchUpdate(booksByID: webRecordsByID) { record in
                     try await webDownloads.updateEPUB(record)
@@ -566,7 +566,7 @@ struct LibraryView: View {
                 }
                 if !shelfUpdates.checkableBooks(from: webDownloads.books).isEmpty {
                     Button {
-                        shelfUpdates.startCheck(books: webDownloads.books, catalog: services.api.catalog)
+                        shelfUpdates.startCheck(books: webDownloads.books, catalog: libraryDeps.catalog)
                     } label: {
                         Label(shelfUpdates.isChecking ? "正在检查书架更新…" : "检查书架更新",
                               systemImage: "arrow.triangle.2.circlepath")
@@ -879,7 +879,7 @@ struct LibrarySeriesDetailView: View {
     @Environment(\.browseReadingReturn) private var browseReadingReturn
     @Environment(\.browseReading) private var browseReading
     @EnvironmentObject private var readerSettings: ReaderSettings
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
     let seriesID: String
     var sourceFilter = LibrarySourceFilter.all
 
@@ -1049,7 +1049,7 @@ struct LibrarySeriesDetailView: View {
                     previousBook: target.previous,
                     currentBookTitle: target.currentTitle,
                     store: readerSettings.recaps,
-                    ai: services.readingAI
+                    ai: libraryDeps.readingAI
                 )
             }
         }
@@ -1091,7 +1091,7 @@ struct LibrarySeriesDetailView: View {
             }
             Menu {
                 NavigationLink {
-                    CharacterSeriesView(workID: seriesID, books: unfilteredMembers, store: readerSettings.characters, ai: services.readingAI,
+                    CharacterSeriesView(workID: seriesID, books: unfilteredMembers, store: readerSettings.characters, ai: libraryDeps.readingAI,
                         initialBook: unfilteredMembers.max { (state.lastOpened[$0.key] ?? .distantPast) < (state.lastOpened[$1.key] ?? .distantPast) }?.key)
                 } label: { Label("AI 人物词条", systemImage: "person.text.rectangle") }
                 NavigationLink {
@@ -1101,7 +1101,7 @@ struct LibrarySeriesDetailView: View {
                         books: unfilteredMembers,
                         initialBookKey: unfilteredMembers.max { (state.lastOpened[$0.key] ?? .distantPast) < (state.lastOpened[$1.key] ?? .distantPast) }?.key,
                         store: readerSettings.worldview,
-                        ai: services.readingAI
+                        ai: libraryDeps.readingAI
                     )
                 } label: { Label("世界观词条", systemImage: "globe.asia.australia") }
                 if let pair = seriesPreviousVolumePair {

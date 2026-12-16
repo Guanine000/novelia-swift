@@ -4,7 +4,7 @@ import SwiftUI
 struct OfflineChapterManagementView: View {
     var novel: Novel? = nil
     @EnvironmentObject private var settings: ReaderSettings
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var batch: OfflineChapterBatch
 
@@ -661,7 +661,7 @@ struct OfflineChapterManagementView: View {
         message = nil
         let identity = auth.sessionIdentity
         batch.start(book: novel, range: range, account: owner, cache: settings.offlineChapters,
-                    service: services.api.content) { [auth] in
+                    service: readerDeps.content) { [auth] in
             auth.sessionIdentity == identity && auth.offlineAccountScope == owner
         }
     }

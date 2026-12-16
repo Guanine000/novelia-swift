@@ -5,16 +5,16 @@ import UIKit
 import WebKit
 
 struct ForumView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var communityDeps: CommunityDependencies
     var initialCategory: String = ""
     var initialQuery: String = ""
     var body: some View {
         ForumContentView(
             initialCategory: initialCategory,
             initialQuery: initialQuery,
-            api: services.api.forum,
-            session: services.forumAccount,
-            history: services.local.forumHistory
+            api: communityDeps.forum,
+            session: communityDeps.forumAccount,
+            history: communityDeps.forumHistory
         )
     }
 }

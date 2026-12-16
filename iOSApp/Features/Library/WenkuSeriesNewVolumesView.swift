@@ -4,7 +4,7 @@ import SwiftUI
 struct WenkuSeriesNewVolumesView: View {
     let books: [LibraryBook]
     let libraryBooks: [LibraryBook]
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var state: LibraryStateStore
     @Environment(\.dismiss) private var dismiss
@@ -119,7 +119,7 @@ struct WenkuSeriesNewVolumesView: View {
             for work in requestedWorks {
                 guard !Task.isCancelled, generation == run, account == scope else { return }
                 do {
-                    let detail = try await services.api.wenku.wenkuNovel(id: work.id)
+                    let detail = try await libraryDeps.wenku.wenkuNovel(id: work.id)
                     guard !Task.isCancelled, generation == run, account == scope else { return }
                     guard detail.id == work.id else {
                         outcomes[work.id] = .failed("返回的作品身份不匹配，未更新检查记录。")

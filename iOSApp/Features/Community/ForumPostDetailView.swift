@@ -42,8 +42,8 @@ struct ForumPostDetailView: View {
         _requestedAnchor = State(initialValue: initialFragment)
     }
 
-    @EnvironmentObject private var services: AppServices
-    private var api: any ForumService { services.api.forum }
+    @EnvironmentObject private var communityDeps: CommunityDependencies
+    private var api: any ForumService { communityDeps.forum }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -207,7 +207,7 @@ struct ForumPostDetailView: View {
                 if let post {
                     ForumComposeView(categories: editCategories, editingPost: post) { updated in
                         self.post = updated
-                        services.local.forumHistory.record(updated)
+                        communityDeps.forumHistory.record(updated)
                         isPostEditorPresented = false
                     }
                 }
@@ -299,17 +299,17 @@ struct ForumPostDetailView: View {
     }
 
     private func openPostInBrowser() {
-        let url = services.configuration.forumURL(path: "p/\(postID)")
+        let url = communityDeps.configuration.forumURL(path: "p/\(postID)")
         UIApplication.shared.open(url)
     }
 
     private func handleForumLink(_ url: URL) -> OpenURLAction.Result {
         if let fragment = url.fragment,
-           isLocalForumURL(url, postID: postID, configuration: services.configuration) || (url.scheme == nil && url.host == nil && url.path.isEmpty) {
+           isLocalForumURL(url, postID: postID, configuration: communityDeps.configuration) || (url.scheme == nil && url.host == nil && url.path.isEmpty) {
             requestedAnchor = fragment.removingPercentEncoding ?? fragment
             return .handled
         }
-        guard let destination = forumPostDestination(from: url, configuration: services.configuration) else { return .systemAction }
+        guard let destination = forumPostDestination(from: url, configuration: communityDeps.configuration) else { return .systemAction }
         guard destination.postID != postID else {
             if let fragment = destination.fragment { requestedAnchor = fragment }
             return .handled
@@ -352,7 +352,7 @@ struct ForumPostDetailView: View {
             async let fetchedComments = api.comments(postID: postID, page: 0, pageSize: 20)
             let (loadedPost, loadedComments) = try await (fetchedPost, fetchedComments)
             post = loadedPost
-            services.local.forumHistory.record(loadedPost)
+            communityDeps.forumHistory.record(loadedPost)
             comments = loadedComments.items
             totalComments = loadedComments.total
         } catch { errorMessage = error.localizedDescription }
@@ -439,8 +439,8 @@ private struct ForumCommentCard: View {
 
     private var initialReplies: [ForumComment] { comment.replies?.items ?? [] }
     private var allReplies: [ForumComment] { initialReplies + extraReplies }
-    @EnvironmentObject private var services: AppServices
-    private var api: any ForumService { services.api.forum }
+    @EnvironmentObject private var communityDeps: CommunityDependencies
+    private var api: any ForumService { communityDeps.forum }
 
     var body: some View {
         let canReplyInThread = canReply && comment.status == 0

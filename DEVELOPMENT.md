@@ -96,7 +96,7 @@ Core 功能逻辑 → Domain 与通用 Support
 
 实例所有权分为两类：
 
-- `AppServices` 持有配置、API 集合、小说账号、论坛账号和 `LocalAppServices`；后者持有进度、书签、摘录与笔记、阅读设置、统计、计时控制器、书库状态、标签、背景、云端书目与同步。
+- `AppServices` 持有配置、API 集合、小说账号、论坛账号、`LocalAppServices` 以及面向核心功能的窄依赖投影（`FeatureDependencies.swift`：`ReaderDependencies`、`LibraryDependencies`、`CommunityDependencies`、`SyncDependencies`）；后者持有进度、书签、摘录与笔记、阅读设置、统计、计时控制器、书库状态、标签、背景、云端书目与同步。`Reader`、`Library`、`Community` 与 `Sync` 页面只消费各自窄依赖，不再直接引用整个 `AppServices`。
 - `RootView` 持有并注入收藏、历史、远端文库、网络小说下载和本地文库/导入书库 Store。需要 API 的 Store 在初始化时接收对应服务。
 
 Root 还连接账号恢复、续期注册、账号变化后的收藏本地缓存同步（冷启动与切号不自动全量拉取云端收藏；进入收藏页后按需分页加载，同账号在途刷新复用同一任务）、前台恢复与更新检查。把新的启动行为放在正确生命周期中，防止视图重建重复启动任务。页面内的查询状态由页面自己的状态对象持有；共享持久化状态不能随页面销毁而重新创建。

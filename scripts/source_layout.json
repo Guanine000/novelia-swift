@@ -2,6 +2,7 @@
   "NoveliaApp.swift": "iOSApp/App/NoveliaApp.swift",
   "IncomingDocuments.swift": "iOSApp/App/IncomingDocuments.swift",
   "AppServices.swift": "iOSApp/App/AppServices.swift",
+  "FeatureDependencies.swift": "iOSApp/App/FeatureDependencies.swift",
   "NoveliaECHTransport.swift": "iOSApp/App/Integrations/NoveliaECHTransport.swift",
   "AccountAuth.swift": "iOSApp/Features/Account/AccountAuth.swift",
   "AccountCredentialStorage.swift": "iOSApp/Features/Account/AccountCredentialStorage.swift",

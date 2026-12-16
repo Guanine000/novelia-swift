@@ -36,7 +36,7 @@ struct LibraryBookDetailView: View {
     @EnvironmentObject private var state: LibraryStateStore
     @EnvironmentObject private var wordCounts: LibraryWordCountStore
     @EnvironmentObject private var readerSettings: ReaderSettings
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
     @EnvironmentObject private var webDownloads: WebNovelDownloadStore
     @EnvironmentObject private var wenkuDownloads: WenkuLocalLibraryStore
     @EnvironmentObject private var cloudBooks: CloudBookStore
@@ -121,7 +121,7 @@ struct LibraryBookDetailView: View {
                             books: worldviewBooks,
                             initialBookKey: book.key,
                             store: readerSettings.worldview,
-                            ai: services.readingAI
+                            ai: libraryDeps.readingAI
                         )
                     } label: {
                         HStack(spacing: 8) {
@@ -163,7 +163,7 @@ struct LibraryBookDetailView: View {
                         previousBook: previousVolume,
                         currentBookTitle: book.title,
                         store: readerSettings.recaps,
-                        ai: services.readingAI
+                        ai: libraryDeps.readingAI
                     )
                 }
             }

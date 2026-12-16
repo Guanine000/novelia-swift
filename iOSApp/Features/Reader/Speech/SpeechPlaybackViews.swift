@@ -688,7 +688,7 @@ struct SpeechVoicePicker: View {
     var previewController: SpeechPlaybackController? = nil
     var beforePreview: () -> Void = {}
     @State private var previewToken: UUID?
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @StateObject private var preview = SpeechVoicePreview()
     @State private var dynamicVoices: [SpeechVoiceOption] = SpeechSettingsStore().edgeVoices
     @State private var showsCatalog = false
@@ -755,7 +755,7 @@ struct SpeechVoicePicker: View {
                         }
                         preview.play(cloud: isCloud, voice: selection,
                                      language: displayedVoices.first(where: { $0.identifier == selection })?.language ?? "zh-CN",
-                                     rate: rate, volume: volume, pitch: pitch, service: services.speech)
+                                     rate: rate, volume: volume, pitch: pitch, service: readerDeps.speech)
                     } label: {
                         HStack(spacing: 6) {
                             if preview.isPreparing {
@@ -1013,7 +1013,7 @@ struct SpeechSoundControls: View {
 private struct SpeechVoiceCatalog: View {
     @Binding var selection: String
     @Binding var voices: [SpeechVoiceOption]
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var loading = false
@@ -1032,7 +1032,7 @@ private struct SpeechVoiceCatalog: View {
                         loading = true; message = nil
                         task = Task {
                             do {
-                                let result = try await services.speech.refreshVoices()
+                                let result = try await readerDeps.speech.refreshVoices()
                                 guard !Task.isCancelled else { return }
                                 voices = result; loading = false
                             } catch {

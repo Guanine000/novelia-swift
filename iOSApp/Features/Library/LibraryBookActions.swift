@@ -356,7 +356,7 @@ struct LibraryBookActionDialogs: ViewModifier {
     @EnvironmentObject private var wenkuDownloads: WenkuLocalLibraryStore
     @EnvironmentObject private var syncStore: WebDAVSyncStore
     @EnvironmentObject private var readerSettings: ReaderSettings
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
 
     private var activeSheet: Binding<LibraryBookActiveSheet?> {
         Binding(
@@ -647,9 +647,9 @@ struct LibraryBookActionDialogs: ViewModifier {
             let keys = state.series.bookKeys(inSeries: series)
             CharacterSeriesView(workID: series,
                 books: state.books(web: webDownloads, wenku: wenkuDownloads, cloud: syncStore.cloudBooks).filter { keys.contains($0.key) },
-                store: readerSettings.characters, ai: services.readingAI, initialBook: book.key)
+                store: readerSettings.characters, ai: libraryDeps.readingAI, initialBook: book.key)
         } else {
-            CharacterSeriesView(workID: book.key, books: [book], store: readerSettings.characters, ai: services.readingAI, initialBook: book.key)
+            CharacterSeriesView(workID: book.key, books: [book], store: readerSettings.characters, ai: libraryDeps.readingAI, initialBook: book.key)
         }
     }
 

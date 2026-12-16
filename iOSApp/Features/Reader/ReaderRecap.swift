@@ -258,7 +258,7 @@ struct ReaderRecapPresentation: ViewModifier {
     let source: LocalRecapSource?
     let active: Bool
     var libraryBookKey: String? = nil
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @Environment(\.scenePhase) private var scenePhase
     @State private var visitedBook: String?
     @State private var prompts = false
@@ -279,7 +279,7 @@ struct ReaderRecapPresentation: ViewModifier {
         content
             .environment(\.readingRecapAction, openAction)
             .environment(\.characterLookup, source == nil ? nil : { text in characterQuery = text; showingCharacters = true })
-            .environment(\.aiContextExplain, services.readingAI.configuration.isEnabled ? { selection, context in
+            .environment(\.aiContextExplain, readerDeps.readingAI.configuration.isEnabled ? { selection, context in
                 let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
                 explainRequest = AIContextExplainRequest(selection: trimmed, context: context, bookTitle: source?.title)
@@ -291,8 +291,8 @@ struct ReaderRecapPresentation: ViewModifier {
             .task(id: source?.bookKey) {
                 guard let source, visitedBook != source.bookKey else { return }
                 visitedBook = source.bookKey
-                services.readingAI.refreshKeyStatus()
-                prompts = services.readingAI.isReadyForGeneration && store.claimPrompt(book: source.bookKey, boundary: source.currentChapter)
+                readerDeps.readingAI.refreshKeyStatus()
+                prompts = readerDeps.readingAI.isReadyForGeneration && store.claimPrompt(book: source.bookKey, boundary: source.currentChapter)
             }
             .task(id: activityID) {
                 guard activityID != "inactive", let source else { return }
@@ -350,10 +350,10 @@ struct ReaderRecapPresentation: ViewModifier {
                 }
             }
             .sheet(isPresented: $showing) {
-                if let source { ReadingRecapSheet(source: source, store: store, ai: services.readingAI) }
+                if let source { ReadingRecapSheet(source: source, store: store, ai: readerDeps.readingAI) }
             }
             .sheet(item: $explainRequest) { request in
-                ReaderAIExplainSheet(request: request, ai: services.readingAI)
+                ReaderAIExplainSheet(request: request, ai: readerDeps.readingAI)
             }
     }
 }

@@ -17,6 +17,10 @@ final class AppServices: ObservableObject {
     let speech: any SpeechEngineSelecting
     /// 阅读器退出后仍在播放的朗读会话；根视图的迷你条观察这里，阅读器出现时回收。
     let speechHandoff = SpeechHandoffStore()
+    let readerDependencies: ReaderDependencies
+    let libraryDependencies: LibraryDependencies
+    let communityDependencies: CommunityDependencies
+    let syncDependencies: SyncDependencies
 
     init(configuration: APIConfiguration, api: APIServiceCollection,
          account: AccountAuthStore, forumAccount: ForumAuthStore, local: LocalAppServices? = nil,
@@ -33,6 +37,27 @@ final class AppServices: ObservableObject {
         self.forumAccount = forumAccount
         account.forumAuth = forumAccount
         forumAccount.accountAuth = account
+        readerDependencies = ReaderDependencies(
+            content: api.content,
+            speech: speech,
+            readingAI: self.readingAI
+        )
+        libraryDependencies = LibraryDependencies(
+            catalog: api.catalog,
+            wenku: api.wenku,
+            readingAI: self.readingAI,
+            speechHandoff: speechHandoff
+        )
+        communityDependencies = CommunityDependencies(
+            forum: api.forum,
+            configuration: configuration,
+            forumAccount: forumAccount,
+            forumHistory: self.local.forumHistory
+        )
+        syncDependencies = SyncDependencies(
+            localState: self.local.syncLocalState,
+            statistics: self.local.statistics
+        )
     }
 
     /// 生产组装保留小说/论坛独立会话；API 每次读取账号使用的同一凭据存储，避免令牌快照过期。

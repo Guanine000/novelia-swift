@@ -53,7 +53,7 @@ struct ReaderView: View {
     @Environment(\.readerCloseAction) private var readerCloseAction
     @Environment(\.dismiss) private var keyboardDismiss
     @State private var isShowingKeyboardSettings = false
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @EnvironmentObject private var settings: ReaderSettings
     private var fontSize: Double { settings.fontSize }
     let novel: Novel
@@ -320,7 +320,7 @@ struct ReaderView: View {
                             }
                             guard novel.isRemote, let providerId = novel.providerId,
                                   let novelId = novel.novelId else { return "" }
-                            let fetched = try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: services.api.content)
+                            let fetched = try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: readerDeps.content)
                             loadedChapters[listed.id] = fetched
                             return displayedText(fetched)
                         }
@@ -617,7 +617,7 @@ struct ReaderView: View {
         }
         do {
             let listed = chapter
-            let loaded = try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: services.api.content, refresh: refresh)
+            let loaded = try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: readerDeps.content, refresh: refresh)
             try Task.checkCancellation()
             guard onlineSession.isCurrent(loadToken) else { return false }
             loadedChapters[listed.id] = loaded
@@ -1113,7 +1113,7 @@ enum ReaderTextChunker {
 /// 阅读进度、服务器阅读历史和书签与滚动模式一样，仍按章节记录。
 private struct OnlinePagedReader: View {
     let engine: ReaderEnginePolicy.Engine
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
 
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var auth: AccountAuthStore
@@ -1177,7 +1177,7 @@ private struct OnlinePagedReader: View {
         let novel = novel, mode = mode, source = translationSource, order = bilingualOrder, folded = foldIllustrations
         let units = novel.chapters.map { listed in
             TextChapterSource.Unit(tocTitle: listed.title) {
-                try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: services.api.content)
+                try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: readerDeps.content)
                     .pagedContent(novelTitle: novel.title, mode: mode, source: source, order: order, foldIllustrations: folded)
             }
         }

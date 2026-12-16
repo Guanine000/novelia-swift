@@ -9,7 +9,7 @@ import WebKit
 /// 但 SwiftUI 的 `Text` 会将 Markdown 块结构展平，也不会绘制远程图片。
 /// 分别渲染各块，使段落、标题、列表、引用、表格和图片保留层级。
 struct ForumMarkdownBody: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var communityDeps: CommunityDependencies
     let markdown: String
     var mode: ForumMarkdownMode = .article
     @Environment(\.openURL) private var parentOpenURL
@@ -29,7 +29,7 @@ struct ForumMarkdownBody: View {
         .font(mode == .comment ? .system(size: 15) : .system(size: 16))
         .lineSpacing(4)
         .environment(\.openURL, OpenURLAction { url in
-            if let route = ForumNovelRoute(url: url, configuration: services.configuration), let linkActions {
+            if let route = ForumNovelRoute(url: url, configuration: communityDeps.configuration), let linkActions {
                 linkActions.openNovel(route)
                 return .handled
             }
@@ -66,7 +66,7 @@ struct ForumMarkdownBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(NoveliaStyle.paper, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall))
         case let .table(rows):
-            ForumMarkdownTable(rows: rows, mode: mode, imageBaseURL: services.configuration.forumOrigin)
+            ForumMarkdownTable(rows: rows, mode: mode, imageBaseURL: communityDeps.configuration.forumOrigin)
         case .divider:
             Rectangle().fill(NoveliaStyle.muted.opacity(0.25)).frame(height: 1).padding(.vertical, 5)
         case let .starRating(value):
@@ -83,7 +83,7 @@ struct ForumMarkdownBody: View {
             bold: bold,
             textColor: textColor,
             imageMaxHeight: imageMaxHeight,
-            imageBaseURL: services.configuration.forumOrigin
+            imageBaseURL: communityDeps.configuration.forumOrigin
         )
     }
 

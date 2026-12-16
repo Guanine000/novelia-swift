@@ -5,19 +5,19 @@ import UIKit
 import WebKit
 
 private struct ForumComposeNotice: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var communityDeps: CommunityDependencies
     let isPost: Bool
     @Environment(\.openURL) private var parentOpenURL
     @Environment(\.forumLinkActions) private var linkActions
 
     private var markdown: String {
-        if !isPost { return "发言请遵守 [社区守则](\(services.configuration.forumURL(path: "rules").absoluteString))。" }
+        if !isPost { return "发言请遵守 [社区守则](\(communityDeps.configuration.forumURL(path: "rules").absoluteString))。" }
         return """
-        - 提问前先阅读 [站务公告](\(services.configuration.forumURL(path: "c/announcements").absoluteString)) 的新人教程，再搜索 [意见反馈](\(services.configuration.forumURL(path: "c/feedback").absoluteString)) 中的相同案例，避免重复发帖。
+        - 提问前先阅读 [站务公告](\(communityDeps.configuration.forumURL(path: "c/announcements").absoluteString)) 的新人教程，再搜索 [意见反馈](\(communityDeps.configuration.forumURL(path: "c/feedback").absoluteString)) 中的相同案例，避免重复发帖。
         - 报错请详述问题，并附小说链接或截图。
-        - 求书请前往 [求书集中帖](\(services.configuration.forumURL(path: "c/novel", query: [URLQueryItem(name: "q", value: "求书集中贴")]).absoluteString))，请勿单独发帖。
+        - 求书请前往 [求书集中帖](\(communityDeps.configuration.forumURL(path: "c/novel", query: [URLQueryItem(name: "q", value: "求书集中贴")]).absoluteString))，请勿单独发帖。
         - 碰到此类建政小说时，不要在论坛发帖或群里讨论，请通过 QQ 或 Telegram 私信管理员处理。
-        - 发言请遵守 [社区守则](\(services.configuration.forumURL(path: "rules").absoluteString))。
+        - 发言请遵守 [社区守则](\(communityDeps.configuration.forumURL(path: "rules").absoluteString))。
         """
     }
 
@@ -30,7 +30,7 @@ private struct ForumComposeNotice: View {
         .padding(12)
         .background(NoveliaStyle.brandGreen.opacity(0.08), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
         .environment(\.openURL, OpenURLAction { url in
-            guard let route = ForumNoticeDestination(url: url, configuration: services.configuration), let linkActions else {
+            guard let route = ForumNoticeDestination(url: url, configuration: communityDeps.configuration), let linkActions else {
                 parentOpenURL(url)
                 return .handled
             }
@@ -82,14 +82,14 @@ extension View {
 }
 
 private struct ForumRulesView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var communityDeps: CommunityDependencies
     @State private var errorMessage: String?
     @State private var isLoading = true
     @State private var reloadID = UUID()
 
     var body: some View {
         ZStack {
-            ForumRulesWebView(url: services.configuration.forumURL(path: "rules"), onFinish: { isLoading = false }, onError: {
+            ForumRulesWebView(url: communityDeps.configuration.forumURL(path: "rules"), onFinish: { isLoading = false }, onError: {
                 isLoading = false
                 errorMessage = $0
             })
@@ -554,8 +554,8 @@ struct ForumComposeView: View {
     @State private var isConfirmingDiscard = false
 
     private var selectedCategory: ForumCategory? { categories.first { $0.id == selectedCategoryID } }
-    @EnvironmentObject private var services: AppServices
-    private var api: any ForumService { services.api.forum }
+    @EnvironmentObject private var communityDeps: CommunityDependencies
+    private var api: any ForumService { communityDeps.forum }
 
     init(categories: [ForumCategory], initialCategorySlug: String = "novel", editingPost: ForumPost? = nil, onSaved: ((ForumPost) -> Void)? = nil) {
         _categories = State(initialValue: categories)

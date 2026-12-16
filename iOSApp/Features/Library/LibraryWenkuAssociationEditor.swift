@@ -4,7 +4,7 @@ import SwiftUI
 struct LibraryWenkuAssociationEditor: View {
     let book: LibraryBook
     let record: LocalWenkuEPUB
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryDeps: LibraryDependencies
     @EnvironmentObject private var library: WenkuLocalLibraryStore
     @EnvironmentObject private var state: LibraryStateStore
     @Environment(\.dismiss) private var dismiss
@@ -116,7 +116,7 @@ struct LibraryWenkuAssociationEditor: View {
         submitted = value; page = max(0, target); results = []
         task = Task {
             do {
-                let result = try await services.api.wenku.searchWenku(query: value, page: max(0, target), pageSize: 20, level: 0)
+                let result = try await libraryDeps.wenku.searchWenku(query: value, page: max(0, target), pageSize: 20, level: 0)
                 guard !Task.isCancelled else { return }
                 results = result.novels; pageCount = max(1, result.pageCount); isLoading = false
             } catch { guard !Task.isCancelled else { return }; self.error = error.localizedDescription; isLoading = false }
@@ -126,7 +126,7 @@ struct LibraryWenkuAssociationEditor: View {
         task?.cancel(); isLoading = true; error = nil; detail = nil; selectedVolume = nil
         task = Task {
             do {
-                let value = try await services.api.wenku.wenkuNovel(id: item.id)
+                let value = try await libraryDeps.wenku.wenkuNovel(id: item.id)
                 guard !Task.isCancelled else { return }
                 detail = value; isLoading = false
             } catch { guard !Task.isCancelled else { return }; self.error = error.localizedDescription; isLoading = false }

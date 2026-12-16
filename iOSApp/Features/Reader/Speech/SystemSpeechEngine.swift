@@ -289,7 +289,7 @@ private final class SystemSynthesizerDelegate: NSObject, AVSpeechSynthesizerDele
 
 /// 面板挂在阅读器宿主上，菜单关闭或顶栏隐藏都不会销毁正在展示的面板。
 struct ReaderSpeechPresentation: ViewModifier {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var readerDeps: ReaderDependencies
     @Environment(\.speechHandoff) private var speechHandoff
     @Environment(\.speechBookRoute) private var bookRoute
     @Environment(\.scenePhase) private var scenePhase
@@ -378,7 +378,7 @@ struct ReaderSpeechPresentation: ViewModifier {
         controller.reloadSettings()
         let local = makeEngine()
         if let system = local as? SystemSpeechEngine {
-            controller.attach(services.speech.select(local: system, chapterCount: system.chapterCount,
+            controller.attach(readerDeps.speech.select(local: system, chapterCount: system.chapterCount,
                                                      onReadingPosition: system.onReadingPosition,
                                                      chapterText: system.chapterText))
         } else { controller.attach(local) }

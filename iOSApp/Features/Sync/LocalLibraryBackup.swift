@@ -464,7 +464,7 @@ enum LocalLibraryBackupService {
 
 /// “我的 → 同步 → 本地备份与恢复”页面。
 struct LocalBackupView: View {
-    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var syncDeps: SyncDependencies
     @EnvironmentObject private var webDownloads: WebNovelDownloadStore
     @EnvironmentObject private var wenkuLibrary: WenkuLocalLibraryStore
 
@@ -557,8 +557,8 @@ struct LocalBackupView: View {
                 let url = try await LocalLibraryBackupService.exportBackup(
                     web: webDownloads,
                     wenku: wenkuLibrary,
-                    local: services.local.syncLocalState,
-                    statistics: services.local.statistics
+                    local: syncDeps.localState,
+                    statistics: syncDeps.statistics
                 ) { stage in
                     statusText = stage
                 }
@@ -585,8 +585,8 @@ struct LocalBackupView: View {
                     from: url,
                     web: webDownloads,
                     wenku: wenkuLibrary,
-                    local: services.local.syncLocalState,
-                    statistics: services.local.statistics
+                    local: syncDeps.localState,
+                    statistics: syncDeps.statistics
                 ) { stage in
                     statusText = stage
                 }

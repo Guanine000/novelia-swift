@@ -63,7 +63,7 @@ def main():
     root = (ROOT / 'iOSApp/App/NoveliaApp.swift').read_text()
     library = (ROOT / 'iOSApp/Features/Library/LibraryViews.swift').read_text()
     assert '.onReceive(services.speechHandoff.$openRequest)' in root
-    assert '.onReceive(services.speechHandoff.$openRequest) { request in openSpeechBook(request) }' in library
+    assert '.onReceive(libraryDeps.speechHandoff.$openRequest) { request in openSpeechBook(request) }' in library
     assert '.onValueChange(of: sourceBooks)' in library
     assert 'consumeOpenRequest()' not in library
     assert '.task(id: isReady ? bookKey : nil)' in accessory
