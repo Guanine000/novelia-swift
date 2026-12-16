@@ -85,6 +85,7 @@ struct ReaderView: View {
     @State private var speechPosition: SpeechReadingPosition?
     @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
     @StateObject private var scrollRenderCache = OnlineScrollRenderCache()
+    @StateObject private var onlineSession = OnlineReadingSession()
 
     init(novel: Novel, startingAt: Int) {
         self.novel = novel
@@ -114,11 +115,29 @@ struct ReaderView: View {
     private var engine: ReaderEnginePolicy.Engine {
         ReaderEnginePolicy.current.engine(for: .online, paged: settings.pagedTextReading, prefersReadium: prefersReadium)
     }
+    private var currentChapterIdentity: ReadingChapterIdentity {
+        ReadingChapterIdentity(index: chapterIndex, stableID: chapter.id)
+    }
+    private var contentVersion: String {
+        OnlineReadingSession.contentVersion(
+            mode: modeRaw,
+            translationSource: translationSourceRaw,
+            bilingualOrder: bilingualOrderRaw,
+            foldIllustrations: foldIllustrations,
+            projectionRevision: settings.projectionRevision
+        )
+    }
 
     var body: some View {
         Group {
         if engine != .scroll {
-            OnlinePagedReader(engine: engine, novel: novel, chapterIndex: $chapterIndex)
+            OnlinePagedReader(
+                engine: engine,
+                novel: novel,
+                chapterIndex: $chapterIndex,
+                session: onlineSession,
+                contentVersion: contentVersion
+            )
         } else {
             scrollReader
                 .trackReadingTime(ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online),
@@ -129,10 +148,25 @@ struct ReaderView: View {
         .onAppear {
             settings.activateBook("online:" + novel.id)
             ReaderKeepScreenOn.activate()
+            onlineSession.openIfNeeded(
+                novelID: novel.id,
+                providerID: novel.providerId,
+                chapter: currentChapterIdentity,
+                engine: engine,
+                contentVersion: contentVersion,
+                restoring: true
+            )
         }
         .onDisappear {
+            onlineSession.close(reason: .exited)
             settings.deactivateBook("online:" + novel.id)
             ReaderKeepScreenOn.deactivate()
+        }
+        .onValueChange(of: engine) { _, newEngine in
+            onlineSession.switchEngine(to: newEngine, contentVersion: contentVersion, restoring: true)
+        }
+        .onValueChange(of: contentVersion) { _, newVersion in
+            onlineSession.updateContentVersion(newVersion, restoring: true)
         }
         .onValueChange(of: settings.projectionRevision) { _, _ in speech.stop() }
     }
@@ -244,8 +278,19 @@ struct ReaderView: View {
             .onValueChange(of: chapterIndex) { _, newIndex in
                 if speechPosition?.chapterIndex != newIndex { speech.suspendFollow(true) }
                 guard novel.chapters.indices.contains(newIndex) else { return }
+                let target = ReadingChapterIdentity(index: newIndex, stableID: novel.chapters[newIndex].id)
+                onlineSession.ensureOpenedIfIdle(
+                    novelID: novel.id,
+                    providerID: novel.providerId,
+                    chapter: target,
+                    engine: .scroll,
+                    contentVersion: contentVersion,
+                    restoring: false
+                )
                 savedChapterIndex = newIndex
-                settings.recordWebPosition(id: novel.id, chapterIndex: newIndex)
+                onlineSession.handleScrollChapterChanged(chapter: target) {
+                    settings.recordWebPosition(id: novel.id, chapterIndex: newIndex)
+                }
                 withAnimation(.easeInOut(duration: 0.2)) {
                     proxy.scrollTo(novel.chapters[newIndex].id, anchor: .top)
                 }
@@ -360,15 +405,38 @@ struct ReaderView: View {
             }
             .onAppear {
                 savedChapterIndex = chapterIndex
-                if !settings.isRestoringWebPosition(id: novel.id, chapterIndex: chapterIndex) {
+                onlineSession.ensureOpenedIfIdle(
+                    novelID: novel.id,
+                    providerID: novel.providerId,
+                    chapter: currentChapterIdentity,
+                    engine: .scroll,
+                    contentVersion: contentVersion,
+                    restoring: true
+                )
+                onlineSession.handleScrollAppear(
+                    chapter: currentChapterIdentity,
+                    isRestoringSavedPosition: settings.isRestoringWebPosition(id: novel.id, chapterIndex: chapterIndex)
+                ) {
                     settings.recordWebPosition(id: novel.id, chapterIndex: chapterIndex)
                 }
             }
             .task(id: "\(chapter.id)-\(retry.attempt)-\(auth.username ?? "")") {
-                let chapterID = chapter.id
+                let target = currentChapterIdentity
+                let chapterID = target.stableID ?? chapter.id
+                onlineSession.ensureOpenedIfIdle(
+                    novelID: novel.id,
+                    providerID: novel.providerId,
+                    chapter: target,
+                    engine: .scroll,
+                    contentVersion: contentVersion,
+                    restoring: true
+                )
+                guard let loadToken = onlineSession.beginScrollLoad(chapter: target) else { return }
                 // 强制刷新只消费一次，切到别章后仍优先读磁盘缓存。
                 let refresh = retry.consume(for: chapterID)
-                guard await loadChapter(refresh: refresh), !Task.isCancelled else { return }
+                guard await loadChapter(refresh: refresh, loadToken: loadToken),
+                      !Task.isCancelled,
+                      onlineSession.completeScrollLoad(loadToken) else { return }
                 await readingHistory.recordRead(novel: novel, chapterId: chapterID, account: auth.username)
             }
         }
@@ -533,21 +601,27 @@ struct ReaderView: View {
 
 
     @MainActor
-    private func loadChapter(refresh: Bool) async -> Bool {
+    private func loadChapter(refresh: Bool, loadToken: ReadingLoadToken) async -> Bool {
+        guard onlineSession.isCurrent(loadToken) else { return false }
         chapterError = nil
         isLoadingChapter = false
         guard novel.isRemote else { return false }
         guard chapter.originalText.isEmpty else { return true }
         isLoadingChapter = true
-        defer { if !Task.isCancelled { isLoadingChapter = false } }
+        defer {
+            if !Task.isCancelled, onlineSession.isCurrent(loadToken) {
+                isLoadingChapter = false
+            }
+        }
         do {
             let listed = chapter
             let loaded = try await settings.offlineChapters.chapter(listed, book: novel, account: auth.offlineAccountScope, service: services.api.content, refresh: refresh)
             try Task.checkCancellation()
+            guard onlineSession.isCurrent(loadToken) else { return false }
             loadedChapters[listed.id] = loaded
             return true
         } catch {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, onlineSession.isCurrent(loadToken) else { return false }
             chapterError = error.localizedDescription
             return false
         }
@@ -1044,19 +1118,28 @@ private struct OnlinePagedReader: View {
     @EnvironmentObject private var readingHistory: ReadingHistoryStore
     let novel: Novel
     @Binding var chapterIndex: Int
+    @ObservedObject var session: OnlineReadingSession
+    let contentVersion: String
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
     @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
-    @State private var lastRecordedChapter: Int?
     @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
 
-    init(engine: ReaderEnginePolicy.Engine, novel: Novel, chapterIndex: Binding<Int>) {
+    init(
+        engine: ReaderEnginePolicy.Engine,
+        novel: Novel,
+        chapterIndex: Binding<Int>,
+        session: OnlineReadingSession,
+        contentVersion: String
+    ) {
         self.engine = engine
         self.novel = novel
         _chapterIndex = chapterIndex
+        self.session = session
+        self.contentVersion = contentVersion
         _bookmarkIDsJSON = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
         _savedChapterIndex = AppStorage(wrappedValue: 0, ReadingProgressStore.chapterKey(novelID: novel.id))
     }
@@ -1101,10 +1184,14 @@ private struct OnlinePagedReader: View {
             loadImage: { url, maxPixel in await CoverImageLoader.shared.image(for: url, maxPixelSize: maxPixel) },
             loadRawData: { url in await CoverImageLoader.shared.rawData(for: url) }
         )
+        let expectedEngine = engine
+        let expectedVersion = contentVersion
         return PagedTextBook(
             source: TextChapterSource(bookTitle: novel.title, units: units, imageLoader: imageLoader),
             startUnit: chapterIndex, startOffset: nil,
-            onPosition: { unit, _ in chapterChanged(to: unit) }, preferenceKey: "online:" + novel.id,
+            onPosition: { unit, _ in
+                chapterChanged(to: unit, expectedEngine: expectedEngine, expectedVersion: expectedVersion)
+            }, preferenceKey: "online:" + novel.id,
             searchChapterText: { index in
                 let listed = novel.chapters[index]
                 guard let chapter = await settings.offlineChapters.cached(book: novel, chapter: listed.id, account: auth.offlineAccountScope) else { throw CocoaError(.fileReadNoSuchFile) }
@@ -1113,19 +1200,44 @@ private struct OnlinePagedReader: View {
             })
     }
 
-    private func chapterChanged(to unit: Int) {
-        // 每次翻页后调用；仅在章节变化时记录。打开后的第一次报告若只是恢复，不写入同步位置。
-        guard novel.chapters.indices.contains(unit), unit != lastRecordedChapter else { return }
-        let isOpening = lastRecordedChapter == nil
-        chapterIndex = unit
-        savedChapterIndex = unit
-        if !(isOpening && settings.isRestoringWebPosition(id: novel.id, chapterIndex: unit)) {
-            settings.recordWebPosition(id: novel.id, chapterIndex: unit)
-        }
-        lastRecordedChapter = unit
-        guard novel.isRemote else { return }
+    private func chapterChanged(to unit: Int, expectedEngine: ReaderEnginePolicy.Engine, expectedVersion: String) {
+        // 每次翻页后调用；由 OnlineReadingSession 统一校验引擎、渲染版本、章节去重、恢复守卫与可取消历史上报。
+        guard novel.chapters.indices.contains(unit) else { return }
         let chapterID = novel.chapters[unit].id
-        Task { await readingHistory.recordRead(novel: novel, chapterId: chapterID, account: auth.username) }
+        let target = ReadingChapterIdentity(index: unit, stableID: chapterID)
+        session.ensureOpenedIfIdle(
+            novelID: novel.id,
+            providerID: novel.providerId,
+            chapter: target,
+            engine: expectedEngine,
+            contentVersion: expectedVersion,
+            restoring: true
+        )
+        let reportHistory: (@MainActor () async -> Void)?
+        if novel.isRemote {
+            let history = readingHistory
+            let currentNovel = novel
+            let account = auth.username
+            reportHistory = {
+                await history.recordRead(novel: currentNovel, chapterId: chapterID, account: account)
+            }
+        } else {
+            reportHistory = nil
+        }
+        session.handlePagedPosition(
+            chapter: target,
+            expectedEngine: expectedEngine,
+            expectedVersion: expectedVersion,
+            isRestoringSavedPosition: { settings.isRestoringWebPosition(id: novel.id, chapterIndex: unit) },
+            onUpdateChapterIndex: {
+                chapterIndex = unit
+                savedChapterIndex = unit
+            },
+            onRecordPosition: {
+                settings.recordWebPosition(id: novel.id, chapterIndex: unit)
+            },
+            onReportHistory: reportHistory
+        )
     }
 
     private var accessoryView: AnyView {

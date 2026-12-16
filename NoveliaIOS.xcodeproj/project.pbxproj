@@ -142,6 +142,7 @@
 		A10000000000000000000044 /* SettingsKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000041 /* SettingsKeys.swift */; };
 		A3A300000000000000000001 /* ReaderEnginePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A300000000000000000002 /* ReaderEnginePolicy.swift */; };
 		A40100000000000000000001 /* ReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40100000000000000000002 /* ReadingSession.swift */; };
+		A40200000000000000000001 /* OnlineReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40200000000000000000002 /* OnlineReadingSession.swift */; };
 		D30000000000000000000001 /* ReaderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000002 /* ReaderSettings.swift */; };
 		D30000000000000000000003 /* ReaderSettingsAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000004 /* ReaderSettingsAdapters.swift */; };
 		E50000000000000000000001 /* LibraryOrganizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000001 /* LibraryOrganizer.swift */; };
@@ -289,6 +290,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F0000000000000000004E /* ReaderSettingsAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000004 /* ReaderSettingsAdapters.swift */; };
 		A3A300000000000000000003 /* ReaderEnginePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A300000000000000000002 /* ReaderEnginePolicy.swift */; };
 		A40100000000000000000003 /* ReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40100000000000000000002 /* ReadingSession.swift */; };
+		A40200000000000000000003 /* OnlineReadingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40200000000000000000002 /* OnlineReadingSession.swift */; };
 		A15F0000000000000000004F /* ReaderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000002 /* ReaderSettings.swift */; };
 		A15F00000000000000000050 /* ShareableLogPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* ShareableLogPolicy.swift */; };
 		E316CAA4598E4B11B4000003 /* RequestGeneration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E316CAA4598E4B11B4000002 /* RequestGeneration.swift */; };
@@ -536,6 +538,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		FDC000000000000000000035 /* SpeechResumeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support/SpeechResumeStore.swift; sourceTree = "<group>"; };
 		A3A300000000000000000002 /* ReaderEnginePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderEnginePolicy.swift; sourceTree = "<group>"; };
 		A40100000000000000000002 /* ReadingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReadingSession.swift; sourceTree = "<group>"; };
+		A40200000000000000000002 /* OnlineReadingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/OnlineReadingSession.swift; sourceTree = "<group>"; };
 		D30000000000000000000002 /* ReaderSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderSettings.swift; sourceTree = "<group>"; };
 		D30000000000000000000004 /* ReaderSettingsAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderSettingsAdapters.swift; sourceTree = "<group>"; };
 		E51000000000000000000001 /* LibraryOrganizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryOrganizer.swift; sourceTree = "<group>"; };
@@ -867,6 +870,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				FDC000000000000000000035 /* SpeechResumeStore.swift */,
 				A3A300000000000000000002 /* ReaderEnginePolicy.swift */,
 				A40100000000000000000002 /* ReadingSession.swift */,
+				A40200000000000000000002 /* OnlineReadingSession.swift */,
 				D30000000000000000000002 /* ReaderSettings.swift */,
 				C20000000000000000000002 /* ShareableLogPolicy.swift */,
 				E316CAA4598E4B11B4000002 /* RequestGeneration.swift */,
@@ -1290,6 +1294,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				AA10000000000000000000C3 /* ChineseConversionTable.swift in Sources */,
 				A3A300000000000000000001 /* ReaderEnginePolicy.swift in Sources */,
 				A40100000000000000000001 /* ReadingSession.swift in Sources */,
+				A40200000000000000000001 /* OnlineReadingSession.swift in Sources */,
 				D30000000000000000000001 /* ReaderSettings.swift in Sources */,
 				C20000000000000000000001 /* ShareableLogPolicy.swift in Sources */,
 				E316CAA4598E4B11B4000001 /* RequestGeneration.swift in Sources */,
@@ -1504,6 +1509,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				AA10000000000000000000C4 /* ChineseConversionTable.swift in Sources */,
 				A3A300000000000000000003 /* ReaderEnginePolicy.swift in Sources */,
 				A40100000000000000000003 /* ReadingSession.swift in Sources */,
+				A40200000000000000000003 /* OnlineReadingSession.swift in Sources */,
 				A15F0000000000000000004F /* ReaderSettings.swift in Sources */,
 				A15F00000000000000000050 /* ShareableLogPolicy.swift in Sources */,
 				E316CAA4598E4B11B4000003 /* RequestGeneration.swift in Sources */,

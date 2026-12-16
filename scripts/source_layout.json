@@ -52,6 +52,7 @@
   "APIConfiguration.swift": "Sources/NoveliaIOSCore/Infrastructure/API/APIConfiguration.swift",
   "ReaderEnginePolicy.swift": "Sources/NoveliaIOSCore/Features/Reader/ReaderEnginePolicy.swift",
   "ReadingSession.swift": "Sources/NoveliaIOSCore/Features/Reader/ReadingSession.swift",
+  "OnlineReadingSession.swift": "Sources/NoveliaIOSCore/Features/Reader/OnlineReadingSession.swift",
   "ReaderSettings.swift": "Sources/NoveliaIOSCore/Features/Reader/ReaderSettings.swift",
   "ReadingPositionStore.swift": "Sources/NoveliaIOSCore/Features/Reader/ReadingPositionStore.swift",
   "TXTChapterParser.swift": "Sources/NoveliaIOSCore/Features/Reader/TXTChapterParser.swift",
