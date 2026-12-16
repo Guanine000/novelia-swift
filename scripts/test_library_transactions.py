@@ -31,6 +31,7 @@ parts = [
  'Sources/NoveliaIOSCore/Support/DiagnosticContext.swift',
  'Sources/NoveliaIOSCore/Support/SerialAsyncGate.swift',
  layout['LocalLibraryIndexWriter.swift'], layout['LibraryFileTransaction.swift'], layout['UpdateWebNovel.swift'],
+ 'Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift',
  'iOSApp/Features/Library/WenkuLocalLibraryStore.swift',
  'iOSApp/Features/Downloads/WebNovelDownloadStore.swift',
 ]

@@ -194,12 +194,14 @@ struct WebNovelBookshelfView: View {
     @EnvironmentObject private var webDAVSync: WebDAVSyncStore
     @EnvironmentObject private var webDownloads: WebNovelDownloadStore
     @EnvironmentObject private var wenkuDownloads: WenkuLocalLibraryStore
+    @EnvironmentObject private var downloadQueue: DownloadQueue
 
     @State private var selectedSection: SectionTab = .favorites
     @State private var selectedFolderID: String? = nil
     @State private var isSearching = false
     @State private var searchQuery = ""
     @State private var showsOfflineManagement = false
+    @State private var showsDownloadQueue = false
     @State private var showsFolders = false
     @State private var syncTask: Task<Void, Never>?
     @State private var hasTriggeredSync = false
@@ -289,6 +291,12 @@ struct WebNovelBookshelfView: View {
                     .padding(.top, 2)
                     .padding(.bottom, 6)
                     .frame(maxWidth: 760)
+                if downloadQueue.hasBannerItems {
+                    DownloadQueueBanner(queue: downloadQueue) { showsDownloadQueue = true }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: 760)
+                }
             }
             sectionPicker
                 .padding(.horizontal, 16)
@@ -361,6 +369,9 @@ struct WebNovelBookshelfView: View {
         }
         .compatNavigationDestination(isPresented: $showsOfflineManagement) {
             OfflineChapterManagementView()
+        }
+        .compatNavigationDestination(isPresented: $showsDownloadQueue) {
+            DownloadQueueView()
         }
         .compatNavigationDestination(item: $directReadingTarget) { target in
             ReaderView(novel: target.novel, startingAt: target.chapterIndex)
@@ -549,6 +560,10 @@ struct WebNovelBookshelfView: View {
                 Button { showsFolders = true } label: {
                     Label("管理收藏夹", systemImage: "folder")
                 }
+            }
+            Button { showsDownloadQueue = true } label: {
+                Label(downloadQueue.activeCount > 0 ? "下载队列（\(downloadQueue.activeCount)）" : "下载队列",
+                      systemImage: "arrow.down.circle")
             }
             Button { showsOfflineManagement = true } label: {
                 Label("离线章节管理", systemImage: "internaldrive")

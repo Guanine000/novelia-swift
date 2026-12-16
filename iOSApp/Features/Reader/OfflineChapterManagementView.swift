@@ -7,6 +7,7 @@ struct OfflineChapterManagementView: View {
     @EnvironmentObject private var readerDeps: ReaderDependencies
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var batch: OfflineChapterBatch
+    @EnvironmentObject private var downloadQueue: DownloadQueue
 
     @State private var entries: [OnlineChapterOfflineStore.Entry] = []
     @State private var first = "1"
@@ -23,7 +24,14 @@ struct OfflineChapterManagementView: View {
     private enum RangeField { case first, last }
 
     private var account: String { auth.offlineAccountScope }
-    private var running: Bool { batch.isRunning }
+    private var running: Bool {
+        batch.isRunning || downloadQueue.activeItems.contains { $0.kind == .offlineChapters && $0.accountScope == account }
+    }
+    private func isBookQueuedOrRunning(_ bookID: String) -> Bool {
+        let queueID = "offline:\(account):\(bookID)"
+        return downloadQueue.activeItems.contains { $0.id == queueID }
+            || (accountBatch?.isRunning == true && accountBatch?.bookID == bookID)
+    }
     private var accountBatch: OfflineChapterBatch.Progress? {
         guard let progress = batch.progress, progress.account == account else { return nil }
         return progress
@@ -70,6 +78,8 @@ struct OfflineChapterManagementView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 storageOverviewCard
+
+                downloadQueueEntryCard
 
                 if let novel {
                     batchDownloadCard(for: novel)
@@ -245,6 +255,51 @@ struct OfflineChapterManagementView: View {
             .frame(width: 0.75, height: 24)
     }
 
+    // MARK: - 下载队列入口卡片
+
+    private var downloadQueueEntryCard: some View {
+        NavigationLink {
+            DownloadQueueView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .frame(width: 34, height: 34)
+                    .background(NoveliaStyle.brandGreen.opacity(0.13), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("下载队列")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.ink)
+                    Text(downloadQueue.hasBannerItems ? downloadQueue.bannerSummary : "查看整本下载、文库分卷与离线章节排队进度")
+                        .font(NoveliaStyle.fontCaption)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if downloadQueue.activeCount > 0 {
+                    Text("\(downloadQueue.activeCount)")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(NoveliaStyle.brandGreen, in: Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.muted.opacity(0.5))
+            }
+            .padding(14)
+            .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("offline-management-download-queue-link")
+    }
+
     // MARK: - 批量缓存控制卡（单书模式）
 
     private func batchDownloadCard(for novel: Novel) -> some View {
@@ -299,30 +354,31 @@ struct OfflineChapterManagementView: View {
                         .foregroundStyle(NoveliaStyle.warning)
                 }
 
+                let currentBookBusy = isBookQueuedOrRunning(novel.id)
                 Button {
                     focusedField = nil
                     download()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: running ? "hourglass" : "arrow.down.circle.fill")
+                        Image(systemName: currentBookBusy ? "hourglass" : "arrow.down.circle.fill")
                             .font(.system(size: 15, weight: .semibold))
-                        Text("下载所选章节")
+                        Text(currentBookBusy ? "本书已在下载队列中" : (running ? "加入下载队列" : "下载所选章节"))
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .background(
-                        (range == nil || running) ? NoveliaStyle.muted.opacity(0.35) : NoveliaStyle.brandGreen,
+                        (range == nil || currentBookBusy) ? NoveliaStyle.muted.opacity(0.35) : NoveliaStyle.brandGreen,
                         in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(range == nil || running)
+                .disabled(range == nil || currentBookBusy)
 
                 Text(running && visibleBatch == nil
-                     ? "有缓存任务正在运行。可在离线章节管理查看进度。"
-                     : "每批最多 200 章。可离开本页继续缓存，返回后查看进度。")
+                     ? "当前有其他书籍正在缓存，点击后将自动排入下载队列依次执行。"
+                     : "每批最多 200 章。可离开本页继续缓存，在下载队列中随时查看进度。")
                     .font(NoveliaStyle.fontCaption)
                     .foregroundStyle(NoveliaStyle.muted)
             }
@@ -400,7 +456,10 @@ struct OfflineChapterManagementView: View {
                 .tint(NoveliaStyle.brandGreen)
             HStack {
                 Spacer()
-                Button("取消剩余下载", role: .destructive) { batch.cancel() }
+                Button("取消剩余下载", role: .destructive) {
+                    downloadQueue.cancel(id: "offline:\(progress.account):\(progress.bookID)")
+                    batch.cancel()
+                }
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -661,7 +720,7 @@ struct OfflineChapterManagementView: View {
         message = nil
         let identity = auth.sessionIdentity
         batch.start(book: novel, range: range, account: owner, cache: settings.offlineChapters,
-                    service: readerDeps.content) { [auth] in
+                    service: readerDeps.content, queue: downloadQueue) { [auth] in
             auth.sessionIdentity == identity && auth.offlineAccountScope == owner
         }
     }

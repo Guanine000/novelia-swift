@@ -300,35 +300,104 @@ final class OfflineChapterBatch: ObservableObject {
     var isRunning: Bool { job != nil }
 
     func start(book: Novel, range: ClosedRange<Int>, account: String, cache: OnlineChapterOfflineStore,
-               service: any NovelContentService, isCurrentAccount: @escaping @MainActor () -> Bool) {
-        guard job == nil, range.lowerBound >= 0, range.upperBound < book.chapters.count,
+               service: any NovelContentService,
+               queue: DownloadQueue? = nil,
+               isCurrentAccount: @escaping @MainActor () -> Bool) {
+        guard range.lowerBound >= 0, range.upperBound < book.chapters.count,
               range.count <= 200, isCurrentAccount() else { return }
 
+        if let queue {
+            let subtitle = "第 \(range.lowerBound + 1)–\(range.upperBound + 1) 章（共 \(range.count) 章）"
+            _ = queue.enqueue(
+                id: "offline:\(account):\(book.id)",
+                kind: .offlineChapters,
+                lane: .offlineChapters,
+                title: book.title,
+                subtitle: subtitle,
+                accountScope: account,
+                work: { [weak self] report in
+                    guard let self else { return }
+                    try await self.runBatch(
+                        book: book,
+                        range: range,
+                        account: account,
+                        cache: cache,
+                        service: service,
+                        isCurrentAccount: isCurrentAccount,
+                        report: report
+                    )
+                }
+            )
+            return
+        }
+
+        guard job == nil else { return }
+        job = Task { [weak self] in
+            guard let self else { return }
+            defer { self.job = nil }
+            _ = try? await self.runBatch(
+                book: book,
+                range: range,
+                account: account,
+                cache: cache,
+                service: service,
+                isCurrentAccount: isCurrentAccount,
+                report: nil
+            )
+        }
+    }
+
+    private func runBatch(
+        book: Novel,
+        range: ClosedRange<Int>,
+        account: String,
+        cache: OnlineChapterOfflineStore,
+        service: any NovelContentService,
+        isCurrentAccount: @escaping @MainActor () -> Bool,
+        report: DownloadQueue.ProgressReporter?
+    ) async throws {
         var state = Progress(account: account, bookID: book.id, title: book.title, total: range.count)
         progress = state
-        job = Task {
-            defer {
-                state.wasCancelled = state.completed < state.total
-                state.isRunning = false
-                job = nil
-                progress = progress != nil && isCurrentAccount() ? state : nil
-            }
+        report?(0, "已处理 0 / \(range.count) 章")
+        defer {
+            state.wasCancelled = state.completed < state.total
+            state.isRunning = false
+            progress = progress != nil && isCurrentAccount() ? state : nil
+        }
 
-            for index in range {
-                guard !Task.isCancelled, isCurrentAccount() else { break }
-                do {
-                    _ = try await cache.chapter(book.chapters[index], book: book, account: account, service: service)
-                } catch is CancellationError {
-                    break
-                } catch {
-                    guard !Task.isCancelled, isCurrentAccount() else { break }
-                    state.failed += 1
-                    state.lastError = error.localizedDescription
-                }
-                guard progress != nil, isCurrentAccount() else { break }
-                state.completed += 1
-                progress = state
+        for index in range {
+            guard !Task.isCancelled, isCurrentAccount() else {
+                throw CancellationError()
             }
+            do {
+                _ = try await cache.chapter(book.chapters[index], book: book, account: account, service: service)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard !Task.isCancelled, isCurrentAccount() else {
+                    throw CancellationError()
+                }
+                state.failed += 1
+                state.lastError = error.localizedDescription
+            }
+            guard progress != nil, isCurrentAccount() else {
+                throw CancellationError()
+            }
+            state.completed += 1
+            progress = state
+            let fraction = Double(state.completed) / Double(max(1, state.total))
+            let detail = state.failed > 0
+                ? "已处理 \(state.completed) / \(state.total) 章（失败 \(state.failed) 章）"
+                : "已处理 \(state.completed) / \(state.total) 章"
+            report?(fraction, detail)
+        }
+
+        if state.failed > 0 {
+            throw NSError(
+                domain: "OfflineChapterBatch",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: state.summary]
+            )
         }
     }
 

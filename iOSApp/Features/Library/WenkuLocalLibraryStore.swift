@@ -22,14 +22,17 @@ final class WenkuLocalLibraryStore: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var storageError: String?
     private let fileCopier: LocalLibraryFileCopier
+    private let downloadQueue: DownloadQueue?
     private var isRefreshingMetadata = false
     private let importGate = SerialAsyncGate()
 
     init(fileManager: FileManager = .default, directory: URL? = nil,
          indexWriter: LocalLibraryIndexWriter = LocalLibraryIndexWriter(),
-         fileCopier: LocalLibraryFileCopier = LocalLibraryFileCopier()) {
+         fileCopier: LocalLibraryFileCopier = LocalLibraryFileCopier(),
+         downloadQueue: DownloadQueue? = nil) {
         self.fileManager = fileManager
         self.fileCopier = fileCopier
+        self.downloadQueue = downloadQueue
         let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = directory ?? support.appendingPathComponent("WenkuEPUB", isDirectory: true)
         self.directory = directory
@@ -65,7 +68,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
         directory.appendingPathComponent(book.filename)
     }
 
-    /// 由 Store 持有文库分卷下载任务，关闭下载面板后不中断，完成后直接登记书库。
+    /// 由 Store / 统一下载队列持有文库分卷下载任务，关闭下载面板后不中断，完成后直接登记书库。
     func startDownload(
         key: String,
         filename: String,
@@ -76,6 +79,42 @@ final class WenkuLocalLibraryStore: ObservableObject {
         fetch: @escaping (URL) async throws -> Void,
         prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }
     ) {
+        if let queue = downloadQueue {
+            _ = queue.enqueue(
+                id: "wenku:\(key)",
+                kind: .wenkuVolume,
+                lane: .file,
+                title: title,
+                subtitle: parentWenkuTitle.isEmpty ? "文库分卷 EPUB" : parentWenkuTitle,
+                onQueued: { [weak self] in
+                    self?.activeDownloadKeys.insert(key)
+                    self?.downloadProgress[key] = .queued
+                    self?.downloadErrors[key] = nil
+                    self?.completedDownloadKeys.remove(key)
+                },
+                onCancelWhileQueued: { [weak self] in
+                    self?.activeDownloadKeys.remove(key)
+                    self?.downloadProgress[key] = nil
+                },
+                work: { [weak self] report in
+                    guard let self else { return }
+                    try await self.runVolumeDownload(
+                        key: key,
+                        filename: filename,
+                        title: title,
+                        parentWenkuID: parentWenkuID,
+                        parentWenkuTitle: parentWenkuTitle,
+                        volumeID: volumeID,
+                        fetch: fetch,
+                        onProgress: { transfer in
+                            report(transfer.fraction, transfer.queueDetailLabel)
+                        },
+                        prepareForIntake: prepareForIntake
+                    )
+                }
+            )
+            return
+        }
         guard activeDownloadTasks[key] == nil, !activeDownloadKeys.contains(key) else { return }
         activeDownloadKeys.insert(key)
         downloadProgress[key] = .waiting
@@ -83,37 +122,73 @@ final class WenkuLocalLibraryStore: ObservableObject {
         completedDownloadKeys.remove(key)
         activeDownloadTasks[key] = Task { [weak self] in
             guard let self else { return }
-            defer {
-                self.activeDownloadKeys.remove(key)
-                self.downloadProgress[key] = nil
-                self.activeDownloadTasks[key] = nil
+            defer { self.activeDownloadTasks[key] = nil }
+            _ = try? await self.runVolumeDownload(
+                key: key,
+                filename: filename,
+                title: title,
+                parentWenkuID: parentWenkuID,
+                parentWenkuTitle: parentWenkuTitle,
+                volumeID: volumeID,
+                fetch: fetch,
+                onProgress: nil,
+                prepareForIntake: prepareForIntake
+            )
+        }
+    }
+
+    private func runVolumeDownload(
+        key: String,
+        filename: String,
+        title: String,
+        parentWenkuID: String,
+        parentWenkuTitle: String,
+        volumeID: String,
+        fetch: @escaping (URL) async throws -> Void,
+        onProgress: (@MainActor (NovelFileTransferProgress) -> Void)?,
+        prepareForIntake: @escaping @MainActor (URL) async throws -> URL?
+    ) async throws {
+        activeDownloadKeys.insert(key)
+        downloadProgress[key] = .waiting
+        onProgress?(.waiting)
+        defer {
+            activeDownloadKeys.remove(key)
+            downloadProgress[key] = nil
+        }
+        do {
+            try await loadIfNeeded()
+            try Task.checkCancellation()
+            let transaction = try intakeTransaction(for: filename)
+            defer { transaction.finish() }
+            let downloaded = transaction.downloadURL
+            try await NovelFileTransferObservation.observe({ value in
+                self.downloadProgress[key] = value
+                onProgress?(value)
+            }) {
+                try await fetch(downloaded)
             }
-            do {
-                try await self.loadIfNeeded()
-                let transaction = try self.intakeTransaction(for: filename)
-                defer { transaction.finish() }
-                let downloaded = transaction.downloadURL
-                try await NovelFileTransferObservation.observe({ self.downloadProgress[key] = $0 }) {
-                    try await fetch(downloaded)
-                }
-                self.downloadProgress[key] = .preparing
-                guard let prepared = try await prepareForIntake(downloaded) else { return }
-                let destination = try transaction.install(prepared)
-                try await self.registerDownloadedFile(at: destination, title: title,
-                    parentWenkuID: parentWenkuID, parentWenkuTitle: parentWenkuTitle, volumeID: volumeID)
-                transaction.markCommitted()
-                self.completedDownloadKeys.insert(key)
-            } catch is CancellationError {
-                // 主动取消不作为错误提示。
-            } catch {
-                if !Task.isCancelled {
-                    self.downloadErrors[key] = error.localizedDescription
-                }
+            downloadProgress[key] = .preparing
+            onProgress?(.preparing)
+            guard let prepared = try await prepareForIntake(downloaded) else {
+                throw CancellationError()
             }
+            let destination = try transaction.install(prepared)
+            try await registerDownloadedFile(at: destination, title: title,
+                parentWenkuID: parentWenkuID, parentWenkuTitle: parentWenkuTitle, volumeID: volumeID)
+            transaction.markCommitted()
+            completedDownloadKeys.insert(key)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !Task.isCancelled {
+                downloadErrors[key] = error.localizedDescription
+            }
+            throw error
         }
     }
 
     func cancelDownload(key: String) {
+        downloadQueue?.cancel(id: "wenku:\(key)")
         activeDownloadTasks[key]?.cancel()
         activeDownloadTasks[key] = nil
     }

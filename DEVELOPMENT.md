@@ -925,3 +925,11 @@ EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `
 - **单一数据源与账号隔离**：收藏复用 `FavoritesStore`（新增按账号缓存文件夹列表，不改服务端收藏顺序）；阅读历史复用 `ReadingHistoryStore`（新增按 `offlineAccountScope` 隔离的 `localRecords`，仅在 `ReaderView` 实际加载/展示章节时写入，不把打开详情或预加载计作实际阅读，不修改 WebDAV 同步格式）；离线缓存复用 `ReaderSettings.offlineChapters`（新增 `catalogSnapshots(account:)` 与 `cachedChapter(entryID:account:)` 以便列出仅缓存目录快照和无快照散章，清理缓存不影响阅读历史、进度与书签）。
 - **离线直显与续读保护**：`WebNovelBookshelfLogic` 负责按稳定作品 ID 固定文字封面配色、按实际阅读时间排序收藏、选取唯一「继续阅读」横卡候选（允许未收藏作品；无记录时不留空卡）、聚合已缓存目录/章节并区分「断网无法加载」与「确实为空」。离线且续读目标章未缓存时，明确提示并允许用户手动选择本机已缓存章节，绝不自动跳章或改写进度。
 - **验证**：`WebNovelBookshelfTests` 覆盖排序、续读候选、缓存聚合、离线续读保护、空状态区分、跨账号隔离与清理缓存保留进度/书签；`scripts/test_service_consumers.py`、`scripts/check_architecture_boundaries.py` 与双目标编译同步校验。
+
+### 统一下载队列
+
+`Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift` 与 `iOSApp/Features/Downloads/DownloadQueueView.swift` 由 `RootView` 持有并注入环境，协调 `WebNovelDownloadStore`、`WenkuLocalLibraryStore` 与 `OfflineChapterBatch` 三类下载任务：
+
+- **双通道限并发与去重**：整本文件通道（`.file`，默认并发 2）与离线章节通道（`.offlineChapters`，默认并发 1）相互独立，避免批量抓章阻塞整本下载；同一任务 ID 在途或排队时自动去重。
+- **保留原有契约**：队列仅负责会话内调度、实时进度聚合、取消与失败重试，不新增第二套持久化文件，原有文件事务、EPUB 体检确认、WebDAV 同步及账号隔离（`syncAccountScope`）全部保持不变。
+- **入口**：本地书库与网络小说书架右上角「•••」菜单及活跃任务状态条、以及「我的 → 离线章节管理」顶部入口均直达 `DownloadQueueView`。`DownloadQueueTests` 与 `test_library_transactions.py` 覆盖并发上限、排队顺序、取消、重试与账号切换隔离。

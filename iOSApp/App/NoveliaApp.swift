@@ -375,7 +375,8 @@ struct RootView: View {
     @StateObject private var forumAuth: ForumAuthStore
     @StateObject private var favorites: FavoritesStore
     @StateObject private var readingHistory: ReadingHistoryStore
-    @StateObject private var wenkuDownloads = WenkuLocalLibraryStore()
+    @StateObject private var downloadQueue: DownloadQueue
+    @StateObject private var wenkuDownloads: WenkuLocalLibraryStore
     @StateObject private var wenkuStore: WenkuStore
     @StateObject private var webNovelDownloads: WebNovelDownloadStore
     @StateObject private var webDAVSync: WebDAVSyncStore
@@ -394,11 +395,14 @@ struct RootView: View {
 
     init(services: AppServices) {
         self.services = services
+        let queue = DownloadQueue()
+        _downloadQueue = StateObject(wrappedValue: queue)
         _webDAVSync = StateObject(wrappedValue: services.local.sync)
         _favorites = StateObject(wrappedValue: FavoritesStore(api: services.api.favorites, session: services.account))
         _readingHistory = StateObject(wrappedValue: ReadingHistoryStore(api: services.api.history, session: services.account))
+        _wenkuDownloads = StateObject(wrappedValue: WenkuLocalLibraryStore(downloadQueue: queue))
         _wenkuStore = StateObject(wrappedValue: WenkuStore(api: services.api.wenku, favorites: services.api.favorites, session: services.account))
-        _webNovelDownloads = StateObject(wrappedValue: WebNovelDownloadStore(api: services.api.downloads, prepareEPUBUpdate: { book, old, new in
+        _webNovelDownloads = StateObject(wrappedValue: WebNovelDownloadStore(api: services.api.downloads, downloadQueue: queue, prepareEPUBUpdate: { book, old, new in
             try await WebNovelEPUBUpdate.prepare(book: book, old: old, new: new, local: services.local)
         }))
         _auth = StateObject(wrappedValue: services.account)
@@ -496,6 +500,7 @@ struct RootView: View {
         .environmentObject(forumAuth)
         .environmentObject(favorites)
         .environmentObject(readingHistory)
+        .environmentObject(downloadQueue)
         .environmentObject(wenkuDownloads)
         .environmentObject(wenkuStore)
         .environmentObject(webNovelDownloads)
@@ -513,6 +518,7 @@ struct RootView: View {
         .task { if services.performsUpdateChecks { await updates.check() } }
         .task(id: auth.sessionIdentity) {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
+            downloadQueue.syncAccountScope(auth.offlineAccountScope)
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
             readingHistory.syncAccount(auth.username)

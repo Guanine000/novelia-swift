@@ -39,10 +39,12 @@ struct LibraryView: View {
     @EnvironmentObject private var readerSettings: ReaderSettings
     @EnvironmentObject private var libraryDeps: LibraryDependencies
     @EnvironmentObject private var incomingDocuments: IncomingDocumentCoordinator
+    @EnvironmentObject private var downloadQueue: DownloadQueue
     @StateObject private var importer = LibraryImportModel()
     @StateObject private var bookActions = LibraryBookActions()
     @StateObject private var shelfUpdates = LibraryShelfUpdateStore()
     @StateObject private var searchHistory = SearchHistoryStore(scope: .library)
+    @State private var showsDownloadQueue = false
     @State private var segment = Segment.all
     @State private var sourceFilter = LibrarySourceFilter.all
     @State private var query = ""
@@ -214,6 +216,9 @@ struct LibraryView: View {
             .compatNavigationDestination(item: $readerTarget) { book in
                 LibraryReaderDestination(book: book)
             }
+            .compatNavigationDestination(isPresented: $showsDownloadQueue) {
+                DownloadQueueView()
+            }
             .onValueChange(of: readerTarget) { _, target in
                 if target == nil { state.reloadPositions(books: sourceBooks) }
             }
@@ -361,6 +366,11 @@ struct LibraryView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
                 .libraryListRow()
+            if downloadQueue.hasBannerItems {
+                DownloadQueueBanner(queue: downloadQueue) { showsDownloadQueue = true }
+                    .padding(.bottom, 4)
+                    .libraryListRow()
+            }
         }
         if shelfUpdates.isChecking || shelfUpdates.isBannerVisible {
             LibraryShelfUpdateBanner(store: shelfUpdates) {
@@ -585,6 +595,10 @@ struct LibraryView: View {
                 }
                 Button { isCreatingSeries = true; newSeriesName = "" } label: {
                     Label("新建系列", systemImage: "rectangle.stack.badge.plus")
+                }
+                Button { showsDownloadQueue = true } label: {
+                    Label(downloadQueue.activeCount > 0 ? "下载队列（\(downloadQueue.activeCount)）" : "下载队列",
+                          systemImage: "arrow.down.circle")
                 }
                 if !sourceBooks.isEmpty {
                     Button {

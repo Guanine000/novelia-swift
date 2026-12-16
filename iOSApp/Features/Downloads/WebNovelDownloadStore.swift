@@ -19,6 +19,7 @@ final class WebNovelDownloadStore: ObservableObject {
     private let repository: LocalLibraryRepository<DownloadedWebNovel>
     /// App 集成层校验新 EPUB 并尝试承接阅读状态；默认无操作，供独立存储验证使用。
     private let prepareEPUBUpdate: (DownloadedWebNovel, URL, URL) async throws -> Void
+    private let downloadQueue: DownloadQueue?
     private var hasLoaded = false
     var isReady: Bool { hasLoaded }
     @Published private(set) var isLoading = true
@@ -27,10 +28,12 @@ final class WebNovelDownloadStore: ObservableObject {
     init(api: any NovelDownloadService, fileManager: FileManager = .default, directory: URL? = nil,
          indexWriter: LocalLibraryIndexWriter = LocalLibraryIndexWriter(),
          fileCopier: LocalLibraryFileCopier = LocalLibraryFileCopier(),
+         downloadQueue: DownloadQueue? = nil,
          prepareEPUBUpdate: @escaping (DownloadedWebNovel, URL, URL) async throws -> Void = { _, _, _ in }) {
         self.api = api
         self.fileManager = fileManager
         self.syncFileCopier = fileCopier
+        self.downloadQueue = downloadQueue
         self.prepareEPUBUpdate = prepareEPUBUpdate
         let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = directory ?? support.appendingPathComponent("WebNovelDownloads", isDirectory: true)
@@ -67,10 +70,52 @@ final class WebNovelDownloadStore: ObservableObject {
         books.contains { $0.id == novelID }
     }
 
-    /// 由 Store 持有下载任务，关闭下载面板后不中断；同本小说在途时忽略重复启动。
+    /// 由 Store / 统一下载队列持有下载任务，关闭下载面板后不中断；同本小说在途或排队时忽略重复启动。
     func startDownload(_ novel: Novel, mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?,
                        file: WebNovelFileDownload? = nil,
                        prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }) {
+        if let queue = downloadQueue {
+            let formatText = file?.fileType == .txt ? "网络 TXT" : "\(mode.title) EPUB"
+            _ = queue.enqueue(
+                id: "web:\(novel.id)",
+                kind: .webNovel,
+                lane: .file,
+                title: novel.title,
+                subtitle: formatText,
+                onQueued: { [weak self] in
+                    self?.completedNovelIDs.remove(novel.id)
+                    self?.errors[novel.id] = nil
+                    self?.progress[novel.id] = .queued
+                },
+                onCancelWhileQueued: { [weak self] in
+                    if self?.progress[novel.id] == .queued {
+                        self?.progress[novel.id] = nil
+                    }
+                },
+                work: { [weak self] report in
+                    guard let self else { return }
+                    let ok = await self.download(
+                        novel,
+                        mode: mode,
+                        translationSource: translationSource,
+                        file: file,
+                        onProgress: { transfer in
+                            report(transfer.fraction, transfer.queueDetailLabel)
+                        },
+                        prepareForIntake: prepareForIntake
+                    )
+                    if Task.isCancelled { throw CancellationError() }
+                    if ok {
+                        self.completedNovelIDs.insert(novel.id)
+                    } else if let message = self.errors[novel.id] {
+                        throw NSError(domain: "WebNovelDownloadStore", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+                    } else {
+                        throw CancellationError()
+                    }
+                }
+            )
+            return
+        }
         guard activeDownloadTasks[novel.id] == nil, progress[novel.id] == nil else { return }
         completedNovelIDs.remove(novel.id)
         errors[novel.id] = nil
@@ -84,20 +129,23 @@ final class WebNovelDownloadStore: ObservableObject {
     }
 
     func cancelDownload(novelID: String) {
+        downloadQueue?.cancel(id: "web:\(novelID)")
         activeDownloadTasks[novelID]?.cancel()
         activeDownloadTasks[novelID] = nil
     }
 
     func download(_ novel: Novel, mode: WebNovelDownloadMode, translationSource: NovelTranslationSource?,
                   file: WebNovelFileDownload? = nil,
+                  onProgress: (@MainActor (NovelFileTransferProgress) -> Void)? = nil,
                   prepareForIntake: @MainActor (URL) async throws -> URL?) async -> Bool {
         guard novel.isRemote,
               let providerId = novel.providerId,
               let novelId = novel.novelId,
-              progress[novel.id] == nil else { return false }
+              progress[novel.id] == nil || progress[novel.id] == .queued else { return false }
 
         errors[novel.id] = nil
         progress[novel.id] = .waiting
+        onProgress?(.waiting)
         defer { progress[novel.id] = nil }
 
         do {
@@ -112,7 +160,10 @@ final class WebNovelDownloadStore: ObservableObject {
             let transaction = try LibraryFileTransaction(directory: directory, filename: filename, fileManager: fileManager)
             defer { transaction.finish() }
             let downloaded = transaction.downloadURL
-            try await NovelFileTransferObservation.observe({ self.progress[novel.id] = $0 }) {
+            try await NovelFileTransferObservation.observe({ value in
+                self.progress[novel.id] = value
+                onProgress?(value)
+            }) {
                 if file == nil {
                     try await api.downloadWebNovelEPUB(
                         to: downloaded,
@@ -134,6 +185,7 @@ final class WebNovelDownloadStore: ObservableObject {
                 }
             }
             progress[novel.id] = .preparing
+            onProgress?(.preparing)
 
             guard let prepared = try await prepareForIntake(downloaded) else { return false }
             let dataURL = try transaction.install(prepared)
