@@ -141,7 +141,8 @@ struct ReaderView: View {
         } else {
             scrollReader
                 .trackReadingTime(ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online),
-                                  ready: !chapter.originalText.isEmpty)
+                                  ready: !chapter.originalText.isEmpty,
+                                  session: onlineSession.coordinator)
         }
         }
         .environment(\.speechBookRoute, .online(novel))
@@ -306,7 +307,8 @@ struct ReaderView: View {
                                               guard novel.chapters.indices.contains(point.chapterIndex) else { return }
                                               chapterIndex = point.chapterIndex
                                               speech.start(from: point.anchor)
-                                          }) {
+                                          },
+                                          onSpeechHandoff: { onlineSession.markSpeechHandoff() }) {
                         SystemSpeechEngine(chapterCount: novel.chapters.count, onReadingPosition: { position, _ in
                             speechPosition = position
                         }) { index in

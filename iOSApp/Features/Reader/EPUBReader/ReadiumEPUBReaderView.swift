@@ -170,7 +170,8 @@ private struct ReadiumEPUBReaderViewContent: View {
         .statusBarHidden(true)
         .trackReadingTime(statisticsBook ?? ReadingBook(id: "epub:\(bookURL?.lastPathComponent ?? "text")",
                                                        title: bookURL?.deletingPathExtension().lastPathComponent ?? "阅读", kind: .epub),
-                          ready: model.status == .ready)
+                          ready: model.status == .ready,
+                          session: model.readingSession.coordinator)
         .onAppear {
             wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
             UIDevice.current.isBatteryMonitoringEnabled = true

@@ -304,6 +304,7 @@ struct ReaderSpeechPresentation: ViewModifier {
     var jumpToSpoken: (() -> Void)? = nil
     var onResumeSaved: ((SpeechResumePoint) -> Void)? = nil
     var onProgressSave: ((SpeechResumePoint) -> Void)? = nil
+    var onSpeechHandoff: (() -> Void)? = nil
     /// 必须排在带默认值的参数之后、并以尾闭包传入。
     let makeEngine: @MainActor () -> (any SpeechEngine)?
 
@@ -369,6 +370,7 @@ struct ReaderSpeechPresentation: ViewModifier {
         if controller.engineKind == .readium {
             controller.stop()
         } else {
+            onSpeechHandoff?()
             speechHandoff?.adopt(controller)
         }
     }

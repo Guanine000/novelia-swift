@@ -218,7 +218,8 @@ private struct EPUBReaderViewContent: View {
         .statusBarHidden(true)
         .trackReadingTime(statisticsBook ?? ReadingBook(id: "epub:\(bookURL?.lastPathComponent ?? "sample")",
                                                        title: bookURL?.deletingPathExtension().lastPathComponent ?? "样例书", kind: .epub),
-                          ready: model.status == .ready)
+                          ready: model.status == .ready,
+                          session: model.readingSession.coordinator)
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.isLayingOut && !speech.isActive
@@ -233,7 +234,8 @@ private struct EPUBReaderViewContent: View {
                                   chapterTitle: { model.chapterTitle($0) },
                                   jumpToSpoken: { model.jumpToSpeechPosition() },
                                   onResumeSaved: { point in resumeSpeech(at: point) },
-                                  onProgressSave: { [weak model = model] point in model?.recordListeningProgress(point) }) {
+                                  onProgressSave: { [weak model = model] point in model?.recordListeningProgress(point) },
+                                  onSpeechHandoff: { [weak model = model] in model?.readingSession.markSpeechHandoff() }) {
                 SystemSpeechEngine(chapterCount: model.chapterCount,
                                    onReadingPosition: { position, settings in model.updateSpeechPosition(position, settings: settings) }) { index in
                     try await model.speechChapterText(index)

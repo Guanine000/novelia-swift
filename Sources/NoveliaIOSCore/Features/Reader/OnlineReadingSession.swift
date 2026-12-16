@@ -118,6 +118,13 @@ final class OnlineReadingSession: ObservableObject {
         currentContentVersion = newVersion
     }
 
+    /// 退出在线阅读器前若系统/云端朗读移交给跨页迷你条，发出 `.speechHandedOff` 供周边适配感知。
+    @discardableResult
+    func markSpeechHandoff() -> Bool {
+        guard let binding = currentBinding else { return false }
+        return coordinator.markSpeechHandoff(for: binding)
+    }
+
     /// 退出在线阅读器时关闭会话，取消在途历史上报并拒绝一切后续迟到回调。
     func close(reason: ReadingSessionCloseReason = .exited) {
         historyTask?.cancel()

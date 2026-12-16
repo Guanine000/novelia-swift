@@ -135,6 +135,7 @@ final class ReadingSessionCoordinator {
     private var bindingGeneration = RequestGeneration()
     private var loadGeneration = RequestGeneration()
     private var onEvent: ((ReadingSessionEvent) -> Void)?
+    private var observers: [(id: UUID, handler: (ReadingSessionEvent) -> Void)] = []
 
     init(onEvent: ((ReadingSessionEvent) -> Void)? = nil) {
         self.onEvent = onEvent
@@ -142,6 +143,18 @@ final class ReadingSessionCoordinator {
 
     func setEventHandler(_ handler: ((ReadingSessionEvent) -> Void)?) {
         onEvent = handler
+    }
+
+    /// 在当前会话实例上注册独立观察者（不构成全局事件总线），返回用于注销的令牌。
+    @discardableResult
+    func addObserver(_ handler: @escaping (ReadingSessionEvent) -> Void) -> UUID {
+        let id = UUID()
+        observers.append((id: id, handler: handler))
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        observers.removeAll { $0.id == id }
     }
 
     /// 打开新会话；若当前已有进行中的会话，先以 `.switchedBook` 关闭并使全部旧绑定与旧加载失效。
@@ -355,5 +368,9 @@ final class ReadingSessionCoordinator {
 
     private func emit(_ event: ReadingSessionEvent) {
         onEvent?(event)
+        let currentObservers = observers
+        for observer in currentObservers {
+            observer.handler(event)
+        }
     }
 }

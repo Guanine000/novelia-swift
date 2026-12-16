@@ -85,7 +85,8 @@ struct DownloadedWebNovelTXTReader: View {
                         && !isShowingSearch && !isShowingSpeech && !isShowingBookPreferences && !isShowingAdjustment,
                     libraryBookKey: statisticsID))
                 .trackReadingTime(ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
-                                  ready: !isShowingAdjustment && chapters?.indices.contains(chapterIndex) == true && bodyChunksChapterIndex == chapterIndex)
+                                  ready: !isShowingAdjustment && chapters?.indices.contains(chapterIndex) == true && bodyChunksChapterIndex == chapterIndex,
+                                  session: txtSession.coordinator)
         }
         }
         .sheet(isPresented: $isShowingAdjustment) {
@@ -261,8 +262,19 @@ struct DownloadedWebNovelTXTReader: View {
                                               var position = saved.movingToChapter(point.chapterIndex)
                                               position.tocChapterCount = chapters.count
                                               guard position != saved || settings.positions.all()["txt:\(contentHash)"] == nil else { return }
-                                              settings.positions.recordTXT(hash: contentHash, position: position)
-                                          }) {
+                                              if let parsedBook {
+                                                  txtSession.commitPosition(
+                                                      chapter: ReadingChapterIdentity(index: point.chapterIndex),
+                                                      expectedFileHash: contentHash,
+                                                      expectedRulesFingerprint: parsedBook.rulesFingerprint,
+                                                      expectedEngine: .scroll,
+                                                      cause: .speech
+                                                  ) {
+                                                      settings.positions.recordTXT(hash: contentHash, position: position)
+                                                  }
+                                              }
+                                          },
+                                          onSpeechHandoff: { txtSession.markSpeechHandoff() }) {
                         let current = chapters ?? []
                         return SystemSpeechEngine(chapterCount: current.count, onReadingPosition: { position, preferences in
                             speechPosition = position

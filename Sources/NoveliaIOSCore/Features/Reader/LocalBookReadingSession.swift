@@ -121,6 +121,13 @@ final class TXTReadingSession: ObservableObject {
         return true
     }
 
+    /// 退出 TXT 阅读器前若朗读移交跨页迷你条，发出 `.speechHandedOff` 供周边适配感知。
+    @discardableResult
+    func markSpeechHandoff() -> Bool {
+        guard let binding = currentBinding else { return false }
+        return coordinator.markSpeechHandoff(for: binding)
+    }
+
     /// 退出 TXT 阅读器，使全部绑定失效并拒收后续迟到回调。
     func close(reason: ReadingSessionCloseReason = .exited) {
         currentBinding = nil
