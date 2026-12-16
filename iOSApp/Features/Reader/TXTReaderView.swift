@@ -51,6 +51,7 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var parsedBook: TXTParsedBook?
     @State private var tocWordCounts: ReaderTOCWordCounts?
     @StateObject private var speech = SpeechPlaybackController()
+    @StateObject private var txtSession = TXTReadingSession()
     @State private var isShowingSpeech = false
     @State private var speechPosition: SpeechReadingPosition?
 
@@ -69,6 +70,7 @@ struct DownloadedWebNovelTXTReader: View {
         if preferenceID == nil { ProgressView("准备阅读偏好…") }
         else if engine != .scroll {
             TXTPagedReader(engine: engine, url: url, title: title, rules: rules, statisticsID: statisticsID,
+                           session: txtSession, adjustmentRevision: adjustmentRevision,
                            isAdjustmentActive: { isShowingAdjustment }, onAdjust: { isShowingAdjustment = true })
                 .id(adjustmentRevision)
         } else {
@@ -98,7 +100,14 @@ struct DownloadedWebNovelTXTReader: View {
             settings.activateBook(id); preferenceID = id
             ReaderKeepScreenOn.activate()
         }
+        .onValueChange(of: isShowingAdjustment) { _, active in
+            txtSession.setAdjustmentSuspended(active)
+        }
+        .onValueChange(of: engine) { _, newEngine in
+            txtSession.switchEngine(to: newEngine, restoring: true)
+        }
         .onDisappear {
+            txtSession.close(reason: .exited)
             if let preferenceID { settings.deactivateBook(preferenceID) }
             ReaderKeepScreenOn.deactivate()
         }
@@ -408,6 +417,14 @@ struct DownloadedWebNovelTXTReader: View {
                 parsedBook = book
                 tocWordCounts = nil
                 chapters = book.chapters
+                txtSession.openOrUpdate(
+                    fileHash: book.contentHash,
+                    adjustmentRevision: adjustmentRevision,
+                    rulesFingerprint: book.rulesFingerprint,
+                    chapter: ReadingChapterIdentity(index: chapterIndex),
+                    engine: .scroll,
+                    restoring: true
+                )
                 if adjustmentRevision > 0, !book.text.isEmpty,
                    let position = settings.positions.txtPosition(hash: book.contentHash), let unit = position.unit {
                     let projection = settings.projection
@@ -447,13 +464,21 @@ struct DownloadedWebNovelTXTReader: View {
             lastManualScroll = -1
             readingTimePoint = .init(resource: newIndex, fraction: 0)
             if speechPosition?.chapterIndex != newIndex { speech.suspendFollow(true) }
-            guard !isShowingAdjustment, let contentHash,
-                  parsedBook?.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
+            guard !isShowingAdjustment, let contentHash, let parsedBook,
+                  parsedBook.rulesFingerprint == settings.txtReaderIdentities[contentHash] else { return }
             let saved = settings.positions.txtPosition(hash: contentHash) ?? TXTReadingPosition(chapter: newIndex)
             var position = saved.movingToChapter(newIndex)
             if let chapters { position.tocChapterCount = chapters.count }
             guard position != saved || settings.positions.all()["txt:\(contentHash)"] == nil else { return }
-            settings.positions.recordTXT(hash: contentHash, position: position)
+            txtSession.commitPosition(
+                chapter: ReadingChapterIdentity(index: newIndex),
+                expectedFileHash: contentHash,
+                expectedRulesFingerprint: parsedBook.rulesFingerprint,
+                expectedEngine: .scroll,
+                cause: .turn
+            ) {
+                settings.positions.recordTXT(hash: contentHash, position: position)
+            }
         }
         .task(id: "\(url.path)|\(parsedBook?.rulesFingerprint ?? "")|\(chapterIndex)|\(chapters?.count ?? 0)|\(settings.projection.identity)") {
             guard let chapters, chapters.indices.contains(chapterIndex) else { return }
@@ -521,7 +546,15 @@ struct DownloadedWebNovelTXTReader: View {
         position.tocChapterCount = chapters.count
         position.chapterProgression = 1
         if position != saved || settings.positions.all()["txt:\(contentHash)"] == nil {
-            settings.positions.recordTXT(hash: contentHash, position: position)
+            txtSession.commitPosition(
+                chapter: ReadingChapterIdentity(index: chapterIndex),
+                expectedFileHash: contentHash,
+                expectedRulesFingerprint: parsedBook.rulesFingerprint,
+                expectedEngine: .scroll,
+                cause: .turn
+            ) {
+                settings.positions.recordTXT(hash: contentHash, position: position)
+            }
         }
         session.reachedEnd(explicitlyRequested: explicitlyRequested)
     }
@@ -607,6 +640,8 @@ private struct TXTPagedReader: View {
     let title: String
     let rules: TXTChapterRuleConfiguration
     var statisticsID: String? = nil
+    @ObservedObject var session: TXTReadingSession
+    let adjustmentRevision: Int
     var isAdjustmentActive: () -> Bool
     var onAdjust: () -> Void
 
@@ -653,7 +688,17 @@ private struct TXTPagedReader: View {
         var position = (saved ?? TXTReadingPosition(chapter: lastChapter)).movingToChapter(lastChapter)
         position.tocChapterCount = source.toc.count
         position.chapterProgression = 1
-        if position != saved { settings.positions.recordTXT(hash: parsed.contentHash, position: position) }
+        if position != saved {
+            self.session.commitPosition(
+                chapter: ReadingChapterIdentity(index: lastChapter),
+                expectedFileHash: parsed.contentHash,
+                expectedRulesFingerprint: parsed.rulesFingerprint,
+                expectedEngine: engine,
+                cause: .turn
+            ) {
+                settings.positions.recordTXT(hash: parsed.contentHash, position: position)
+            }
+        }
         session.reachedEnd()
     }
 
@@ -676,6 +721,16 @@ private struct TXTPagedReader: View {
             settings.activateBook("txt:" + hash)
             let source = TextChapterSource(bookTitle: title, units: units, layoutIdentity: identity)
             let start = (settings.positions.txtPosition(hash: hash) ?? TXTReadingPosition(chapter: 0)).pagedStart(in: source)
+            let initialChapter = source.tocEntry(containingUnit: start.unit) ?? 0
+            let expectedEngine = engine
+            session.openOrUpdate(
+                fileHash: hash,
+                adjustmentRevision: adjustmentRevision,
+                rulesFingerprint: parsed.rulesFingerprint,
+                chapter: ReadingChapterIdentity(index: initialChapter),
+                engine: expectedEngine,
+                restoring: true
+            )
             book = PagedTextBook(
                 source: source, startUnit: start.unit, startOffset: start.offset,
                 onPosition: { [weak source] unit, offset in
@@ -694,7 +749,15 @@ private struct TXTPagedReader: View {
                     // 打开时会报告恢复的页面；若重新写入时间戳，下次同步时
                     // 此设备可能覆盖另一台设备较新的阅读位置。
                     guard position != saved else { return }
-                    settings.positions.recordTXT(hash: hash, position: position)
+                    session.commitPosition(
+                        chapter: ReadingChapterIdentity(index: chapter),
+                        expectedFileHash: hash,
+                        expectedRulesFingerprint: parsed.rulesFingerprint,
+                        expectedEngine: expectedEngine,
+                        cause: .turn
+                    ) {
+                        settings.positions.recordTXT(hash: hash, position: position)
+                    }
                 }, readiumIdentity: identity,
                 positionUpdatedAt: settings.positions.all()["txt:\(hash)"]?.updatedAt,
                 bookmarkKey: "txt:\(hash)",

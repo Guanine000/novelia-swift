@@ -510,17 +510,24 @@ extension ReadiumEPUBReaderModel {
     var locatorTimeKey: String? { bookHash.map(ReadiumLocatorKeys.bookTime(hash:)) }
 
     func save(_ locator: Locator) {
-        guard let hash = bookHash,
+        guard !readingSession.isClosedForExit,
+              let hash = bookHash,
               let key = locatorKey, let timeKey = locatorTimeKey,
               let json = try? locator.jsonString() else { return }
         guard webContext == nil || pendingWebPositionWrite else { return }
-        pendingWebPositionWrite = false
-        UserDefaults.standard.set(json, forKey: key)
-        UserDefaults.standard.set(Date(), forKey: timeKey)
         let spine = navigationIndex?.resourceIndex(for: locator.href) ?? 0
-        settings.recordEPUBPosition(
-            hash: hash, fraction: locator.locations.totalProgression ?? 0,
-            spineIndex: spine, chapterOffset: nil, chapterProgression: locator.locations.progression, context: webContext, paths: webChapterPaths)
+        readingSession.commitPosition(
+            chapter: ReadingChapterIdentity(index: spine),
+            expectedFileHash: hash,
+            cause: .turn
+        ) {
+            pendingWebPositionWrite = false
+            UserDefaults.standard.set(json, forKey: key)
+            UserDefaults.standard.set(Date(), forKey: timeKey)
+            settings.recordEPUBPosition(
+                hash: hash, fraction: locator.locations.totalProgression ?? 0,
+                spineIndex: spine, chapterOffset: nil, chapterProgression: locator.locations.progression, context: webContext, paths: webChapterPaths)
+        }
     }
 
     /// 本机 Locator 优先；若 WebDAV 合并来的位置更新（例如来自旧引擎或其他设备），改按其恢复。

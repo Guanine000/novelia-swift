@@ -35,6 +35,8 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
         } else if !receivedBookLocation {
             // 打开或恢复时不写入：同步前打开书若写入当前时间，会让本机旧进度盖过其他设备较新的进度。
             receivedBookLocation = true
+            let spine = navigationIndex?.resourceIndex(for: locator.href) ?? 0
+            readingSession.finishRestoration(chapter: ReadingChapterIdentity(index: spine))
         } else if previous != locator {
             save(locator)
         }

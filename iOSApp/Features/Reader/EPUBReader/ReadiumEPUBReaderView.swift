@@ -203,7 +203,10 @@ private struct ReadiumEPUBReaderViewContent: View {
             // 离开阅读器时把会话交给跨页迷你条继续。Readium 官方引擎绑定导航器，
             // 因此连同模型一起保留（retained），否则导航器随视图释放、朗读立即失效。
             if model.speech.isActive {
+                model.readingSession.markSpeechHandoff()
                 speechHandoff?.adopt(model.speech, retained: model)
+            } else {
+                model.closeReadingSession()
             }
             if !wasBatteryMonitoringEnabled {
                 UIDevice.current.isBatteryMonitoringEnabled = false

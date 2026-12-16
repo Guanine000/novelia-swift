@@ -65,14 +65,32 @@ final class EPUBReaderModel: ObservableObject {
                 let length = pageBook?.savedLength(spineIndex: location.spineIndex)
                 let progression = offset.flatMap { offset in length.map { EPUBChapterProgress.progression(offset: offset, length: $0) } }
                 if webContext == nil {
-                    settings.positions.recordEPUB(
-                        hash: openedBookHash, fraction: overallProgress, spineIndex: location.spineIndex, chapterOffset: offset,
-                        chapterProgression: progression,
-                        nativeChapterOffset: pageBook?.sourceOffset(spineIndex: location.spineIndex, pageIndex: location.pageIndex),
-                        nativeSourceHash: pageBook?.sourceHash(spineIndex: location.spineIndex))
+                    let cause: ReadingPositionCause = switch locationCause {
+                    case "speech": .speech
+                    case "toc", "bookmark", "search", "scrubber", "jump": .jump
+                    default: .turn
+                    }
+                    readingSession.commitPosition(
+                        chapter: ReadingChapterIdentity(index: location.spineIndex),
+                        expectedFileHash: openedBookHash,
+                        cause: cause
+                    ) {
+                        settings.positions.recordEPUB(
+                            hash: openedBookHash, fraction: overallProgress, spineIndex: location.spineIndex, chapterOffset: offset,
+                            chapterProgression: progression,
+                            nativeChapterOffset: pageBook?.sourceOffset(spineIndex: location.spineIndex, pageIndex: location.pageIndex),
+                            nativeSourceHash: pageBook?.sourceHash(spineIndex: location.spineIndex))
+                    }
                 } else {
-                    settings.recordEPUBPosition(hash: openedBookHash, fraction: overallProgress, spineIndex: location.spineIndex,
-                                               chapterOffset: offset, chapterProgression: progression, context: webContext, paths: webChapterPaths)
+                    let cause: ReadingPositionCause = locationCause == "speech" ? .speech : .turn
+                    readingSession.commitPosition(
+                        chapter: ReadingChapterIdentity(index: location.spineIndex),
+                        expectedFileHash: openedBookHash,
+                        cause: cause
+                    ) {
+                        settings.recordEPUBPosition(hash: openedBookHash, fraction: overallProgress, spineIndex: location.spineIndex,
+                                                   chapterOffset: offset, chapterProgression: progression, context: webContext, paths: webChapterPaths)
+                    }
                 }
             }
         }
@@ -105,6 +123,7 @@ final class EPUBReaderModel: ObservableObject {
                      starts: starts.isEmpty ? Array(container.spine.indices) : starts, projection: projection)
     }
 
+    let readingSession = EPUBReadingSession()
     var openedBookHash: String?
     var textBookmarkKey: String?
     var textTOCWordCounts: (@Sendable () async -> ReaderTOCWordCounts)?
@@ -120,7 +139,9 @@ final class EPUBReaderModel: ObservableObject {
     private var restoredNativePosition: (offset: Int, hash: String)?
     /// 正在进行的重排数量。重排期间位置会临时归零，此时的变化不写入阅读位置；
     /// 用计数而不是保存/恢复布尔值，避免新重排取消旧重排时旧任务的收尾把状态写乱。
-    var activeRelayouts = 0
+    var activeRelayouts = 0 {
+        didSet { readingSession.setRelayoutSuspended(activeRelayouts > 0) }
+    }
     /// 尚未完成的保位重排所要回到的位置。重排开始时会把位置归零并换成空的分页结果，
     /// 若它被下一次重排取消（例如切到后台时系统截图导致深浅色或尺寸来回切换），
     /// 后一次必须沿用这里的锚点，不能从已归零的状态重新计算，否则会落到本章第一页。
@@ -442,6 +463,7 @@ final class EPUBReaderModel: ObservableObject {
     /// 阅读器离开屏幕时，停止其启动的所有排版任务。已完成的章节排版
     /// 保留在共享协调器缓存中，供下次打开同一本书复用。
     func close() {
+        readingSession.close(reason: .exited)
         var cancelled = cancelLayoutTasks()
         if let openTask {
             openTask.cancel()
@@ -552,6 +574,14 @@ final class EPUBReaderModel: ObservableObject {
                 seek(to: fraction, restoring: true)
             }
             if status == .ready {
+                readingSession.open(
+                    fileHash: bookHash,
+                    webNovelID: webContext?.bookKey,
+                    contentVersion: settings.projection.identity,
+                    initialChapter: ReadingChapterIdentity(index: location.spineIndex),
+                    engine: .native,
+                    restoring: restored
+                )
                 prepareTOCDiagnosticsPrompt(bookHash: bookHash)
             }
         } catch {

@@ -56,6 +56,8 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     @Published private(set) var navigatorRevision = 0
     /// 朗读控制器：每本书独立实例，不恢复全局 shared。
     let speech = SpeechPlaybackController()
+    /// EPUB 阅读会话协调器：统一打开/恢复守卫、朗读移交与退出关闭，不设全局 shared。
+    let readingSession = EPUBReadingSession()
     var speechSelection: (any SpeechEngineSelecting)?
     private var lastSpeechDecorationTap = Date.distantPast
     /// 各章节 WebView 读到的书籍 html/body 底色（WebView 释放后自动移除）。
@@ -271,6 +273,15 @@ final class ReadiumEPUBReaderModel: ObservableObject {
             resetTOCGeometry()
             let initial = await savedLocator(publication: publication, hash: hash)
             try makeNavigator(initialLocation: initial)
+            let initialSpine = initial.flatMap { navigationIndex?.resourceIndex(for: $0.href) } ?? 0
+            readingSession.open(
+                fileHash: hash,
+                webNovelID: webContext?.bookKey,
+                contentVersion: settings.projection.identity,
+                initialChapter: ReadingChapterIdentity(index: initialSpine),
+                engine: .readium,
+                restoring: true
+            )
             status = .ready
             Self.shareable.notice(ReaderDiagnosticMessage.readiumOpened(resources: publication.readingOrder.count, positions: positionCount))
         } catch {
@@ -296,6 +307,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     /// 惰性 Publication 不走 EPUB 文件解析，也不写入 EPUB 的进度命名空间。
     func open(textBook: PagedTextBook, systemIsDark: Bool) async {
         guard status == .idle, let source = textBook.source as? TextChapterSource else { return }
+        readingSession.resetForHostedTextBook()
         status = .opening
 #if DEBUG
         curlOpeningStartedAt = ProcessInfo.processInfo.systemUptime
@@ -349,9 +361,17 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         catch { textLoadFailure = Self.describe(error) }
     }
 
+    /// 退出 Readium 阅读器（且无后台朗读移交）时关闭会话并取消迟到文本换算任务。
+    func closeReadingSession() {
+        textPositionTask?.cancel()
+        textPositionTask = nil
+        readingSession.close(reason: .exited)
+    }
+
     /// 取消过期页面回调，避免慢章节的换算覆盖已经翻到的新位置。
     func saveTextPosition(_ location: Locator) {
-        guard let book = textBook, let source = book.source as? TextChapterSource,
+        guard !readingSession.isClosedForExit,
+              let book = textBook, let source = book.source as? TextChapterSource,
               let unit = navigationIndex?.resourceIndex(for: location.href) else { return }
         // 打开或恢复页面时不刷新同步时间戳。
         if !receivedTextLocation {

@@ -269,7 +269,7 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 | `ReadiumTextPublication.swift` | 将 TXT/在线文本章节包装为 Readium Publication，并提供导航索引 |
 | `ReadiumEPUBReaderModel.swift`、`ReadiumEPUBReaderSupport.swift`、`ReadiumNavigatorDelegateSupport.swift`、`ReadiumEPUBReaderDiagnostics.swift`、`ReadiumEPUBReaderView.swift` | Readium 内容加载、导航、代理回调、书签/搜索/手势与拟真翻页快照、全书诊断与插图收集、显示和位置连接 |
 | `ReaderSettings.swift`、`ReaderSettingsAdapters.swift` | 持久化阅读偏好及引擎/界面适配 |
-| `ReadingSession.swift`、`OnlineReadingSession.swift` | Core 阅读会话协调器及在线阅读试点适配：统一书籍/章节/渲染版本身份、引擎绑定与加载代次失效、恢复期提交守卫、受控历史上报、朗读移交及单实例事件分发；`ReaderView` 与 `OnlinePagedReader` 共用同一会话实例，不持有存储、排版、WebView 或全局事件总线 |
+| `ReadingSession.swift`、`OnlineReadingSession.swift`、`LocalBookReadingSession.swift` | Core 阅读会话协调器与在线/TXT/EPUB 适配：统一书籍/章节/渲染与修订版本身份、引擎绑定与加载代次失效、恢复期与重排/手工目录暂停提交守卫、受控历史上报、朗读移交及单实例事件分发；保留各引擎既有坐标，不持有存储、排版、WebView 或全局事件总线 |
 
 分页规则由 Core 的 ReaderEnginePolicy 统一计算。只有链接原生引擎且运行 iOS 17 及以上时才显示引擎开关，并默认使用 YueduCoreText。低系统与 Legacy 仅使用 Readium 分页，不能覆盖 readerEPUBReadium。TXT 和在线阅读先按各书设置选择滚动或分页。关于页、设置及诊断显示实际分页配置，许可证按链接内容列出。原生入口仍需保留编译条件和 #available 保护。
 
