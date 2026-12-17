@@ -274,11 +274,14 @@ final class EPUBReaderModel: ObservableObject {
     private static let styleDefaultsKey = ReaderSettings.epubStyleKey
 
     let settings: ReaderSettings
+    // 与界面观察和同步使用同一实例，独立验证环境也不回查生产背景。
+    let backgrounds: ReaderBackgroundStore
     let webContext: WebNovelEPUBContext?
     let onReachedEnd: (() -> Void)?
 
-    init(settings: ReaderSettings, webContext: WebNovelEPUBContext? = nil, onReachedEnd: (() -> Void)? = nil, layoutCoordinator: EPUBLayoutCoordinator = .shared) {
+    init(settings: ReaderSettings, backgrounds: ReaderBackgroundStore, webContext: WebNovelEPUBContext? = nil, onReachedEnd: (() -> Void)? = nil, layoutCoordinator: EPUBLayoutCoordinator = .shared) {
         self.settings = settings
+        self.backgrounds = backgrounds
         self.webContext = webContext; self.onReachedEnd = onReachedEnd
         self.layoutCoordinator = layoutCoordinator
         annotationObservation = settings.annotations.objectWillChange.sink { [weak self] _ in
@@ -704,7 +707,7 @@ final class EPUBReaderModel: ObservableObject {
     /// 页面底色（浅色=米色纸面，深色=近黑）。
     var pageBackground: UIColor {
         let settings = self.settings
-        return UIColor(settings.backgrounds.color(dark: isDarkMode,
+        return UIColor(backgrounds.color(dark: isDarkMode,
             fallback: settings.appearance.background(system: isDarkMode ? .dark : .light)))
     }
 
@@ -768,7 +771,7 @@ final class EPUBReaderModel: ObservableObject {
         config.paragraphSpacing = style.paragraphSpacing
         config.contentInsets = contentInsets
         config.textColor = pageTextColor
-        config.backgroundColor = settings.backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height) == nil ? pageBackground : .clear
+        config.backgroundColor = backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height) == nil ? pageBackground : .clear
         switch style.textAlignment ?? .bookDefault {
         case .bookDefault: config.defaultTextAlignment = .natural
         case .justified: config.defaultTextAlignment = .justified

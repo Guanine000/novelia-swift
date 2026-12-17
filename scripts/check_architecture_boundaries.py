@@ -8,26 +8,67 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# 只约束已独立的规则；论坛富文本等平台适配仍可使用界面框架。
+PURE_RULES = {
+    "Features/Library/ReadingHistoryRules.swift", "Features/Library/LibraryFileTransaction.swift",
+    "Features/Library/LocalLibraryIndexWriter.swift", "Support/RequestGeneration.swift",
+    "Features/Reader/ReadingSession.swift", "Features/Reader/LocalBookReadingSession.swift",
+    "Features/Reader/OnlineReadingSession.swift", "Features/Reader/ReadingSessionIntegrations.swift",
+}
+INDEX_OWNERS = {"Library/WenkuLocalLibraryStore.swift", "Downloads/WebNovelDownloadStore.swift"}
+APP_STATE = (r"(?:ReadingPositionStore|ReaderBookmarkStore|ReaderAnnotationStore|ReaderSettings|"
+             r"ReadingStatisticsStore|LibraryStateStore|WebDAVSyncStore|CloudBookStore|"
+             r"BlockedTagsStore|ReaderBackgroundStore|ForumBrowseHistoryStore)")
+
+
+def swift_code(text):
+    # 保留行号；索引文件名仅作为路径调用实参参与检查，普通日志字符串仍忽略。
+    def mask(match):
+        value = match.group()
+        if value == '"library.json"':
+            return 'INDEX_FILENAME_LITERAL'
+        return ' ' + '\n' * value.count('\n')
+    return re.sub(r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', mask, text)
+
+
 def violations(root=ROOT):
     rules = [
         ("Sources/NoveliaIOSCore/Domain", r"\b(?:SwiftUI|UIKit|AppServices|NoveliaAPIClient|ForumAPIClient|WebDAVSyncStore)\b",
          "Domain must not depend on UI, composition or concrete API clients"),
         ("Sources/NoveliaIOSCore/Infrastructure", r"\b(?:SwiftUI|AppServices|RootView)\b",
          "API infrastructure must not depend on UI or App composition"),
-        ("iOSApp/Features", r"\b(?:NoveliaAPIClient|ForumAPIClient|AppServices)\b",
-         "Features must consume feature-scoped dependencies and Domain contracts, never concrete API clients or full AppServices"),
         ("iOSApp/Features/Reader", r"\b(?:WebDAVSyncStore|ReadingStatisticsStore)\b",
          "Readers must use ReaderDependencies, progress and activity contracts"),
+        ("iOSApp/Features",
+         rf"\b{APP_STATE}\s*(?:\(|\.\s*(?:init\s*\(|shared\b))|"
+         rf":\s*{APP_STATE}\s*(?:=|\{{)\s*\.\s*(?:shared\b|init\s*\()",
+         "Features must use App-owned state"),
     ]
     for folder, pattern, reason in rules:
         for path in sorted((root / folder).rglob("*.swift")):
-            # 忽略注释与字符串字面量，同时保留行号。这只是范围有限的回归守卫，
-            # 不是 Swift 解析器，也不等同于编译器的模块边界。
-            source = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
-                            lambda match: "\n" * match[0].count("\n"), path.read_text())
-            for match in re.finditer(pattern, source):
-                line = source.count("\n", 0, match.start()) + 1
-                yield f"{path.relative_to(root)}:{line}: {reason}: {match[0]}"
+            source = swift_code(path.read_text())
+            yield from matches(root, path, source, pattern, reason)
+            if folder != "iOSApp/Features":
+                continue
+            yield from matches(root, path, source, r"\b(?:NoveliaAPIClient|ForumAPIClient|AppServices)\b",
+                               "Features must consume feature-scoped dependencies and Domain contracts")
+            if path.relative_to(root / folder).as_posix() not in INDEX_OWNERS:
+                yield from matches(root, path, source,
+                                   r"\b(?:LocalLibraryIndexWriter|LocalLibraryRepository)\b|"
+                                   r"\bappendingPathComponent\s*\(\s*INDEX_FILENAME_LITERAL\b|"
+                                   r"\.write\s*\([^)]*\bto\s*:\s*(?:self\s*\.\s*)?indexURL\b",
+                                   "Library index access belongs to the owning Store and repository")
+    for relative in sorted(PURE_RULES):
+        path = root / "Sources/NoveliaIOSCore" / relative
+        if path.is_file():
+            yield from matches(root, path, swift_code(path.read_text()), r"\b(?:SwiftUI|UIKit)\b",
+                               "Business rules must not depend on UI frameworks")
+
+
+def matches(root, path, source, pattern, reason):
+    for match in re.finditer(pattern, source):
+        line = source.count("\n", 0, match.start()) + 1
+        yield f"{path.relative_to(root)}:{line}: {reason}: {match[0]}"
 
 
 def target_membership_violations(root=ROOT):
@@ -42,9 +83,10 @@ def target_membership_violations(root=ROOT):
     legacy_sources = phase("A15E00000000000000000001")
     main_frameworks = phase("C10000000000000000000001")
     legacy_frameworks = phase("C15E00000000000000000001")
-    if isinstance(main_sources, str) and main_sources.startswith("missing"):
-        yield main_sources
-        return
+    for section in (main_sources, legacy_sources, main_frameworks, legacy_frameworks):
+        if section.startswith("missing"):
+            yield section
+            return
     def listed(phase_text):
         files = re.search(r"files = \((.*?)\);", phase_text, re.S)
         return re.findall(r"/\* ([^*]+) \*/", files.group(1)) if files else []
@@ -74,7 +116,11 @@ def target_membership_violations(root=ROOT):
     for target, frameworks, sources in (("Novelia", main_fw, main_names), ("NoveliaLegacy", legacy_fw, legacy_names)):
         if "CLibMobi in Frameworks" not in frameworks:
             yield f"{target} missing CLibMobi in Frameworks"
-        for name in ("KindleEPUBConverter.swift in Sources", "LocalLibraryBackup.swift in Sources", "ReaderEnginePolicy.swift in Sources"):
+        required = {Path(path).name for path in PURE_RULES | INDEX_OWNERS}
+        required.update({"KindleEPUBConverter.swift", "LocalLibraryBackup.swift", "ReaderEnginePolicy.swift",
+                         "ReadingHistoryStore.swift", "AppServices.swift", "FeatureDependencies.swift"})
+        for filename in sorted(required):
+            name = filename + " in Sources"
             if name not in sources:
                 yield f"{target} missing {name}"
     if "YueduCoreText in Frameworks" not in main_fw or "relativePath = Vendor/YueduCoreText;" not in text:
@@ -85,6 +131,10 @@ def target_membership_violations(root=ROOT):
         yield f"Frameworks diverged: main-only {sorted(main_fw - legacy_fw)}, legacy-only {sorted(legacy_fw - main_fw)}"
     main_resources = phase("A20000000000000000000002")
     legacy_resources = phase("A15E00000000000000000002")
+    for section in (main_resources, legacy_resources):
+        if section.startswith("missing"):
+            yield section
+            return
     if set(listed(main_resources)) != set(listed(legacy_resources)):
         yield "Resources phases differ between Novelia and NoveliaLegacy"
     if "NOVELIA_READIUM_ONLY" not in text:

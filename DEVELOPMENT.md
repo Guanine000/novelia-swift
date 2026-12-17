@@ -763,7 +763,13 @@ Novelia 和 NoveliaLegacy 均以 iOS 15 为最低部署版本，前者链接 Ven
 
 ## 架构演进
 
-`check_architecture_boundaries.py` 检查 Domain 不反向引用 UI／App／具体 API、Infrastructure 不引用界面组装、Feature 不直接引用具体 API、阅读器不引用同步 UI／具体统计 Store，并核对两个 App 目标的部署版本、`NOVELIA_READIUM_ONLY` 和被排除的源文件。它是忽略注释与普通字符串的窄范围静态守卫，不替代 Swift 编译和实际替代服务测试。两个目标仍编译同一套源文件，没有拆成多个 Swift Package。
+`check_architecture_boundaries.py` 检查 Domain 不反向引用 UI／App／具体 API、Infrastructure 不引用界面组装、Feature 不直接引用具体 API、阅读器不引用同步 UI／具体统计 Store，并核对两个 App 目标的部署版本、`NOVELIA_READIUM_ONLY` 和被排除的源文件。它还检查已独立的历史、请求、文件事务、书库提交和阅读会话规则不依赖 SwiftUI 或 UIKit。只有文库与网络下载 Store 组装书库索引仓库，索引路径留在初始化器内。功能页面不可构造 App 持有的持久化状态或回查共享实例。两个 EPUB 入口从环境取出同一背景对象，传给观察视图与模型，确保绘制、设置和同步使用相同资源。
+
+这些检查只识别约定的路径、类型名和常见写法，无法解析别名或追踪间接写入。移动规则文件时同步维护脚本的路径集合、工程成员与正反例。用 `python3 -I scripts/test_local_release.py` 验证合成违规样例，并实际编译两个目标、验证替代服务和检查 Release 可执行文件。
+
+`ReadingHistoryRules` 处理有效性、同书置顶、最多 200 条本地记录、云端首次出现优先和 v1 缓存键。账号切换、请求代次和写盘仍归 `ReadingHistoryStore`。纯规则用 `ReadingHistoryRulesTests` 验证，真实 Store 的跨作用域迟到写入及登录生命周期用 `test_service_consumers.py`。文件和提交测试分别覆盖事务、索引仓库与 Store 整体回滚；请求代次及会话测试不替代真实消费方和朗读平台桩。
+
+SwiftPM 使用 Core、EPUB、Kindle、EPUBToolbox 四个业务 target 测试生产源码。App 两个目标继续直接编译适用源码，Legacy 排除原生分页。会话与引擎策略、进度和朗读移交共用类型；EPUB 还受平台条件与分页依赖约束。Kindle 转换已有独立测试入口。出现实际跨模块复用、无法用访问权限约束的越界或可测量的编译瓶颈时，再用相同工具链和目标对照干净、无改动与局部修改构建，并核对链接、资源及 Release 排除。
 
 架构注释使用中文。关键类型说明职责、实例所有者、依赖与需要保留的兼容行为；复杂流程说明原因和边界。注释应描述实际实现，避免重复类型名、逐行翻译普通代码或写入当次工作成果。调整实现时同步更新相关注释，许可证原文与工具指令保持原样。
 

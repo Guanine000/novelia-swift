@@ -23,7 +23,7 @@ extension EPUBReaderModel {
     private func schedulePrerender(around spineIndex: Int, pageIndex: Int) {
         guard let pageBook, let container = source else { return }
         let background = pageBackground
-        let bgImage = settings.backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)
+        let bgImage = backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)
         let scale = displayScale
         let currentCount = pageCount(spineIndex: spineIndex)
 
@@ -202,7 +202,7 @@ extension EPUBReaderModel {
         var result = EPUBPagerView.PageImages(
             previous: cachedImage(location.spineIndex, location.pageIndex - 1, background: background),
             current: pageBook.renderedImage(for: pageID(location.spineIndex, location.pageIndex),
-                                            scale: displayScale, background: background, backgroundImage: settings.backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)),
+                                            scale: displayScale, background: background, backgroundImage: backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)),
             next: cachedImage(location.spineIndex, location.pageIndex + 1, background: background)
         )
         result.size = size
@@ -273,7 +273,7 @@ extension EPUBReaderModel {
         let ids = (0..<2).map { pageID(target.spineIndex, target.pageIndex + $0) }
         let secondAvailable = pageBook.isPageAvailable(ids[1])
         if let cached = spreadCache[ids[0]], cached.secondLeafAvailable == secondAvailable { return cached.image }
-        let leaves = ids.map { pageBook.renderedImage(for: $0, scale: displayScale, background: pageBackground, backgroundImage: settings.backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)) }
+        let leaves = ids.map { pageBook.renderedImage(for: $0, scale: displayScale, background: pageBackground, backgroundImage: backgrounds.image(dark: isDarkMode, landscape: viewportSize.width > viewportSize.height)) }
         let format = UIGraphicsImageRendererFormat()
         format.scale = displayScale
         format.opaque = true

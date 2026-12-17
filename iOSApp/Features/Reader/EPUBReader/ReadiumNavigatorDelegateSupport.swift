@@ -271,7 +271,7 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
             let bounds = navigator?.view.bounds ?? spreadView.bounds
-            let hasImage = settings.backgrounds.image(dark: isDarkMode, landscape: bounds.width > bounds.height) != nil
+            let hasImage = backgrounds.image(dark: isDarkMode, landscape: bounds.width > bounds.height) != nil
             let rule = ReaderBookBackgroundFollow(storedValue: UserDefaults.standard.string(forKey: SettingsKey.readerBookBackgroundFollow))
             if rule.follows(red: red, green: green, blue: blue, hasBackgroundImage: hasImage) { followed = color }
         }
@@ -401,18 +401,18 @@ extension ReadiumEPUBReaderModel {
         return navigator.settings.verticalText == false && navigator.settings.scroll == false
     }
     var curlPaperColor: UIColor {
-        UIColor(settings.backgrounds.color(dark: isDarkMode,
+        UIColor(backgrounds.color(dark: isDarkMode,
             fallback: settings.appearance.background(system: isDarkMode ? .dark : .light)))
     }
     func curlPaperBackground(size: CGSize) -> UIImage? {
-        settings.backgrounds.image(dark: isDarkMode, landscape: size.width > size.height)
+        backgrounds.image(dark: isDarkMode, landscape: size.width > size.height)
     }
     var curlAppearanceKey: String {
         // 缓存键必须稳定；未排序的 JSON 会让同一份样式反复失效并阻塞用户翻页。
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return ((try? encoder.encode(style).base64EncodedString()) ?? "")
-            + "|\(isDarkMode)|\(settings.backgrounds.revision)|\(UserDefaults.standard.string(forKey: SettingsKey.readerBookBackgroundFollow) ?? "")"
+            + "|\(isDarkMode)|\(backgrounds.revision)|\(UserDefaults.standard.string(forKey: SettingsKey.readerBookBackgroundFollow) ?? "")"
     }
 
     func afterCurlRestores(_ action: @escaping @MainActor () -> Void) -> Bool {
@@ -465,7 +465,7 @@ extension ReadiumEPUBReaderModel {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             color.getRed(&r, green: &g, blue: &b, alpha: &a)
             let bounds = navigator?.view.bounds ?? web.bounds
-            let hasImage = settings.backgrounds.image(dark: isDarkMode, landscape: bounds.width > bounds.height) != nil
+            let hasImage = backgrounds.image(dark: isDarkMode, landscape: bounds.width > bounds.height) != nil
             computed = rule.follows(red: r, green: g, blue: b, hasBackgroundImage: hasImage) ? color : nil
         } else {
             computed = nil

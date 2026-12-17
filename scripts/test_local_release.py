@@ -38,6 +38,45 @@ class LocalReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "validation"):
                 check("", True)
 
+    def test_feature_and_business_boundaries(self):
+        check = runpy.run_path(str(Path(__file__).with_name("check_architecture_boundaries.py")))["violations"]
+        page = "iOSApp/Features/Library/Detail.swift"
+        cases = [
+            (page, "let services: AppServices"),
+            ("iOSApp/Features/Reader/View.swift", "let sync: WebDAVSyncStore"),
+            ("Sources/NoveliaIOSCore/Domain/Book.swift", "import SwiftUI"),
+            ("Sources/NoveliaIOSCore/Features/Library/ReadingHistoryRules.swift", "import UIKit"),
+            (page, "let writer = LocalLibraryIndexWriter()"),
+            (page, 'let url = dir.appendingPathComponent("library.json")'),
+            (page, "try data.write(to: self.indexURL)"),
+            (page, "let other = ReaderSettings()"),
+            (page, "let tags = BlockedTagsStore.shared"),
+            (page, "var backgrounds: ReaderBackgroundStore { .shared }"),
+            (page, "let local: LibraryStateStore = .init()"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, source in cases:
+                with self.subTest(source=source):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("// 注释\n" + source)
+                    errors = list(check(root))
+                    self.assertTrue(any(error.startswith(name + ":2:") for error in errors), errors)
+                    path.unlink()
+            for name, source in [
+                (page, '// AppServices\n/* ReaderSettings() */\nprint("LocalLibraryIndexWriter")'),
+                (page, '@EnvironmentObject var settings: ReaderSettings'),
+                ("iOSApp/App/AppServices.swift", "let tags = BlockedTagsStore()"),
+                ("iOSApp/Features/Library/WenkuLocalLibraryStore.swift", "let writer = LocalLibraryIndexWriter()"),
+                ("Tests/Fixture.swift", "let other = ReaderSettings()"),
+            ]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+                self.assertEqual(list(check(root)), [])
+                path.unlink()
+
     def test_target_dependencies_are_not_just_relative(self):
         rules = runpy.run_path(str(Path(__file__).with_name("check_architecture_boundaries.py")))
         project = Path("NoveliaIOS.xcodeproj/project.pbxproj")
@@ -46,7 +85,8 @@ class LocalReleaseTests(unittest.TestCase):
             root = Path(directory)
             (root / project).parent.mkdir()
             for name in ("CLibMobi in Frameworks", "KindleEPUBConverter.swift in Sources",
-                         "LocalLibraryBackup.swift in Sources", "ReaderEnginePolicy.swift in Sources"):
+                         "LocalLibraryBackup.swift in Sources", "ReaderEnginePolicy.swift in Sources",
+                         "ReadingHistoryRules.swift in Sources", "LocalLibraryIndexWriter.swift in Sources"):
                 with self.subTest(name=name):
                     (root / project).write_text(text.replace(name, "Missing"))
                     errors = list(rules["target_membership_violations"](root))

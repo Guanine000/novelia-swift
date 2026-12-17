@@ -10,7 +10,7 @@ final class LocalLibraryIndexWriter: @unchecked Sendable {
     }
 
     /// 索引解码、文件存在性检查及旧记录整理都在后台执行。损坏文件抛错保留，不能当空书库覆盖。
-    func read<Value: Decodable & Sendable>(_ type: Value.Type, from url: URL, fallback: Value,
+    fileprivate func read<Value: Decodable & Sendable>(_ type: Value.Type, from url: URL, fallback: Value,
                                            normalize: @escaping @Sendable (Value) -> Value = { $0 }) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {

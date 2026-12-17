@@ -40,7 +40,6 @@ struct SyncedBlockedTag: Codable, Equatable {
 
 @MainActor
 final class BlockedTagsStore: ObservableObject {
-    static let shared = BlockedTagsStore()
     @Published private(set) var tags: [String]
     @Published private(set) var wenkuTags: [String: [String]]
     private let defaults: UserDefaults

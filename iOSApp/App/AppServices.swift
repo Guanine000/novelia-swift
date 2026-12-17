@@ -128,7 +128,7 @@ final class LocalAppServices {
                   bookmarks: ReaderBookmarkStore(directory: ReaderBookmarkStore.defaultDirectory),
                   annotations: ReaderAnnotationStore(directory: ReaderAnnotationStore.defaultDirectory),
                   statistics: ReadingStatisticsStore(deviceModel: UIDevice.current.model),
-                  blockedTags: .shared, backgrounds: .shared, cloudBooks: CloudBookStore(),
+                  blockedTags: BlockedTagsStore(), backgrounds: ReaderBackgroundStore(), cloudBooks: CloudBookStore(),
                   passwordStore: .keychain)
     }
 

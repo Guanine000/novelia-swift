@@ -15,7 +15,6 @@ final class WenkuLocalLibraryStore: ObservableObject {
     private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
     private let fileManager: FileManager
     private let directory: URL
-    private let indexURL: URL
     private let repository: LocalLibraryRepository<LocalWenkuEPUB>
     private var hasLoaded = false
     var isReady: Bool { hasLoaded }
@@ -36,7 +35,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
         let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = directory ?? support.appendingPathComponent("WenkuEPUB", isDirectory: true)
         self.directory = directory
-        indexURL = directory.appendingPathComponent("library.json")
+        let indexURL = directory.appendingPathComponent("library.json")
         repository = LocalLibraryRepository(url: indexURL, writer: indexWriter) { saved in
             LibraryOrganizer.uniqueRecords(
                 saved.filter { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.filename).path) },

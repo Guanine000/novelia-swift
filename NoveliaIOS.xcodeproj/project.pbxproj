@@ -151,6 +151,7 @@
 		D30000000000000000000003 /* ReaderSettingsAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000004 /* ReaderSettingsAdapters.swift */; };
 		E50000000000000000000001 /* LibraryOrganizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000001 /* LibraryOrganizer.swift */; };
 		A96B00000000000000000002 /* WebNovelBookshelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000001 /* WebNovelBookshelf.swift */; };
+		BA62F0000000000000000002 /* ReadingHistoryRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA62F0000000000000000001 /* ReadingHistoryRules.swift */; };
 		A96C00000000000000000002 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C00000000000000000001 /* DownloadQueue.swift */; };
 		E500000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E510000000000000000000C1 /* LibraryReadingCompletion.swift */; };
 		E70000000000000000000001 /* ReadingStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71000000000000000000001 /* ReadingStatistics.swift */; };
@@ -283,6 +284,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F0000000000000000003E /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000002 /* LibraryStore.swift */; };
 		A15F0000000000000000003F /* LibraryOrganizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000001 /* LibraryOrganizer.swift */; };
 		A96B00000000000000000003 /* WebNovelBookshelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000001 /* WebNovelBookshelf.swift */; };
+		BA62F0000000000000000003 /* ReadingHistoryRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA62F0000000000000000001 /* ReadingHistoryRules.swift */; };
 		A96C00000000000000000003 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C00000000000000000001 /* DownloadQueue.swift */; };
 		A15F000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E510000000000000000000C1 /* LibraryReadingCompletion.swift */; };
 		A15F00000000000000000040 /* ReadingStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71000000000000000000001 /* ReadingStatistics.swift */; };
@@ -561,6 +563,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		D30000000000000000000004 /* ReaderSettingsAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderSettingsAdapters.swift; sourceTree = "<group>"; };
 		E51000000000000000000001 /* LibraryOrganizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryOrganizer.swift; sourceTree = "<group>"; };
 		A96B00000000000000000001 /* WebNovelBookshelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/WebNovelBookshelf.swift; sourceTree = "<group>"; };
+		BA62F0000000000000000001 /* ReadingHistoryRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/ReadingHistoryRules.swift; sourceTree = "<group>"; };
 		A96C00000000000000000001 /* DownloadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Downloads/DownloadQueue.swift; sourceTree = "<group>"; };
 		E510000000000000000000C1 /* LibraryReadingCompletion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryReadingCompletion.swift; sourceTree = "<group>"; };
 		E71000000000000000000001 /* ReadingStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Statistics/ReadingStatistics.swift; sourceTree = "<group>"; };
@@ -913,6 +916,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				C30000000000000000000002 /* DiagnosticContext.swift */,
 				E51000000000000000000001 /* LibraryOrganizer.swift */,
 				A96B00000000000000000001 /* WebNovelBookshelf.swift */,
+				BA62F0000000000000000001 /* ReadingHistoryRules.swift */,
 				A96C00000000000000000001 /* DownloadQueue.swift */,
 				E510000000000000000000C1 /* LibraryReadingCompletion.swift */,
 				E71000000000000000000001 /* ReadingStatistics.swift */,
@@ -1297,6 +1301,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				E50000000000000000000002 /* LibraryStore.swift in Sources */,
 				E50000000000000000000001 /* LibraryOrganizer.swift in Sources */,
 				A96B00000000000000000002 /* WebNovelBookshelf.swift in Sources */,
+				BA62F0000000000000000002 /* ReadingHistoryRules.swift in Sources */,
 				A96C00000000000000000002 /* DownloadQueue.swift in Sources */,
 				E500000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */,
 				E70000000000000000000001 /* ReadingStatistics.swift in Sources */,
@@ -1521,6 +1526,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F0000000000000000003E /* LibraryStore.swift in Sources */,
 				A15F0000000000000000003F /* LibraryOrganizer.swift in Sources */,
 				A96B00000000000000000003 /* WebNovelBookshelf.swift in Sources */,
+				BA62F0000000000000000003 /* ReadingHistoryRules.swift in Sources */,
 				A96C00000000000000000003 /* DownloadQueue.swift in Sources */,
 				A15F000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */,
 				A15F00000000000000000040 /* ReadingStatistics.swift in Sources */,

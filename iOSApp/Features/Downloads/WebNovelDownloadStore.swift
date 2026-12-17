@@ -14,7 +14,6 @@ final class WebNovelDownloadStore: ObservableObject {
     private let fileManager: FileManager
     private let directory: URL
     private let syncFileCopier: LocalLibraryFileCopier
-    private let indexURL: URL
     private let api: any NovelDownloadService
     private let repository: LocalLibraryRepository<DownloadedWebNovel>
     /// App 集成层校验新 EPUB 并尝试承接阅读状态；默认无操作，供独立存储验证使用。
@@ -38,7 +37,7 @@ final class WebNovelDownloadStore: ObservableObject {
         let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = directory ?? support.appendingPathComponent("WebNovelDownloads", isDirectory: true)
         self.directory = directory
-        indexURL = directory.appendingPathComponent("library.json")
+        let indexURL = directory.appendingPathComponent("library.json")
         repository = LocalLibraryRepository(url: indexURL, writer: indexWriter) { saved in
             LibraryOrganizer.uniqueRecords(
                 saved.filter { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.fileFilename).path) },

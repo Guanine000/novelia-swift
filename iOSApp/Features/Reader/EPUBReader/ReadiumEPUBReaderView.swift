@@ -8,6 +8,7 @@ import UIKit
 // 左右边缘点击或横向滑动翻页，可选 Readium 自带平移或系统仿真卷页。
 
 struct ReadiumEPUBReaderView: View {
+    @EnvironmentObject private var backgrounds: ReaderBackgroundStore
     @EnvironmentObject private var settings: ReaderSettings
     let bookURL: URL?
     var textBook: PagedTextBook? = nil
@@ -17,7 +18,7 @@ struct ReadiumEPUBReaderView: View {
     var onReachedEnd: (() -> Void)? = nil
     var body: some View {
         ReadiumEPUBReaderViewContent(bookURL: bookURL, textBook: textBook, accessory: accessory,
-                          statisticsBook: statisticsBook, settings: settings, webContext: webContext, onReachedEnd: onReachedEnd)
+                          statisticsBook: statisticsBook, settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd)
     }
 }
 
@@ -63,12 +64,12 @@ private struct ReadiumEPUBReaderViewContent: View {
     }
 
 
-    init(bookURL: URL?, textBook: PagedTextBook?, accessory: AnyView?, statisticsBook: ReadingBook?, settings: ReaderSettings, webContext: WebNovelEPUBContext?, onReachedEnd: (() -> Void)?) {
+    init(bookURL: URL?, textBook: PagedTextBook?, accessory: AnyView?, statisticsBook: ReadingBook?, settings: ReaderSettings, backgrounds: ReaderBackgroundStore, webContext: WebNovelEPUBContext?, onReachedEnd: (() -> Void)?) {
         self.bookURL = bookURL; self.textBook = textBook; self.accessory = accessory
         self.statisticsBook = statisticsBook
         _settings = ObservedObject(wrappedValue: settings)
-        _backgrounds = ObservedObject(wrappedValue: settings.backgrounds)
-        _model = StateObject(wrappedValue: ReadiumEPUBReaderModel(settings: settings, webContext: webContext, onReachedEnd: onReachedEnd))
+        _backgrounds = ObservedObject(wrappedValue: backgrounds)
+        _model = StateObject(wrappedValue: ReadiumEPUBReaderModel(settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd))
     }
 
     var body: some View {

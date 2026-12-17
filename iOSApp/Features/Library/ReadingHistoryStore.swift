@@ -39,7 +39,7 @@ final class ReadingHistoryStore: ObservableObject {
     // 切换账号时也可能没有打开历史页。会话代次区分退出后重新登录的同名账号。
     func syncAccount(_ account: String?) {
         let identity = account.flatMap { session.identity(for: $0) }
-        let scope = Self.localScope(for: identity?.account)
+        let scope = ReadingHistoryRules.localScope(for: identity?.account)
         let sessionChanged = activeSession != identity
         let scopeChanged = activeLocalScope != scope
         guard sessionChanged || scopeChanged else { return }
@@ -102,7 +102,7 @@ final class ReadingHistoryStore: ObservableObject {
                 if let historyPaused { applyPause(historyPaused) }
                 else { pauseKnown = false }
             }
-            items = deduplicated(fetched)
+            items = ReadingHistoryRules.deduplicated(fetched)
             nextPage = 1
             canLoadMore = fetched.count == 20
             loadedAccount = account
@@ -128,7 +128,7 @@ final class ReadingHistoryStore: ObservableObject {
             let fetched = try await service(for: account).cloudReadingHistory(page: page)
             guard refreshGeneration.isCurrent(generation), session.matchesSession(identity) else { return }
             isLoadingMore = false
-            items = deduplicated(items + fetched)
+            items = ReadingHistoryRules.deduplicated(items + fetched)
             nextPage += 1
             canLoadMore = fetched.count == 20
             saveCache(items, for: account)
@@ -170,7 +170,7 @@ final class ReadingHistoryStore: ObservableObject {
         canLoadMore = false
         nextPage = 0
         saveCache([], for: account)
-        let scope = Self.localScope(for: account)
+        let scope = ReadingHistoryRules.localScope(for: account)
         saveLocalRecords([], for: scope)
         if activeLocalScope == scope { localRecords = [] }
     }
@@ -188,7 +188,7 @@ final class ReadingHistoryStore: ObservableObject {
         recordGeneration += 1
         items.removeAll { $0.id == item.id }
         saveCache(items, for: account)
-        deleteLocalRecord(novelID: item.novel.id, accountScope: Self.localScope(for: account))
+        deleteLocalRecord(novelID: item.novel.id, accountScope: ReadingHistoryRules.localScope(for: account))
     }
 
     /// 仅在阅读器真正展示/加载章节时调用，按账号作用域保存最近实际阅读位置，绝不串号。
@@ -200,20 +200,12 @@ final class ReadingHistoryStore: ObservableObject {
         accountScope: String,
         readAt: Date = Date()
     ) {
-        guard !novel.id.isEmpty, !chapterID.isEmpty, chapterIndex >= 0 else { return }
-        let record = WebNovelLocalReadRecord(
-            novel: WebNovelBookshelfLogic.compactNovel(novel),
-            chapterID: chapterID,
-            chapterIndex: chapterIndex,
-            chapterTitle: chapterTitle?.isEmpty == true ? nil : chapterTitle,
-            readAt: readAt
-        )
-        var existing = accountScope == activeLocalScope ? localRecords : cachedLocalRecords(for: accountScope)
-        existing.removeAll { $0.novel.id == record.novel.id }
-        existing.insert(record, at: 0)
-        if existing.count > 200 {
-            existing = Array(existing.prefix(200))
-        }
+        guard let record = ReadingHistoryRules.localRecord(
+            novel: novel, chapterID: chapterID, chapterIndex: chapterIndex,
+            chapterTitle: chapterTitle, readAt: readAt
+        ) else { return }
+        let records = accountScope == activeLocalScope ? localRecords : cachedLocalRecords(for: accountScope)
+        let existing = ReadingHistoryRules.inserting(record, into: records)
         saveLocalRecords(existing, for: accountScope)
         if accountScope == activeLocalScope {
             localRecords = existing
@@ -259,7 +251,7 @@ final class ReadingHistoryStore: ObservableObject {
                 novel: novel,
                 lastReadAt: Int64(Date().timeIntervalSince1970)
             )
-            items = deduplicated([item] + items)
+            items = ReadingHistoryRules.deduplicated([item] + items)
             saveCache(items, for: account)
         } catch {
             guard generation == recordGeneration, session.matchesSession(identity) else { return }
@@ -292,39 +284,26 @@ final class ReadingHistoryStore: ObservableObject {
         return api
     }
 
-    private static func localScope(for account: String?) -> String {
-        guard let account, !account.isEmpty else { return "anonymous" }
-        return "account:" + account
-    }
-
-    private func cacheKey(for account: String) -> String { "cloudReadingHistory.v1.\(account)" }
-    private func localReadCacheKey(for scope: String) -> String { "localWebReadHistory.v1.\(scope)" }
-
     private func cachedItems(for account: String) -> [NoveliaCloudReadingHistoryItem] {
-        guard let data = defaults.data(forKey: cacheKey(for: account)),
+        guard let data = defaults.data(forKey: ReadingHistoryRules.cacheKey(for: account)),
               let saved = try? JSONDecoder().decode([NoveliaCloudReadingHistoryItem].self, from: data) else { return [] }
         return saved
     }
 
     private func saveCache(_ items: [NoveliaCloudReadingHistoryItem], for account: String) {
         guard let data = try? JSONEncoder().encode(items) else { return }
-        defaults.set(data, forKey: cacheKey(for: account))
+        defaults.set(data, forKey: ReadingHistoryRules.cacheKey(for: account))
     }
 
     private func cachedLocalRecords(for scope: String) -> [WebNovelLocalReadRecord] {
-        guard let data = defaults.data(forKey: localReadCacheKey(for: scope)),
+        guard let data = defaults.data(forKey: ReadingHistoryRules.localReadCacheKey(for: scope)),
               let saved = try? JSONDecoder().decode([WebNovelLocalReadRecord].self, from: data) else { return [] }
         return saved
     }
 
     private func saveLocalRecords(_ records: [WebNovelLocalReadRecord], for scope: String) {
         guard let data = try? JSONEncoder().encode(records) else { return }
-        defaults.set(data, forKey: localReadCacheKey(for: scope))
-    }
-
-    private func deduplicated(_ items: [NoveliaCloudReadingHistoryItem]) -> [NoveliaCloudReadingHistoryItem] {
-        var seen = Set<String>()
-        return items.filter { seen.insert($0.id).inserted }
+        defaults.set(data, forKey: ReadingHistoryRules.localReadCacheKey(for: scope))
     }
 
     private static func username(from token: String) -> String? {

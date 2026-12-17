@@ -16,6 +16,7 @@ import UniformTypeIdentifiers
 // 引擎可以链接到旧系统，但原生分页界面依赖新版菜单与计时接口，旧系统保留 Readium。
 @available(iOS 17, *)
 struct EPUBReaderView: View {
+    @EnvironmentObject private var backgrounds: ReaderBackgroundStore
     @EnvironmentObject private var settings: ReaderSettings
     let bookURL: URL?
     var textBook: PagedTextBook? = nil
@@ -25,7 +26,7 @@ struct EPUBReaderView: View {
     var onReachedEnd: (() -> Void)? = nil
     var body: some View {
         EPUBReaderViewContent(bookURL: bookURL, textBook: textBook, accessory: accessory,
-                          statisticsBook: statisticsBook, settings: settings, webContext: webContext, onReachedEnd: onReachedEnd)
+                          statisticsBook: statisticsBook, settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd)
     }
 }
 
@@ -70,12 +71,12 @@ private struct EPUBReaderViewContent: View {
     var statisticsBook: ReadingBook? = nil
 
 
-    init(bookURL: URL?, textBook: PagedTextBook?, accessory: AnyView?, statisticsBook: ReadingBook?, settings: ReaderSettings, webContext: WebNovelEPUBContext?, onReachedEnd: (() -> Void)?) {
+    init(bookURL: URL?, textBook: PagedTextBook?, accessory: AnyView?, statisticsBook: ReadingBook?, settings: ReaderSettings, backgrounds: ReaderBackgroundStore, webContext: WebNovelEPUBContext?, onReachedEnd: (() -> Void)?) {
         self.bookURL = bookURL; self.textBook = textBook; self.accessory = accessory
         self.statisticsBook = statisticsBook
         _settings = ObservedObject(wrappedValue: settings)
-        _backgrounds = ObservedObject(wrappedValue: settings.backgrounds)
-        _model = StateObject(wrappedValue: EPUBReaderModel(settings: settings, webContext: webContext, onReachedEnd: onReachedEnd))
+        _backgrounds = ObservedObject(wrappedValue: backgrounds)
+        _model = StateObject(wrappedValue: EPUBReaderModel(settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd))
     }
 
     var body: some View {
@@ -751,7 +752,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
             isRightToLeft: model.isCurrentChapterRightToLeft,
             paperInsets: UIEdgeInsets(top: pageInsets.top, left: pageInsets.leading, bottom: pageInsets.bottom, right: pageInsets.trailing),
             paperColor: UIColor(model.pageBackgroundColor),
-            paperBackground: settings.backgrounds.image(dark: model.isDarkMode, landscape: size.width > size.height),
+            paperBackground: model.backgrounds.image(dark: model.isDarkMode, landscape: size.width > size.height),
             images: model.pagerImages()
         )
         .overlay {

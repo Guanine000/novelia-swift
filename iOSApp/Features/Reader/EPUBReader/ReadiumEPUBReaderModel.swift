@@ -197,11 +197,14 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     private static let styleDefaultsKey = ReaderSettings.epubStyleKey
 
     let settings: ReaderSettings
+    // 与界面观察和同步使用同一实例，独立验证环境也不回查生产背景。
+    let backgrounds: ReaderBackgroundStore
     let webContext: WebNovelEPUBContext?
     let onReachedEnd: (() -> Void)?
 
-    init(settings: ReaderSettings, webContext: WebNovelEPUBContext? = nil, onReachedEnd: (() -> Void)? = nil) {
+    init(settings: ReaderSettings, backgrounds: ReaderBackgroundStore, webContext: WebNovelEPUBContext? = nil, onReachedEnd: (() -> Void)? = nil) {
         self.settings = settings
+        self.backgrounds = backgrounds
         self.webContext = webContext; self.onReachedEnd = onReachedEnd
         if let data = settings.defaults.data(forKey: settings.styleStorageKey),
            let saved = try? JSONDecoder().decode(EPUBReaderStyle.self, from: data) {

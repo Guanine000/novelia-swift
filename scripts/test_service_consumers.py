@@ -19,7 +19,8 @@ code = '\n'.join((root / layout[name]).read_text() for name in [
     'APIConfiguration.swift', 'Novel.swift', 'WenkuNovel.swift',
     'NoveliaAPIClient.swift', 'NoveliaAPISessionAndDTOs.swift', 'ForumAPIClient.swift', 'APIServices.swift', 'NoveliaServices.swift'])
 code += '\n' + '\n'.join((root / layout[name]).read_text() for name in [
-    'RequestGeneration.swift', 'DiscoverStore.swift', 'FavoritesStore.swift', 'WebNovelBookshelf.swift', 'ReadingHistoryStore.swift'])
+    'RequestGeneration.swift', 'DiscoverStore.swift', 'FavoritesStore.swift', 'WebNovelBookshelf.swift',
+    'ReadingHistoryRules.swift', 'ReadingHistoryStore.swift'])
 forum = (root / layout['ForumStore.swift']).read_text()
 code += '\n' + forum[forum.index('@MainActor\nfinal class ForumStore'):]
 wenku = (root / layout['WenkuStore.swift']).read_text()
@@ -354,6 +355,15 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         session.sessionIdentity = AccountSessionIdentity(account: "alice")
 
         let history = ReadingHistoryStore(api: backend, session: session, defaults: defaults)
+        // 模拟切换账号后原阅读器的迟到写入，只允许更新原作用域的缓存。
+        history.syncAccount("alice")
+        history.recordLocalRead(novel: SyntheticBookFactory.catalog("guest"), chapterID: "one",
+                                chapterIndex: 0, chapterTitle: nil, accountScope: "anonymous")
+        precondition(history.localRecords.isEmpty)
+        history.syncAccount(nil)
+        precondition(history.localRecords.map { $0.novel.id } == ["guest"])
+        history.syncAccount("alice")
+        precondition(history.localRecords.isEmpty)
         await history.refresh(account: "alice")
         precondition(history.items.count == 1)
         let continuation = try await history.continuation(for: history.items[0], account: "alice")

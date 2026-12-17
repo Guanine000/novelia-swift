@@ -67,6 +67,7 @@
   "ReadingStatisticsStore.swift": "Sources/NoveliaIOSCore/Features/Statistics/ReadingStatisticsStore.swift",
   "LibraryOrganizer.swift": "Sources/NoveliaIOSCore/Features/Library/LibraryOrganizer.swift",
   "WebNovelBookshelf.swift": "Sources/NoveliaIOSCore/Features/Library/WebNovelBookshelf.swift",
+  "ReadingHistoryRules.swift": "Sources/NoveliaIOSCore/Features/Library/ReadingHistoryRules.swift",
   "DownloadQueue.swift": "Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift",
   "LibraryFileTransaction.swift": "Sources/NoveliaIOSCore/Features/Library/LibraryFileTransaction.swift",
   "UpdateWebNovel.swift": "Sources/NoveliaIOSCore/Features/Library/UpdateWebNovel.swift",

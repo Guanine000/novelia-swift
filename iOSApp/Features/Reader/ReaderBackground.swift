@@ -10,7 +10,6 @@ final class ReaderBackgroundStore: ObservableObject {
         case missing
     }
 
-    static let shared = ReaderBackgroundStore()
     @Published private(set) var revision = 0
     private var images: [String: CachedImage] = [:]
     private let defaults: UserDefaults
