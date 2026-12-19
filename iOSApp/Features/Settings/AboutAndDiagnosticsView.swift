@@ -24,9 +24,13 @@ struct AboutAndDiagnosticsView: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
     }
 
-    private var platformText: String {
-        let minimum = Bundle.main.infoDictionary?["MinimumOSVersion"] as? String ?? "15.0"
-        return "iOS \(minimum)+ · " + (paginationEngine == .native ? "原生分页" : "Readium")
+    private var minimumOSText: String {
+        // 固定展示真实最低支持版本，避免侧载重签名工具改写 Info.plist 的 MinimumOSVersion 后误显示为 iOS 10.0+。
+        "iOS 15+"
+    }
+
+    private var paginationEngineText: String {
+        "当前分页引擎：" + (paginationEngine == .native ? "原生分页" : "Readium")
     }
 
     var body: some View {
@@ -58,13 +62,16 @@ struct AboutAndDiagnosticsView: View {
                                 .font(.system(size: 12, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(NoveliaStyle.muted)
-                            Text(platformText)
+                            Text(minimumOSText)
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .foregroundStyle(NoveliaStyle.brandGreen)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
                         }
+                        Text(paginationEngineText)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(NoveliaStyle.muted)
                     }
                     Spacer()
                 }
