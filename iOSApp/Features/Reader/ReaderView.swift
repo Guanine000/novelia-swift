@@ -81,6 +81,12 @@ struct ReaderView: View {
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
+    @State private var manualScrollKey: String?
+    private var scrollKey: String { "\(auth.offlineAccountScope)|\(chapter.id)|\(contentVersion)" }
+    private func beginManualScroll() {
+        speech.suspendFollow(true)
+        if manualScrollKey != scrollKey { manualScrollKey = scrollKey }
+    }
     @State private var returnAnchor: String?
     @State private var speechPosition: SpeechReadingPosition?
     @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
@@ -214,6 +220,7 @@ struct ReaderView: View {
                         }
                     } else {
                         readerText.id(chapter.id)
+                            .task(id: "\(scrollKey)|\(chapter.originalText.isEmpty)") { await restoreScroll(proxy) }
                     }
 
                     if let chapterError, !chapter.originalText.isEmpty {
@@ -248,12 +255,12 @@ struct ReaderView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(ReaderBackgroundView(dark: appearance.isDark(system: systemColorScheme), fallback: readerBackground).ignoresSafeArea())
-            .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in speech.suspendFollow(true) })
+            .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in beginManualScroll() })
             .pageKeyboardActions(enabled: !isShowingSearch && !isShowingChapterDirectory && !isShowingSpeech
                 && !isShowingBookPreferences && !isShowingKeyboardSettings,
                 readerKeyboardActions(search: { isShowingSearch = true }, contents: { isShowingChapterDirectory = true },
                     settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
-                + PageKeyAction.scrollPages(onManualScroll: { speech.suspendFollow(true) })
+                + PageKeyAction.scrollPages(onManualScroll: { beginManualScroll() })
                 + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in changeChapter(by: -1) }),
                    .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in changeChapter(by: 1) })]
                 + readerExtendedKeyboardActions(
@@ -264,7 +271,16 @@ struct ReaderView: View {
                     decreaseFontSize: { settings.adjustFontSize(by: -1) },
                     increaseFontSize: { settings.adjustFontSize(by: 1) }
                 ))
-            .onPreferenceChange(ReaderScrollFrames.self) { visibleAnchor = ReaderScrollFrames.visible($0) }
+            .onPreferenceChange(ReaderScrollFrames.self) { frames in
+                let next = ReaderScrollFrames.visible(frames)
+                guard next != visibleAnchor else { return }
+                visibleAnchor = next
+                guard manualScrollKey == scrollKey, onlineSession.currentEngine == .scroll,
+                      onlineSession.currentContentVersion == contentVersion, !isLoadingChapter,
+                      let next, let offset = Int(next.dropFirst("text-offset-".count)) else { return }
+                saveScrollAnchor(offset)
+            }
+            .onDisappear { manualScrollKey = nil }
             .task(id: "\(selectedSearchHit?.id ?? "")|\(chapter.id)|\(isLoadingChapter)|\(returnAnchor ?? "")") {
                 guard !isLoadingChapter else { return }
                 await Task.yield()
@@ -277,6 +293,7 @@ struct ReaderView: View {
                 scrollToSpeech(proxy)
             }
             .onValueChange(of: chapterIndex) { _, newIndex in
+                manualScrollKey = nil
                 if speechPosition?.chapterIndex != newIndex { speech.suspendFollow(true) }
                 guard novel.chapters.indices.contains(newIndex) else { return }
                 let target = ReadingChapterIdentity(index: newIndex, stableID: novel.chapters[newIndex].id)
@@ -422,7 +439,7 @@ struct ReaderView: View {
                     settings.recordWebPosition(id: novel.id, chapterIndex: chapterIndex)
                 }
             }
-            .task(id: "\(chapter.id)-\(retry.attempt)-\(auth.username ?? "")") {
+            .task(id: "\(scrollKey)-\(retry.attempt)") {
                 let target = currentChapterIdentity
                 let chapterID = target.stableID ?? chapter.id
                 onlineSession.ensureOpenedIfIdle(
@@ -583,6 +600,36 @@ struct ReaderView: View {
 
     private var speechHighlightRange: Range<Int>? {
         speech.settings.highlightsSpokenText && speechPosition?.chapterIndex == chapterIndex ? speechPosition?.sentenceRange : nil
+    }
+
+    private func saveScrollAnchor(_ offset: Int) {
+        OnlineChapterAnchor(chapterID: chapter.id, text: renderSnapshot(for: chapter).joinedText, offset: offset)?
+            .save(settings.defaults, book: novel.id, account: auth.offlineAccountScope)
+    }
+
+    /// 先定位懒加载行，再定位行内文本块。搜索、朗读和手动操作优先于恢复。
+    private func restoreScroll(_ proxy: ScrollViewProxy) async {
+        guard !chapter.originalText.isEmpty, manualScrollKey != scrollKey, selectedSearchHit == nil,
+              returnAnchor == nil, speechPosition == nil else { return }
+        let snapshot = renderSnapshot(for: chapter)
+        guard let saved = OnlineChapterAnchor.read(settings.defaults, book: novel.id,
+            account: auth.offlineAccountScope, chapter: chapter.id) else {
+            if !snapshot.missingTranslation { saveScrollAnchor(0) }
+            return
+        }
+        guard let offset = saved.resolve(in: snapshot.joinedText), offset > 0,
+              let index = snapshot.ranges.lastIndex(where: { ($0?.lowerBound ?? Int.max) <= offset }),
+              let range = snapshot.ranges[index] else { return }
+        let chunks = ReaderTextChunker.chunks(snapshot.texts[index], maximumCharacters: 200)
+        let ranges = ReaderTextRanges.sourceRanges(of: chunks, in: snapshot.texts[index])
+        let local = ranges.compactMap { $0 }.last { $0.lowerBound <= offset - range.lowerBound }?.lowerBound ?? 0
+        await Task.yield()
+        guard !Task.isCancelled, manualScrollKey != scrollKey else { return }
+        proxy.scrollTo("text-block-\(range.lowerBound)", anchor: .top)
+        await Task.yield()
+        guard !Task.isCancelled, manualScrollKey != scrollKey, selectedSearchHit == nil,
+              returnAnchor == nil, speechPosition == nil else { return }
+        proxy.scrollTo("text-offset-\(range.lowerBound + local)", anchor: .top)
     }
 
     private func scrollToSpeech(_ proxy: ScrollViewProxy, force: Bool = false) {
@@ -1117,7 +1164,7 @@ enum ReaderTextChunker {
 }
 
 /// 支持 YueduCoreText 和 Readium 的在线章节。单元序号就是小说章节序号；
-/// 阅读进度、服务器阅读历史和书签与滚动模式一样，仍按章节记录。
+/// 章内锚点仅保留在本机，服务器阅读历史与书签仍按章节记录。
 private struct OnlinePagedReader: View {
     let engine: ReaderEnginePolicy.Engine
     @EnvironmentObject private var readerDeps: ReaderDependencies
@@ -1162,7 +1209,7 @@ private struct OnlinePagedReader: View {
     }
 
     var body: some View {
-        // 显示模式或来源变化会重新生成所有章节：从章节开头重新打开。
+        // 显示模式或来源变化后，用新正文重新解析本机锚点。
         Group {
             #if NOVELIA_READIUM_ONLY
             ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
@@ -1177,7 +1224,7 @@ private struct OnlinePagedReader: View {
             }
             #endif
         }
-        .id("\(modeRaw)|\(translationSourceRaw)|\(bilingualOrderRaw)|\(foldIllustrations)")
+        .id("\(contentVersion)|\(auth.offlineAccountScope)")
     }
 
     private func makeBook() -> PagedTextBook {
@@ -1195,11 +1242,23 @@ private struct OnlinePagedReader: View {
         )
         let expectedEngine = engine
         let expectedVersion = contentVersion
+        let account = auth.offlineAccountScope
+        let chapters = TextChapterSource(bookTitle: novel.title, units: units, imageLoader: imageLoader)
+        chapters.extractPositionText = BookTextSearch.plainText(html:)
+        if let currentChapterID, let anchor = OnlineChapterAnchor.read(settings.defaults, book: novel.id,
+            account: account, chapter: currentChapterID), anchor.offset > 0 {
+            chapters.resolveOnlineOffset = anchor.resolve(in:)
+        }
         return PagedTextBook(
-            source: TextChapterSource(bookTitle: novel.title, units: units, imageLoader: imageLoader),
+            source: chapters,
             startUnit: chapterIndex, startOffset: nil,
-            onPosition: { unit, _ in
-                chapterChanged(to: unit, expectedEngine: expectedEngine, expectedVersion: expectedVersion)
+            onPosition: { unit, offset in
+                guard auth.offlineAccountScope == account else { return }
+                chapterChanged(to: unit, expectedEngine: expectedEngine, expectedVersion: expectedVersion) {
+                    guard let offset, let text = chapters.cachedPositionText(at: unit) else { return }
+                    OnlineChapterAnchor(chapterID: novel.chapters[unit].id, text: text, offset: offset)?
+                        .save(settings.defaults, book: novel.id, account: account)
+                }
             }, preferenceKey: "online:" + novel.id,
             searchChapterText: { index in
                 let listed = novel.chapters[index]
@@ -1209,7 +1268,7 @@ private struct OnlinePagedReader: View {
             })
     }
 
-    private func chapterChanged(to unit: Int, expectedEngine: ReaderEnginePolicy.Engine, expectedVersion: String) {
+    private func chapterChanged(to unit: Int, expectedEngine: ReaderEnginePolicy.Engine, expectedVersion: String, saveAnchor: () -> Void) {
         // 每次翻页后调用；由 OnlineReadingSession 统一校验引擎、渲染版本、章节去重、恢复守卫与可取消历史上报。
         guard novel.chapters.indices.contains(unit) else { return }
         let chapterID = novel.chapters[unit].id
@@ -1254,6 +1313,7 @@ private struct OnlinePagedReader: View {
             onRecordPosition: {
                 settings.recordWebPosition(id: novel.id, chapterIndex: unit)
             },
+            onPageTurn: saveAnchor,
             onReportHistory: reportHistory
         )
     }

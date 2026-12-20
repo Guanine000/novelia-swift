@@ -215,7 +215,8 @@ struct APIWebOutline: Decodable {
             wenkuId: wenkuId?.nonEmpty,
             cloudFavoriteFolderID: favored,
             translationChapterCounts: translationCounts(youdao: youdao, gpt: gpt, sakura: sakura),
-            totalCharacters: totalCharacters
+            totalCharacters: totalCharacters,
+            publicationType: type?.nonEmpty
         )
     }
 
@@ -331,7 +332,8 @@ extension APIWebDetail {
             wenkuId: wenkuId?.nonEmpty,
             cloudFavoriteFolderID: favored,
             translationChapterCounts: translationCounts(youdao: youdao, gpt: gpt, sakura: sakura),
-            totalCharacters: totalCharacters
+            totalCharacters: totalCharacters,
+            publicationType: type?.nonEmpty
         )
     }
 }

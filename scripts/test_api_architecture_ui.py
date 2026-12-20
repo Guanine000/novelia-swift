@@ -147,6 +147,7 @@ final class TapTests: XCTestCase {
   // 网络小说夹具使用非标准 OPF 路径，轻量体检会提供三个可选动作。
   let app = start(webUpdate: true); defer { app.terminate() }
   openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -166,6 +167,7 @@ final class TapTests: XCTestCase {
  func openDownloadedNetworkBook(readium: Bool, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false) -> XCUIApplication {
   let app = start(readium: readium, webUpdate: true, ambiguous: ambiguous, large: large, speechAudio: speechAudio, nativeCurl: nativeCurl)
   openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -1110,6 +1112,7 @@ final class TapTests: XCTestCase {
  func testManualWebNovelEPUBUpdate() {
   let app = start(); defer { app.terminate() }
   openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
   reveal(download, app: app); download.tap()
   let begin = app.buttons["开始下载"]; reveal(begin, app: app); begin.tap()
@@ -1226,14 +1229,118 @@ final class TapTests: XCTestCase {
  }
  func testNativeExactSearchAndReturn() { checkExactSearchAndReturn(readium: false) }
  func testReadiumExactSearchAndReturn() { checkExactSearchAndReturn(readium: true) }
+ func testWenkuPublicationGalleryIndependence() {
+  let app = start(); defer { app.terminate() }
+  app.buttons["发现"].firstMatch.tap()
+  let tab = app.segmentedControls.buttons["文库小说"].firstMatch
+  XCTAssertTrue(tab.waitForExistence(timeout: 10)); tab.tap()
+  let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "独立出版目录样本")).firstMatch
+  XCTAssertTrue(work.waitForExistence(timeout: 10)); work.tap()
+  let one = app.staticTexts["volume-one.epub"].firstMatch
+  let two = app.staticTexts["volume-two.epub"].firstMatch
+  XCTAssertTrue(two.waitForExistence(timeout: 10))
+  XCTAssertLessThan(one.frame.minY, two.frame.minY)
+  XCTAssertFalse(app.staticTexts["出版物乙"].exists)
+  app.buttons["正序 ↑"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["倒序 ↓"].waitForExistence(timeout: 8))
+  XCTAssertLessThan(two.frame.minY, one.frame.minY)
+  app.buttons["卷封面"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["出版物乙"].waitForExistence(timeout: 8))
+  XCTAssertTrue(app.staticTexts["1 / 3"].exists)
+  app.swipeLeft()
+  XCTAssertTrue(app.staticTexts["出版物甲"].waitForExistence(timeout: 8))
+  app.swipeLeft()
+  XCTAssertTrue(app.staticTexts["独立画集"].waitForExistence(timeout: 8))
+  XCTAssertTrue(app.staticTexts["封面加载失败"].firstMatch.waitForExistence(timeout: 8))
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(two.waitForExistence(timeout: 8))
+  XCTAssertLessThan(two.frame.minY, one.frame.minY)
+  let actions = app.buttons.matching(NSPredicate(format: "label == %@", "下载 EPUB")).allElementsBoundByIndex
+  XCTAssertEqual(actions.count, 2)
+  let top = actions.min { $0.frame.minY < $1.frame.minY }!
+  top.tap()
+  XCTAssertTrue(app.navigationBars["下载 EPUB"].waitForExistence(timeout: 10))
+  // 面板后方列表也可能留在辅助功能树中，单独核对面板里的实际下载标识。
+  let requested = app.staticTexts["wenku-download-volume-id"]
+  XCTAssertTrue(requested.waitForExistence(timeout: 8))
+  XCTAssertEqual(requested.label, "volume-two.epub")
+  zeroExternalRequests(app)
+ }
+ func testWenkuWorkPage() {
+  let app = start(); defer { app.terminate() }
+  app.buttons["发现"].firstMatch.tap()
+  let tab = app.segmentedControls.buttons["文库小说"].firstMatch
+  XCTAssertTrue(tab.waitForExistence(timeout: 10)); tab.tap()
+  let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "架构验证文库")).firstMatch
+  XCTAssertTrue(work.waitForExistence(timeout: 10)); work.tap()
+  let volume = app.staticTexts["volume-one.epub"].firstMatch
+  XCTAssertTrue(volume.waitForExistence(timeout: 10))
+  XCTAssertFalse(app.buttons["卷封面"].firstMatch.exists)
+  let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+  screenshot.name = "文库主页"; screenshot.lifetime = .keepAlways; add(screenshot)
+  app.buttons["选择分卷"].firstMatch.tap()
+  app.buttons["下载 EPUB"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["下载 EPUB"].waitForExistence(timeout: 10))
+  zeroExternalRequests(app)
+ }
+ func testWorkNavigationAndShelfPreferences() {
+  let app = start(); defer { app.terminate() }
+  openNovel(app)
+  let sources = app.buttons["译源进度"].firstMatch
+  XCTAssertTrue(sources.waitForExistence(timeout: 12)); sources.tap()
+  XCTAssertTrue(app.navigationBars["译源进度"].waitForExistence(timeout: 8))
+  app.buttons["完成"].firstMatch.tap()
+  app.buttons["正序 ↑"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["倒序 ↓"].firstMatch.waitForExistence(timeout: 5))
+  app.buttons["自定义封面"].firstMatch.tap()
+  let color = app.buttons["配色 2"].firstMatch
+  XCTAssertTrue(color.waitForExistence(timeout: 8)); color.tap()
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(sources.waitForExistence(timeout: 8))
+  app.buttons["书库"].firstMatch.tap()
+  let switcher = app.buttons["library-shelf-switcher"].firstMatch
+  XCTAssertTrue(switcher.waitForExistence(timeout: 10))
+  switcher.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+  let web = app.buttons["网络小说"].firstMatch
+  XCTAssertTrue(web.waitForExistence(timeout: 8)); web.tap()
+  let more = app.buttons["网络小说书架菜单"].firstMatch
+  XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+  app.buttons["管理本机分组"].firstMatch.tap()
+  let field = app.textFields["分组名称"]
+  XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText("Test Group")
+  app.buttons["新建"].tap()
+  XCTAssertTrue(app.staticTexts["Test Group"].firstMatch.waitForExistence(timeout: 8))
+  app.buttons["关闭"].firstMatch.tap()
+  let group = app.buttons["Test Group"].firstMatch
+  XCTAssertTrue(group.waitForExistence(timeout: 8)); group.tap()
+  XCTAssertTrue(app.buttons["清除筛选"].firstMatch.waitForExistence(timeout: 8))
+  app.buttons["清除筛选"].firstMatch.tap()
+  // 打开详情可得到目录快照，批量置顶后应能在已缓存分区筛回同一本书。
+  app.segmentedControls.buttons["已缓存"].firstMatch.tap()
+  let book = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "架构验证小说")).firstMatch
+  XCTAssertTrue(book.waitForExistence(timeout: 10))
+  more.tap(); app.buttons["批量管理"].firstMatch.tap()
+  let all = app.buttons["全选当前结果"].firstMatch
+  XCTAssertTrue(all.waitForExistence(timeout: 10)); all.tap()
+  app.buttons["置顶"].firstMatch.tap()
+  XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+  app.buttons["筛选与排序"].firstMatch.tap()
+  let pinned = app.switches["仅置顶"].firstMatch
+  XCTAssertTrue(pinned.waitForExistence(timeout: 10))
+  // Form 将整行上报为开关，触点需落在右侧的实际控件上。
+  pinned.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+  XCTAssertEqual(pinned.value as? String, "1")
+  app.buttons["应用"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["清除筛选"].firstMatch.waitForExistence(timeout: 8))
+  XCTAssertTrue(book.waitForExistence(timeout: 10))
+  zeroExternalRequests(app)
+ }
  // 用真实详情视图检查宽屏编排和旋转后返回，保持替代后台与生产数据隔离。
  func testAdaptiveNovelDetailRotation() {
   XCUIDevice.shared.orientation = .portrait
   defer { XCUIDevice.shared.orientation = .portrait }
   let app = start(); defer { app.terminate() }
-  app.buttons["发现"].firstMatch.tap()
-  let novel = app.staticTexts["架构验证小说"].firstMatch
-  XCTAssertTrue(novel.waitForExistence(timeout: 15)); novel.tap()
+  openNovel(app)
   for orientation in [UIDeviceOrientation.portrait, .landscapeLeft, .portrait] {
    XCUIDevice.shared.orientation = orientation
    let title = app.staticTexts["novel-detail-title"]
@@ -1510,7 +1617,7 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(wenkuTab.waitForExistence(timeout: 10)); wenkuTab.tap()
   let wenku = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "架构验证文库")).firstMatch
   XCTAssertTrue(wenku.waitForExistence(timeout: 15)); wenku.tap()
-  XCTAssertTrue(app.navigationBars["架构验证文库"].waitForExistence(timeout: 15))
+  XCTAssertTrue(app.staticTexts["volume-one.epub"].firstMatch.waitForExistence(timeout: 15))
   XCTAssertTrue(wenku.isHittable)
   let wenkuShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
   wenkuShot.name = "iPad文库双栏"; wenkuShot.lifetime = .keepAlways; add(wenkuShot)
@@ -1684,6 +1791,7 @@ final class TapTests: XCTestCase {
  func testOfflineChapterManagement() {
   let app = start(); defer { app.terminate() }
   openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
   let offline = app.buttons["离线章节"].firstMatch; XCTAssertTrue(offline.waitForExistence(timeout: 15)); offline.tap()
   let last = app.textFields["末章"]; XCTAssertTrue(last.waitForExistence(timeout: 10)); last.tap(); last.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue + "1")
   app.buttons["下载所选章节"].tap()
@@ -1705,6 +1813,7 @@ final class TapTests: XCTestCase {
   app.buttons["\u{53d1}\u{9001}"].tap()
   XCTAssertTrue(app.staticTexts["architecture-validation-comment"].firstMatch.waitForExistence(timeout: 10))
   app.navigationBars.buttons.element(boundBy: 0).tap()
+  app.buttons["下载"].firstMatch.tap()
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "\u{4e0b}\u{8f7d}\u{5168}\u{4e66} EPUB")).firstMatch
   reveal(download, app: app, up: false); download.tap()
   XCTAssertTrue(app.navigationBars["\u{4e0b}\u{8f7d}\u{5168}\u{4e66}"].waitForExistence(timeout: 10))
@@ -1748,6 +1857,97 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.staticTexts["\u{67b6}\u{6784}\u{9a8c}\u{8bc1}\u{5e16}\u{5b50}"].firstMatch.waitForExistence(timeout: 10))
   zeroExternalRequests(app)
  }
+ func testRecentOnlineBooks() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation", "-architectureRecentBooks"]
+  app.launch()
+  defer { app.terminate() }
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  app.buttons["书库"].firstMatch.tap()
+  let switcher = app.buttons["library-shelf-switcher"].firstMatch
+  XCTAssertTrue(switcher.waitForExistence(timeout: 10))
+  switcher.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+  app.buttons["网络小说"].firstMatch.tap()
+  let strip = app.scrollViews["web-novel-continue-strip"].firstMatch
+  XCTAssertTrue(strip.waitForExistence(timeout: 12))
+  let cards = strip.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "继续阅读《"))
+  XCTAssertEqual(cards.count, 5)
+  XCTAssertTrue(strip.staticTexts["需联网"].firstMatch.exists)
+  let firstX = cards.element(boundBy: 0).frame.minX
+  strip.swipeLeft()
+  // 惯性滚动可能越过第二本，验证横向位移和后续卡片可点。
+  XCTAssertLessThan(cards.element(boundBy: 0).frame.minX, firstX)
+  XCTAssertTrue(cards.allElementsBoundByIndex.dropFirst().contains { $0.isHittable })
+  app.buttons["网络小说书架菜单"].firstMatch.tap()
+  app.buttons["续读卡片数量"].firstMatch.tap()
+  app.buttons["1 本"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["1 本"].firstMatch.waitForExistence(timeout: 8))
+  XCTAssertEqual(cards.count, 1)
+  strip.buttons["继续阅读《续读样本1》"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 15))
+  XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "段落1号")).firstMatch.waitForExistence(timeout: 10))
+  app.swipeUp()
+  sleep(2)
+  app.terminate()
+  app.launchArguments.removeAll { $0 == "-resetArchitectureValidation" }
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  app.buttons["书库"].firstMatch.tap()
+  XCTAssertTrue(strip.waitForExistence(timeout: 12))
+  XCTAssertEqual(cards.count, 1)
+  XCTAssertTrue(strip.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本章可离线")).firstMatch.waitForExistence(timeout: 10))
+  XCTAssertTrue(strip.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "章内")).firstMatch.exists)
+  zeroExternalRequests(app)
+ }
+
+ func checkOnlineResume(_ engine: String) {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
+  if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
+  if engine == "readium" { app.launchArguments.append(contentsOf: ["-architectureReadium", "-reader.positionStyle", "chapterProgress"]) }
+  func enter(_ restored: Bool) {
+   app.launch()
+   XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+   openNovel(app)
+   let read = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "继续阅读")).firstMatch
+   XCTAssertTrue(read.waitForExistence(timeout: 12))
+   if restored { XCTAssertTrue(read.label.contains("章内") && !read.label.contains("章内 0%"), read.label) }
+   read.tap()
+   XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
+   if engine == "readium" { XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20)) }
+   sleep(2)
+  }
+  func visible() -> [String] {
+   if engine != "scroll" {
+    let position = app.buttons["reader-position-label"].firstMatch
+    if !position.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+    XCTAssertTrue(position.waitForExistence(timeout: 5))
+    return [position.label]
+   }
+   let paragraphs = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '段落'")).allElementsBoundByIndex
+   let viewport = app.frame.insetBy(dx: 0, dy: 110)
+   return paragraphs.filter { viewport.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.map(\.label)
+  }
+  enter(false)
+  if engine == "scroll" { app.swipeUp(); app.swipeUp() }
+  else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+  sleep(2)
+  let before = visible()
+  XCTAssertFalse(before.isEmpty, String(app.debugDescription.prefix(2400)))
+  zeroExternalRequests(app)
+  app.terminate()
+  app.launchArguments.removeAll { $0 == "-resetArchitectureValidation" }
+  enter(true)
+  let after = visible()
+  XCTAssertFalse(Set(before).isDisjoint(with: after), "before=\(before) after=\(after)")
+  zeroExternalRequests(app)
+ }
+ func testOnlineResumeScroll() { checkOnlineResume("scroll") }
+ func testOnlineResumeNative() { checkOnlineResume("native") }
+ func testOnlineResumeReadium() { checkOnlineResume("readium") }
  func testReadiumOnlineChapterFromReplacement() {
   let app = start(readium: true); defer { app.terminate() }
   openNovel(app)

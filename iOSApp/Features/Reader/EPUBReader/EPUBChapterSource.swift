@@ -214,6 +214,25 @@ final class TextChapterSource: EPUBChapterSource {
     let imageLoader: TextChapterImageLoader?
     /// 后台在线插图下载完成后回调（参数为章节单元索引），供 YueduCoreText 静默重排替换占位图。
     var onIllustrationsUpdated: (@MainActor (Int) -> Void)?
+    // 仅在线小说设置。直接复用生成章节缓存，翻页记录位置不触发网络请求。
+    var resolveOnlineOffset: ((String) -> Int?)?
+    var extractPositionText: ((String) -> String)?
+    private var positionText: (index: Int, projection: ReadingTextProjection, text: String)?
+    func cachedPositionText(at index: Int) -> String? {
+        if let value = positionText, value.index == index, value.projection == displayProjection { return value.text }
+        guard let html = cache[index] else { return nil }
+        guard let text = extractPositionText?(displayProjection.applyHTML(html)) else { return nil }
+        positionText = (index, displayProjection, text)
+        return text
+    }
+
+    func onlineStartOffset(at index: Int) async -> Int? {
+        guard let resolveOnlineOffset, units.indices.contains(index),
+              (try? await chapterHTML(at: index)) != nil,
+              let text = cachedPositionText(at: index) else { return nil }
+        return resolveOnlineOffset(text)
+    }
+
     private let units: [Unit]
     private var cache: [Int: String] = [:]
     private var illustrationURLsByKey: [String: URL] = [:]

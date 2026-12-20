@@ -192,14 +192,18 @@ final class OnlineReadingSession: ObservableObject {
         isRestoringSavedPosition: () -> Bool,
         onUpdateChapterIndex: () -> Void,
         onRecordPosition: () -> Void,
+        onPageTurn: () -> Void = {},
         onReportHistory: (@MainActor () async -> Void)? = nil
     ) -> Bool {
         guard expectedEngine != .scroll,
               let binding = currentBinding,
               coordinator.isCurrent(binding),
               currentEngine == expectedEngine,
-              currentContentVersion == expectedVersion,
-              chapter.index != lastPagedChapterIndex else { return false }
+              currentContentVersion == expectedVersion else { return false }
+
+        // 首帧可能是恢复页的页首，不能用它覆盖原锚点。同章翻页只写本机，不重复上报。
+        if lastPagedChapterIndex != nil { onPageTurn() }
+        guard chapter.index != lastPagedChapterIndex else { return false }
 
         let isOpening = lastPagedChapterIndex == nil
         lastPagedChapterIndex = chapter.index
@@ -242,6 +246,75 @@ final class OnlineReadingSession: ObservableObject {
             return book.bookKey
         case .idle, .closed:
             return nil
+        }
+    }
+}
+
+/// 每本在线书只保留最近一章的本机锚点。章节级同步仍由 ReadingPositionStore 管理。
+struct OnlineChapterAnchor: Codable, Equatable {
+    let chapterID: String
+    let offset: Int
+    let length: Int
+    private let context: String
+    private let inset: Int
+
+    var fraction: Double { Double(offset) / Double(length) }
+    var label: String { "章内 \(Int(fraction * 100))%" }
+
+    init?(chapterID: String, text: String, offset: Int) {
+        let source = text as NSString
+        guard source.length > 0, !chapterID.isEmpty else { return nil }
+        self.chapterID = chapterID
+        length = source.length
+        self.offset = min(max(0, offset), length - 1)
+        // 保留短上下文，避开表情、组合字符的中间位置。
+        let start = max(0, self.offset - 12)
+        let range = source.rangeOfComposedCharacterSequences(for:
+            NSRange(location: start, length: min(length - start, 32)))
+        context = source.substring(with: range)
+        inset = self.offset - range.location
+    }
+
+    func resolve(in text: String) -> Int? {
+        let source = text as NSString
+        guard source.length > 0 else { return nil }
+        if offset == 0 { return 0 }
+        let estimate = min(source.length - 1, Int((fraction * Double(source.length)).rounded()))
+        let size = context.utf16.count
+        if source.length == length, source.substring(with: NSRange(location: offset - inset, length: size)) == context {
+            return offset
+        }
+        // 译源或单双语顺序变更后，重复句取最接近原比例的一处。完全找不到时才用比例。
+        var best: Int?
+        var cursor = 0
+        while cursor <= source.length - size {
+            let match = source.range(of: context, options: .literal,
+                                     range: NSRange(location: cursor, length: source.length - cursor))
+            guard match.location != NSNotFound else { break }
+            let candidate = match.location + inset
+            if let best, abs(best - estimate) <= abs(candidate - estimate) { break }
+            best = candidate
+            cursor = NSMaxRange(match)
+        }
+        return best ?? estimate
+    }
+
+    private static func key(_ book: String, _ account: String) -> String {
+        "reader.onlineAnchor.v1.\(account.utf8.count).\(account).\(book)"
+    }
+
+    static func read(_ defaults: UserDefaults, book: String, account: String, chapter: String) -> Self? {
+        guard let data = defaults.data(forKey: key(book, account)),
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.chapterID == chapter, value.offset >= 0, value.offset < value.length,
+              value.inset >= 0, value.inset <= value.offset, value.inset < value.context.utf16.count,
+              value.context.utf16.count <= value.length - (value.offset - value.inset) else { return nil }
+        return value
+    }
+
+    func save(_ defaults: UserDefaults, book: String, account: String) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.key(book, account))
         }
     }
 }

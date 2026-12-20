@@ -27,6 +27,8 @@
 		A100000000000000000000F4 /* IncomingDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F4 /* IncomingDocuments.swift */; };
 		A10000000000000000000002 /* ShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* ShelfViews.swift */; };
 		A96B00000000000000000012 /* WebNovelBookshelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000011 /* WebNovelBookshelfView.swift */; };
+		A96C79000000000000000012 /* ShelfPersonalizationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C79000000000000000011 /* ShelfPersonalizationView.swift */; };
+		B97043000000000000000012 /* WorkDetailComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B97043000000000000000011 /* WorkDetailComponents.swift */; };
 		A10000000000000000000003 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* ReaderView.swift */; };
 		FA0000000000000000000001 /* ReaderTextHighlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1000000000000000000001 /* ReaderTextHighlight.swift */; };
 		FA0000000000000000000002 /* ReaderTextHighlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1000000000000000000001 /* ReaderTextHighlight.swift */; };
@@ -151,6 +153,7 @@
 		D30000000000000000000003 /* ReaderSettingsAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000004 /* ReaderSettingsAdapters.swift */; };
 		E50000000000000000000001 /* LibraryOrganizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000001 /* LibraryOrganizer.swift */; };
 		A96B00000000000000000002 /* WebNovelBookshelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000001 /* WebNovelBookshelf.swift */; };
+		A96C79000000000000000002 /* ShelfPersonalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C79000000000000000001 /* ShelfPersonalization.swift */; };
 		BA62F0000000000000000002 /* ReadingHistoryRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA62F0000000000000000001 /* ReadingHistoryRules.swift */; };
 		A96C00000000000000000002 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C00000000000000000001 /* DownloadQueue.swift */; };
 		E500000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E510000000000000000000C1 /* LibraryReadingCompletion.swift */; };
@@ -227,6 +230,8 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F000000000000000000F4 /* IncomingDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F4 /* IncomingDocuments.swift */; };
 		A15F00000000000000000016 /* ShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* ShelfViews.swift */; };
 		A96B00000000000000000013 /* WebNovelBookshelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000011 /* WebNovelBookshelfView.swift */; };
+		A96C79000000000000000013 /* ShelfPersonalizationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C79000000000000000011 /* ShelfPersonalizationView.swift */; };
+		B97043000000000000000013 /* WorkDetailComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B97043000000000000000011 /* WorkDetailComponents.swift */; };
 		A15F00000000000000000017 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* ReaderView.swift */; };
 		A15F00000000000000000018 /* LocalLibraryIndexWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000004 /* LocalLibraryIndexWriter.swift */; };
 		B77AEBF1D4BE47D28A21F103 /* LibraryFileTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */; };
@@ -284,6 +289,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F0000000000000000003E /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000002 /* LibraryStore.swift */; };
 		A15F0000000000000000003F /* LibraryOrganizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51000000000000000000001 /* LibraryOrganizer.swift */; };
 		A96B00000000000000000003 /* WebNovelBookshelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96B00000000000000000001 /* WebNovelBookshelf.swift */; };
+		A96C79000000000000000003 /* ShelfPersonalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C79000000000000000001 /* ShelfPersonalization.swift */; };
 		BA62F0000000000000000003 /* ReadingHistoryRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA62F0000000000000000001 /* ReadingHistoryRules.swift */; };
 		A96C00000000000000000003 /* DownloadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96C00000000000000000001 /* DownloadQueue.swift */; };
 		A15F000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E510000000000000000000C1 /* LibraryReadingCompletion.swift */; };
@@ -454,6 +460,8 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		B100000000000000000000F4 /* IncomingDocuments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/IncomingDocuments.swift; sourceTree = "<group>"; };
 		B10000000000000000000002 /* ShelfViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/ShelfViews.swift; sourceTree = "<group>"; };
 		A96B00000000000000000011 /* WebNovelBookshelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/WebNovelBookshelfView.swift; sourceTree = "<group>"; };
+		A96C79000000000000000011 /* ShelfPersonalizationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/ShelfPersonalizationView.swift; sourceTree = "<group>"; };
+		B97043000000000000000011 /* WorkDetailComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/WorkDetailComponents.swift; sourceTree = "<group>"; };
 		B10000000000000000000003 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderView.swift; sourceTree = "<group>"; };
 		FA1000000000000000000001 /* ReaderTextHighlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderTextHighlight.swift; sourceTree = "<group>"; };
 		FA1000000000000000000002 /* ReaderChromeSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderChromeSupport.swift; sourceTree = "<group>"; };
@@ -563,6 +571,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		D30000000000000000000004 /* ReaderSettingsAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/ReaderSettingsAdapters.swift; sourceTree = "<group>"; };
 		E51000000000000000000001 /* LibraryOrganizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryOrganizer.swift; sourceTree = "<group>"; };
 		A96B00000000000000000001 /* WebNovelBookshelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/WebNovelBookshelf.swift; sourceTree = "<group>"; };
+		A96C79000000000000000001 /* ShelfPersonalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/ShelfPersonalization.swift; sourceTree = "<group>"; };
 		BA62F0000000000000000001 /* ReadingHistoryRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/ReadingHistoryRules.swift; sourceTree = "<group>"; };
 		A96C00000000000000000001 /* DownloadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Downloads/DownloadQueue.swift; sourceTree = "<group>"; };
 		E510000000000000000000C1 /* LibraryReadingCompletion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Library/LibraryReadingCompletion.swift; sourceTree = "<group>"; };
@@ -776,6 +785,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				B100000000000000000000F4 /* IncomingDocuments.swift */,
 				B10000000000000000000002 /* ShelfViews.swift */,
 				A96B00000000000000000011 /* WebNovelBookshelfView.swift */,
+				A96C79000000000000000011 /* ShelfPersonalizationView.swift */,
+				B97043000000000000000011 /* WorkDetailComponents.swift */,
 				B10000000000000000000003 /* ReaderView.swift */,
 				FA1000000000000000000001 /* ReaderTextHighlight.swift */,
 				FA1000000000000000000002 /* ReaderChromeSupport.swift */,
@@ -916,6 +927,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				C30000000000000000000002 /* DiagnosticContext.swift */,
 				E51000000000000000000001 /* LibraryOrganizer.swift */,
 				A96B00000000000000000001 /* WebNovelBookshelf.swift */,
+				A96C79000000000000000001 /* ShelfPersonalization.swift */,
 				BA62F0000000000000000001 /* ReadingHistoryRules.swift */,
 				A96C00000000000000000001 /* DownloadQueue.swift */,
 				E510000000000000000000C1 /* LibraryReadingCompletion.swift */,
@@ -1238,6 +1250,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A100000000000000000000F4 /* IncomingDocuments.swift in Sources */,
 				A10000000000000000000002 /* ShelfViews.swift in Sources */,
 				A96B00000000000000000012 /* WebNovelBookshelfView.swift in Sources */,
+				A96C79000000000000000012 /* ShelfPersonalizationView.swift in Sources */,
+				B97043000000000000000012 /* WorkDetailComponents.swift in Sources */,
 				A10000000000000000000003 /* ReaderView.swift in Sources */,
 				FA0000000000000000000001 /* ReaderTextHighlight.swift in Sources */,
 				FA0000000000000000000003 /* ReaderChromeSupport.swift in Sources */,
@@ -1301,6 +1315,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				E50000000000000000000002 /* LibraryStore.swift in Sources */,
 				E50000000000000000000001 /* LibraryOrganizer.swift in Sources */,
 				A96B00000000000000000002 /* WebNovelBookshelf.swift in Sources */,
+				A96C79000000000000000002 /* ShelfPersonalization.swift in Sources */,
 				BA62F0000000000000000002 /* ReadingHistoryRules.swift in Sources */,
 				A96C00000000000000000002 /* DownloadQueue.swift in Sources */,
 				E500000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */,
@@ -1466,6 +1481,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F000000000000000000F4 /* IncomingDocuments.swift in Sources */,
 				A15F00000000000000000016 /* ShelfViews.swift in Sources */,
 				A96B00000000000000000013 /* WebNovelBookshelfView.swift in Sources */,
+				A96C79000000000000000013 /* ShelfPersonalizationView.swift in Sources */,
+				B97043000000000000000013 /* WorkDetailComponents.swift in Sources */,
 				A15F00000000000000000017 /* ReaderView.swift in Sources */,
 				FA0000000000000000000002 /* ReaderTextHighlight.swift in Sources */,
 				FA0000000000000000000004 /* ReaderChromeSupport.swift in Sources */,
@@ -1526,6 +1543,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F0000000000000000003E /* LibraryStore.swift in Sources */,
 				A15F0000000000000000003F /* LibraryOrganizer.swift in Sources */,
 				A96B00000000000000000003 /* WebNovelBookshelf.swift in Sources */,
+				A96C79000000000000000003 /* ShelfPersonalization.swift in Sources */,
 				BA62F0000000000000000003 /* ReadingHistoryRules.swift in Sources */,
 				A96C00000000000000000003 /* DownloadQueue.swift in Sources */,
 				A15F000000000000000000C1 /* LibraryReadingCompletion.swift in Sources */,
@@ -1728,8 +1746,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.7.2;
-				CURRENT_PROJECT_VERSION = 259;
+				MARKETING_VERSION = 1.8.0;
+				CURRENT_PROJECT_VERSION = 260;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.novelia.ios.port;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1752,8 +1770,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.7.2;
-				CURRENT_PROJECT_VERSION = 259;
+				MARKETING_VERSION = 1.8.0;
+				CURRENT_PROJECT_VERSION = 260;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.novelia.ios.port;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1777,8 +1795,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_CFBundleDisplayName = "Novelia 15";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.7.2;
-				CURRENT_PROJECT_VERSION = 259;
+				MARKETING_VERSION = 1.8.0;
+				CURRENT_PROJECT_VERSION = 260;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.novelia.ios.port.ios15;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1803,8 +1821,8 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_CFBundleDisplayName = "Novelia 15";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.7.2;
-				CURRENT_PROJECT_VERSION = 259;
+				MARKETING_VERSION = 1.8.0;
+				CURRENT_PROJECT_VERSION = 260;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.novelia.ios.port.ios15;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

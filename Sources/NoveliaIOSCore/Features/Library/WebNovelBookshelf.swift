@@ -32,7 +32,7 @@ struct WebNovelHistoryEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 收藏页顶部「继续阅读」横卡的唯一候选作品。
+/// 收藏页顶部「继续阅读」横卡的候选作品。
 struct WebNovelContinueReadingCandidate: Equatable, Sendable {
     let novel: Novel
     let chapterID: String?
@@ -41,6 +41,24 @@ struct WebNovelContinueReadingCandidate: Equatable, Sendable {
     let readAt: Date
     let isFavorited: Bool
     let cloudItem: NoveliaCloudReadingHistoryItem?
+
+    /// 有稳定 ID 时不按旧序号猜章，避免目录插入或删章后误报可离线。
+    func targetIndex(in catalog: Novel) -> Int? {
+        if let chapterID, !chapterID.isEmpty { return catalog.chapters.firstIndex { $0.id == chapterID } }
+        guard let chapterIndex, catalog.chapters.indices.contains(chapterIndex) else { return nil }
+        return chapterIndex
+    }
+
+    func canResumeOffline(_ cached: WebNovelCachedBookItem?) -> Bool {
+        guard let cached, cached.id == novel.id else { return false }
+        let target: String?
+        if let catalog = cached.catalogSnapshot, !catalog.chapters.isEmpty {
+            target = targetIndex(in: catalog).map { catalog.chapters[$0].id }
+        } else {
+            target = chapterID
+        }
+        return cached.cachedChapters.contains { $0.chapterID == target }
+    }
 }
 
 /// 本机已缓存网络小说的单章轻量摘要，用于离线章节列表和手动选章。
@@ -143,7 +161,8 @@ enum WebNovelBookshelfLogic {
             wenkuId: novel.wenkuId,
             cloudFavoriteFolderID: novel.cloudFavoriteFolderID,
             translationChapterCounts: novel.translationChapterCounts,
-            totalCharacters: novel.totalCharacters
+            totalCharacters: novel.totalCharacters,
+            publicationType: novel.publicationType
         )
     }
 
@@ -236,14 +255,18 @@ enum WebNovelBookshelfLogic {
         }.map(\.element)
     }
 
-    /// 选取收藏页顶部「继续阅读」横卡的唯一候选：最近实际读过且有可用位置的一本（即使未收藏）。
-    static func continueReadingCandidate(
+    /// 沿用 mergedHistory 的最近阅读顺序，跳过无位置记录后再计数，未收藏作品也可续读。
+    static func continueReadingCandidates(
         history: [WebNovelHistoryEntry],
         favoriteIDs: Set<String>,
-        cachedCatalogs: [String: Novel]
-    ) -> WebNovelContinueReadingCandidate? {
+        cachedCatalogs: [String: Novel],
+        limit: Int = 5
+    ) -> [WebNovelContinueReadingCandidate] {
+        guard limit > 0 else { return [] }
+        var result: [WebNovelContinueReadingCandidate] = []
+        var seen = Set<String>()
         for entry in history {
-            guard let readAt = entry.lastReadAt, entry.hasUsablePosition else { continue }
+            guard let readAt = entry.lastReadAt, entry.hasUsablePosition, seen.insert(entry.id).inserted else { continue }
             let catalog = cachedCatalogs[entry.id]
             let resolvedTitle: String? = {
                 if let title = entry.chapterTitle, !title.isEmpty { return title }
@@ -252,14 +275,14 @@ enum WebNovelBookshelfLogic {
                        let match = catalog.chapters.first(where: { $0.id == chapterID }) {
                         return match.title
                     }
-                    if let chapterIndex = entry.chapterIndex,
+                    if entry.chapterID == nil, let chapterIndex = entry.chapterIndex,
                        catalog.chapters.indices.contains(chapterIndex) {
                         return catalog.chapters[chapterIndex].title
                     }
                 }
                 return nil
             }()
-            return WebNovelContinueReadingCandidate(
+            result.append(WebNovelContinueReadingCandidate(
                 novel: catalog ?? entry.novel,
                 chapterID: entry.chapterID,
                 chapterIndex: entry.chapterIndex,
@@ -267,9 +290,10 @@ enum WebNovelBookshelfLogic {
                 readAt: readAt,
                 isFavorited: favoriteIDs.contains(entry.id),
                 cloudItem: entry.cloudItem
-            )
+            ))
+            if result.count == limit { break }
         }
-        return nil
+        return result
     }
 
     /// 聚合当前账号的目录快照与已缓存章节条目，覆盖未收藏/无历史、仅目录快照与仅散章三类情况。
@@ -353,16 +377,7 @@ enum WebNovelBookshelfLogic {
         cachedChapters: [WebNovelCachedChapterSummary]
     ) -> WebNovelResumeResolution {
         if let catalog, !catalog.chapters.isEmpty {
-            let resolvedIndex: Int?
-            if let targetID = candidate.chapterID,
-               let idx = catalog.chapters.firstIndex(where: { $0.id == targetID }) {
-                resolvedIndex = idx
-            } else if let idx = candidate.chapterIndex, catalog.chapters.indices.contains(idx) {
-                resolvedIndex = idx
-            } else {
-                resolvedIndex = nil
-            }
-            if let resolvedIndex {
+            if let resolvedIndex = candidate.targetIndex(in: catalog) {
                 let targetChapter = catalog.chapters[resolvedIndex]
                 if cachedChapterIDs.contains(targetChapter.id) {
                     return .openCatalogChapter(novel: catalog, chapterIndex: resolvedIndex)

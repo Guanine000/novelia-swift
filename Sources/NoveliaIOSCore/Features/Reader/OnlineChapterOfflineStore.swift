@@ -184,7 +184,8 @@ actor OnlineChapterOfflineStore {
             wenkuId: novel.wenkuId,
             cloudFavoriteFolderID: novel.cloudFavoriteFolderID,
             translationChapterCounts: novel.translationChapterCounts,
-            totalCharacters: novel.totalCharacters
+            totalCharacters: novel.totalCharacters,
+            publicationType: novel.publicationType
         )
         let snapshot = CatalogSnapshot(account: account, bookID: novel.id, novel: slimNovel, savedAt: Date())
         let data = try JSONEncoder().encode(snapshot)

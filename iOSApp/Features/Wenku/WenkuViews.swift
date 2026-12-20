@@ -407,82 +407,36 @@ struct WenkuDetailView: View {
     @EnvironmentObject private var readerSettings: ReaderSettings
     private var api: any WenkuCatalogService { wenkuDeps.wenku }
 
+    @EnvironmentObject private var libraryState: LibraryStateStore
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var reversed = false
+    @State private var compactTitle = false
+    @State private var gallery: Gallery?
+    @State private var updatingFavorite = false
+
+    private struct Gallery: Identifiable {
+        let id = UUID()
+        let covers: [WenkuCoverPage]
+    }
+
     var body: some View {
         Group {
             if let detail {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        header(detail)
-                            .onAppear { blocked.rememberWenku(id: detail.id, tags: detail.keywords) }
-                        if !linkedWebNovels(detail.webIds).isEmpty {
-                            relatedWebNovelsSection(detail)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            header(detail)
+                                .workTitleVisibility($compactTitle)
+                                .onAppear { blocked.rememberWenku(id: detail.id, tags: detail.keywords) }
+                            WorkIntroduction(summary: detail.introduction, tags: detail.keywords, wenku: true)
+                            links(detail)
+                            volumesSection(detail).id("wenku-volumes")
                         }
-                        if detail.title != detail.displayTitle || latestUpdateText(detail.latestPublishAt) != nil {
-                            VStack(alignment: .leading, spacing: 5) {
-                                if detail.title != detail.displayTitle {
-                                    Text("原名：\(detail.title)")
-                                        .font(.caption)
-                                        .foregroundStyle(NoveliaStyle.muted)
-                                        .lineLimit(2)
-                                }
-                                if let latestUpdate = latestUpdateText(detail.latestPublishAt) {
-                                    Label(latestUpdate, systemImage: "clock")
-                                        .font(.caption)
-                                        .foregroundStyle(NoveliaStyle.muted)
-                                }
-                            }
-                        }
-                        if !detail.introduction.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("简介").font(.headline)
-                                Text(detail.introduction).font(.system(size: 14)).lineSpacing(5)
-                            }
-                        }
-                        if !detail.keywords.isEmpty {
-                            VStack(alignment: .leading, spacing: 11) {
-                                HStack(spacing: 8) {
-                                    Text("标签").font(.system(size: 19, weight: .bold, design: .rounded))
-                                    Spacer(minLength: 6)
-                                    TagBlockingMenu(tags: detail.keywords)
-                                }
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), alignment: .leading)], alignment: .leading, spacing: 9) {
-                                    ForEach(detail.keywords, id: \.self) { tag in
-                                        Text(tag)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(blocked.contains(tag) ? NoveliaStyle.muted : NoveliaStyle.ink)
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(NoveliaStyle.card, in: Capsule())
-                                    }
-                                }
-                            }
-                        }
-                        if !detail.volumes.isEmpty {
-                            volumeCoverGallery(detail.volumes)
-                        }
-                        NavigationLink {
-                            NovelCommentsView(title: detail.displayTitle, subjectKey: "wenku-\(detail.id)")
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "text.bubble").font(.title3)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("评论区").font(.headline)
-                                    Text("查看或参与 Novelia 文库讨论")
-                                        .font(.caption).foregroundStyle(NoveliaStyle.muted)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption)
-                            }
-                            .padding(14)
-                            .background(NoveliaStyle.brandGreen.opacity(0.08), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
-                        }
-                        .buttonStyle(.plain)
-                        volumesSection(detail)
+                        .padding(20).frame(maxWidth: 800).frame(maxWidth: .infinity)
+                        .workBackdrop(url: detail.cover.flatMap(URL.init(string:)))
                     }
-                    .padding(18)
-                    .frame(maxWidth: 800)
-                    .frame(maxWidth: .infinity, alignment: .top)
+                    .coordinateSpace(name: "work-scroll")
+                    .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(detail, proxy: proxy) }
                 }
             } else if isLoading {
                 ScrollView {
@@ -502,10 +456,13 @@ struct WenkuDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(NoveliaStyle.paper.ignoresSafeArea())
-        .navigationTitle(detail?.displayTitle ?? outline.displayTitle)
+        .navigationTitle(compactTitle ? (detail?.displayTitle ?? outline.displayTitle) : "文库小说")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: WenkuTaskKey(value: outline.id, session: auth.sessionIdentity)) {
             await loadDetail()
+        }
+        .fullScreenCover(item: $gallery) { item in
+            VolumeArtViewer(covers: item.covers)
         }
         .sheet(item: $downloadRequest) { request in
             WenkuDownloadSheet(
@@ -520,98 +477,97 @@ struct WenkuDetailView: View {
         } message: { Text(favoriteError ?? "") }
     }
 
-    private func header(_ detail: WenkuNovelDetail) -> some View {
-        let shape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous)
-        return HStack(alignment: .top, spacing: 16) {
+    @ViewBuilder private func header(_ detail: WenkuNovelDetail) -> some View {
+        let art = Button {
+            if let cover = detail.cover { gallery = Gallery(covers: [WenkuCoverPage(title: detail.displayTitle, source: cover)]) }
+        } label: {
             CoverImage(url: detail.cover.flatMap(URL.init(string:))) {
-                RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
-                    .fill(NoveliaStyle.brandGreen.opacity(0.14))
+                NoveliaStyle.brandGreen.opacity(0.12)
                     .overlay(Image(systemName: "book.closed.fill").font(.title).foregroundStyle(NoveliaStyle.brandGreen))
             }
-            .frame(width: 118, height: 164)
-            .noveliaBookCoverStyle(cornerRadius: NoveliaStyle.radiusSmall, elevated: true)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(detail.displayTitle)
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .foregroundStyle(NoveliaStyle.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !detail.authors.isEmpty { metadataSearchLinks(label: "作者", values: detail.authors) }
-                if !detail.artists.isEmpty { metadataSearchLinks(label: "画师", values: detail.artists) }
-                if !detail.publisher.isNilOrEmpty, let publisher = detail.publisher {
-                    metadataSearchLinks(label: "出版社", values: [publisher])
-                }
-                if !detail.imprint.isNilOrEmpty, let imprint = detail.imprint {
-                    metadataSearchValue(label: "文库", value: imprint)
-                }
-                HStack(spacing: 6) {
-                    Text(detail.level)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(NoveliaStyle.brandGreen)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
-                    if !detail.volumes.isEmpty {
-                        Text("\(detail.volumes.count) 卷")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(NoveliaStyle.muted)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(NoveliaStyle.muted.opacity(0.12), in: Capsule())
-                    }
-                }
-                Spacer(minLength: 4)
-                Button {
-                    NoveliaHaptics.light()
-                    guard let identity = auth.sessionIdentity else { auth.isLoginPresented = true; return }
-                    Task {
-                        guard auth.sessionIdentity == identity else { return }
-                        let target = WenkuNovelOutline(
-                            id: detail.id,
-                            title: detail.title,
-                            titleZh: detail.titleZh,
-                            cover: detail.cover,
-                            favored: detail.favored
-                        )
-                        do {
-                            try await store.toggleFavorite(target, account: identity.account)
-                            guard auth.sessionIdentity == identity else { return }
-                            let folder = store.favorites.first(where: { $0.id == detail.id })?.favored
-                            self.detail = withFavorite(detail, folderID: folder)
-                            favoriteError = nil
-                        }
-                        catch { if auth.sessionIdentity == identity { favoriteError = error.localizedDescription } }
-                    }
-                } label: {
-                    Label(detail.favored == nil ? "收藏文库" : "已收藏", systemImage: detail.favored == nil ? "heart" : "heart.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(detail.favored == nil ? .white : NoveliaStyle.brandGreen)
-                        .background(detail.favored == nil ? NoveliaStyle.brandGreen : NoveliaStyle.brandGreen.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
+            .frame(width: 108, height: 151)
+            .noveliaBookCoverStyle(cornerRadius: 6, elevated: true)
+        }.accessibilityLabel("查看作品封面").disabled(detail.cover == nil)
+        let info = VStack(alignment: .leading, spacing: 7) {
+            Text(detail.displayTitle).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if detail.title != detail.displayTitle {
+                Text(detail.title).font(.footnote).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(16)
-        .background {
-            ZStack {
-                NoveliaStyle.card
-                if let url = detail.cover.flatMap(URL.init(string:)) {
-                    CoverImage(url: url) { Color.clear }
-                        .scaledToFill()
-                        .blur(radius: 42)
-                        .opacity(0.24)
-                        .allowsHitTesting(false)
-                }
-                Rectangle().fill(.ultraThinMaterial).opacity(0.68)
+            if !detail.authors.isEmpty { metadataSearchLinks(label: "作者", values: detail.authors) }
+            if !detail.artists.isEmpty { metadataSearchLinks(label: "画师", values: detail.artists) }
+            if let publisher = detail.publisher, !publisher.isEmpty { metadataSearchValue(label: "出版社", value: publisher) }
+            if let imprint = detail.imprint, !imprint.isEmpty { metadataSearchValue(label: "文库", value: imprint) }
+            HStack {
+                if !detail.level.isEmpty { Text("分级 " + detail.level) }
+                if !detail.volumes.isEmpty { Text("\(detail.volumes.count) 卷") }
+            }.font(.footnote).foregroundStyle(.secondary)
+            if let updated = latestUpdateText(detail.latestPublishAt) {
+                Text(updated).font(.caption).foregroundStyle(.secondary)
             }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 14) { art; info }
+        } else {
+            HStack(alignment: .top, spacing: 16) { art; info }
         }
-        .clipShape(shape)
-        .overlay(shape.stroke(NoveliaStyle.hairline, lineWidth: 0.75).allowsHitTesting(false))
-        .shadow(color: NoveliaStyle.cardShadowColor, radius: 12, x: 0, y: 4)
-        // 根视图全局开启文本选择时，选择手势会吞掉作者/出版社搜索链接文字上的点按。
-        .textSelection(.disabled)
+    }
+
+    private func links(_ detail: WenkuNovelDetail) -> some View {
+        let linked = detail.webIds.compactMap(LinkedWebNovel.init)
+        return WorkLinks {
+            if let first = linked.first {
+                if linked.count == 1 {
+                    BrowseDetailLink(destination: .novel(first.novel)) { WorkAction("网络版", "globe") }
+                } else {
+                    NavigationLink {
+                        List(linked, id: \.self) { item in
+                            BrowseDetailLink(destination: .novel(item.novel)) { Text(item.providerTitle + " · " + item.novelId) }
+                        }.navigationTitle("相关网络小说")
+                    } label: { WorkAction("网络版", "globe") }
+                }
+            }
+            if !detail.volumes.isEmpty {
+                Button { showCovers(detail) } label: { WorkAction("卷封面", "photo.on.rectangle") }
+            }
+            NavigationLink {
+                NovelCommentsView(title: detail.displayTitle, subjectKey: "wenku-\(detail.id)")
+            } label: { WorkAction("评论区", "text.bubble") }
+        }
+    }
+
+    private func showCovers(_ detail: WenkuNovelDetail) {
+        gallery = Gallery(covers: detail.volumes.map { publication in
+            let title = publication.titleZh.flatMap { $0.isEmpty ? nil : $0 } ?? publication.title
+            let source = publication.coverHires.flatMap { $0.isEmpty ? nil : $0 } ?? publication.cover
+            return WenkuCoverPage(title: title, source: source)
+        })
+    }
+
+    private func favoriteTapped(_ detail: WenkuNovelDetail) {
+        NoveliaHaptics.light()
+        guard let identity = auth.sessionIdentity else { auth.isLoginPresented = true; return }
+        guard !updatingFavorite else { return }
+        updatingFavorite = true
+        Task {
+            defer { updatingFavorite = false }
+            guard auth.sessionIdentity == identity else { return }
+            let target = WenkuNovelOutline(
+                id: detail.id,
+                title: detail.title,
+                titleZh: detail.titleZh,
+                cover: detail.cover,
+                favored: detail.favored
+            )
+            do {
+                try await store.toggleFavorite(target, account: identity.account)
+                guard auth.sessionIdentity == identity else { return }
+                let folder = store.favorites.first(where: { $0.id == detail.id })?.favored
+                self.detail = withFavorite(detail, folderID: folder)
+                favoriteError = nil
+            }
+            catch { if auth.sessionIdentity == identity { favoriteError = error.localizedDescription } }
+        }
     }
 
     private func latestUpdateText(_ timestamp: Int64?) -> String? {
@@ -640,122 +596,85 @@ struct WenkuDetailView: View {
     }
 
     private func metadataSearchLinks(label: String, values: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(NoveliaStyle.muted)
-            ForEach(values.indices, id: \.self) { index in
-                let value = values[index]
-                NavigationLink {
-                    WenkuView(initialQuery: "\"\(value)\"")
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(value).lineLimit(2)
-                        Image(systemName: "magnifyingglass").font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(NoveliaStyle.brandGreen)
-                }
-                .buttonStyle(.plain)
-            }
-        }
+        ForEach(values.indices, id: \.self) { index in metadataSearchValue(label: label, value: values[index]) }
     }
 
-    private func volumeCoverGallery(_ volumes: [WenkuVolumeMetadata]) -> some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 8) {
-                ForEach(Array(volumes.enumerated()), id: \.offset) { item in
-                    let volume = item.element
-                    CoverImage(url: URL(string: volume.coverHires ?? volume.cover)) {
-                        RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall)
-                            .fill(NoveliaStyle.brandGreen.opacity(0.1))
-                            .overlay {
-                                Image(systemName: "book.closed")
-                                    .font(.title2)
-                                    .foregroundStyle(NoveliaStyle.brandGreen)
-                            }
-                    }
-                    .frame(width: 112, height: 154)
-                    .clipShape(RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall))
-                    .accessibilityLabel(volume.titleZh ?? volume.title)
-                }
-            }
-        }
-        .compatScrollIndicatorsHidden()
+    private func localBook(_ entry: LocalWenkuEPUB) -> LibraryBook {
+        LibraryBook(origin: .wenku(entry), fileURL: localLibrary.fileURL(for: entry), coverURL: localLibrary.coverFileURL(for: entry))
     }
 
-    private func relatedWebNovelsSection(_ detail: WenkuNovelDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("相关网络小说").font(.headline)
-            ForEach(linkedWebNovels(detail.webIds), id: \.self) { linked in
-                BrowseDetailLink(destination: .novel(linked.novel)) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "globe.asia.australia").font(.title3)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(linked.providerTitle).font(.headline)
-                            Text(linked.novelId)
-                                .font(.caption)
-                                .foregroundStyle(NoveliaStyle.muted)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
-                    .padding(14)
-                    .background(NoveliaStyle.brandGreen.opacity(0.08), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+    private func actionBar(_ detail: WenkuNovelDetail, proxy: ScrollViewProxy) -> some View {
+        let books = localLibrary.books.filter { $0.parentWenkuID == detail.id && $0.volumeID != nil }.map(localBook)
+        let recent = books.compactMap { book in libraryState.status(for: book).lastReadAt.map { (book, $0) } }
+            .max { $0.1 < $1.1 }?.0
+        let target = recent ?? (books.count == 1 ? books.first : nil)
+        let active = localLibrary.activeDownloadKeys.filter { $0.hasPrefix(detail.id + "/") }.count
+        return WorkBar {
+            Button { favoriteTapped(detail) } label: {
+                WorkTool(detail.favored == nil ? "收藏" : "已收藏", detail.favored == nil ? "heart" : "heart.fill")
+            }.disabled(updatingFavorite).accessibilityLabel(detail.favored == nil ? "收藏文库" : "已收藏")
+            if let target {
+                Button { withAnimation { proxy.scrollTo("wenku-volumes", anchor: .top) } } label: { WorkTool("选卷", "list.bullet") }
+                BrowseReadingLink(destination: .library(target)) {
+                    WorkPrimary(recent == nil ? "阅读本地卷" : "继续阅读", target.title)
                 }
-                .buttonStyle(.plain)
+            } else {
+                Button { withAnimation { proxy.scrollTo("wenku-volumes", anchor: .top) } } label: {
+                    WorkPrimary(detail.volumeJp.isEmpty ? "暂无可下载分卷" : "选择分卷", active > 0 ? "\(active) 卷下载中" : "")
+                }.disabled(detail.volumeJp.isEmpty).opacity(detail.volumeJp.isEmpty ? 0.55 : 1)
             }
         }
-    }
-
-    private func linkedWebNovels(_ webIds: [String]) -> [LinkedWebNovel] {
-        webIds.compactMap(LinkedWebNovel.init)
     }
 
     private func volumesSection(_ detail: WenkuNovelDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let volumes = reversed ? Array(detail.volumeJp.reversed()) : detail.volumeJp
+        return LazyVStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("卷与翻译").font(.headline)
-                Spacer()
+                Text("分卷").font(.title3.bold())
                 Text("原文 \(detail.volumeJp.count) 卷 · 译文 \(detail.volumeZh.count) 卷")
-                    .font(.caption).foregroundStyle(NoveliaStyle.muted)
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(reversed ? "倒序 ↓" : "正序 ↑") { reversed.toggle() }.font(.footnote).frame(minHeight: 44)
             }
-            if detail.volumeJp.isEmpty {
-                Text("当前没有可下载的原文卷。")
-                    .font(.subheadline).foregroundStyle(NoveliaStyle.muted).padding(.vertical, 8)
-            }
-            ForEach(detail.volumeJp, id: \.volumeId) { volume in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(volume.volumeId).font(.system(size: 14, weight: .semibold)).lineLimit(2)
-                            Text("原文章节 (volume.total)").font(.caption).foregroundStyle(NoveliaStyle.muted)
-                        }
-                        Spacer()
-                        if let local = localLibrary.books.first(where: { $0.parentWenkuID == detail.id && $0.volumeID == volume.volumeId }) {
-                            BrowseReadingLink(destination: .library(LibraryBook(origin: .wenku(local), fileURL: localLibrary.fileURL(for: local), coverURL: localLibrary.coverFileURL(for: local)))) { Text("阅读本地卷") }
-                                .buttonStyle(.bordered).tint(NoveliaStyle.brandGreen)
-                        }
-                        Button { downloadRequest = WenkuDownloadRequest(detail: detail, volume: volume) } label: {
-                            Label("下载 EPUB", systemImage: "arrow.down.to.line")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .buttonStyle(.bordered).tint(NoveliaStyle.brandGreen)
-                    }
-                    HStack(spacing: 7) {
-                        ForEach(WenkuTranslator.allCases) { translator in
-                            Text("\(translator.title) \(volume.count(for: translator))")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(volume.count(for: translator) > 0 ? NoveliaStyle.ink : NoveliaStyle.muted)
-                                .padding(.horizontal, 7).padding(.vertical, 4)
-                                .background(Color.black.opacity(volume.count(for: translator) > 0 ? 0.07 : 0.035), in: Capsule())
-                        }
-                    }
-                }
-                .padding(12).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+            if volumes.isEmpty { Text("当前没有可下载的原文卷。").foregroundStyle(.secondary) }
+            ForEach(volumes) { volume in
+                volumeRow(detail, volume)
+                Divider()
             }
         }
+    }
+
+    private func volumeRow(_ detail: WenkuNovelDetail, _ volume: WenkuVolumeAvailability) -> some View {
+        let local = localLibrary.books.first { $0.parentWenkuID == detail.id && $0.volumeID == volume.volumeId }
+        let key = detail.id + "/" + volume.volumeId
+        let active = localLibrary.activeDownloadKeys.contains(key)
+        let count = WenkuTranslator.allCases.map { volume.count(for: $0) }.max() ?? 0
+        // 出版物和下载文件各有自己的目录。分卷始终显示服务器的原始标识，便于区分不同版本。
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: volume.volumeId)
+                    .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(local != nil ? "已下载" : (count > 0 ? "译文最多 \(count) 段" : "仅原文"))
+                    .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("译源详情") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("有译文的章节：\(volume.total)")
+                        ForEach(WenkuTranslator.allCases) { source in Text("\(source.title)　\(volume.count(for: source))") }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.font(.caption).fixedSize(horizontal: false, vertical: true)
+                if let problem = localLibrary.downloadErrors[key] { Text(problem).font(.caption).foregroundStyle(NoveliaStyle.danger) }
+            }
+            Spacer(minLength: 0)
+            VStack {
+                if let local {
+                    BrowseReadingLink(destination: .library(localBook(local))) { Text("阅读") }
+                        .buttonStyle(.bordered).accessibilityLabel("阅读本地卷")
+                }
+                Button { downloadRequest = WenkuDownloadRequest(detail: detail, volume: volume) } label: {
+                    Text(active ? "下载中" : (local == nil ? "下载" : "重新下载")).font(.footnote)
+                }.buttonStyle(.bordered).accessibilityLabel(active ? "下载中" : "下载 EPUB")
+            }.tint(NoveliaStyle.brandGreen)
+        }.padding(.vertical, 12)
     }
 
     private func loadDetail() async {
@@ -856,7 +775,10 @@ private struct WenkuDownloadSheet: View {
     var body: some View {
         CompatNavigationStack {
             Form {
-                Section("卷") { Text(volume.volumeId); Text("有译文的章节：\(volume.total)") }
+                Section("卷") {
+                    Text(verbatim: volume.volumeId).accessibilityIdentifier("wenku-download-volume-id")
+                    Text("有译文的章节：\(volume.total)")
+                }
                 Section("下载内容") {
                     Picker("内容", selection: Binding(
                         get: { mode },
@@ -979,4 +901,58 @@ private struct WenkuDownloadSheet: View {
 
 private extension Optional where Wrapped == String {
     var isNilOrEmpty: Bool { self?.isEmpty ?? true }
+}
+
+private struct WenkuCoverPage {
+    let title: String
+    let source: String
+}
+
+private struct VolumeArtViewer: View {
+    let covers: [WenkuCoverPage]
+    @State private var selected = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        TabView(selection: $selected) {
+            ForEach(covers.indices, id: \.self) { index in
+                VolumeArtPage(source: covers[index].source).tag(index)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .safeAreaInset(edge: .bottom) {
+            if covers.indices.contains(selected) {
+                Text(verbatim: covers[selected].title)
+                    .font(.subheadline).multilineTextAlignment(.center)
+                    .foregroundStyle(.white).padding()
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .safeAreaInset(edge: .top) {
+            HStack {
+                Text("\(selected + 1) / \(covers.count)").monospacedDigit()
+                Spacer()
+                Button("完成") { dismiss() }.frame(minHeight: 44)
+            }.foregroundStyle(.white).padding(.horizontal)
+        }
+    }
+}
+
+private struct VolumeArtPage: View {
+    let source: String
+    @State private var image: UIImage?
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else if failed { Text("封面加载失败").foregroundStyle(.white) }
+            else { ProgressView().tint(.white) }
+        }.task(id: source) {
+            guard let url = URL(string: source) else { failed = true; return }
+            let loaded = await CoverImageLoader.shared.image(for: url, maxPixelSize: 2048)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            failed = loaded == nil
+        }
+    }
 }

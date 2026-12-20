@@ -630,7 +630,10 @@ final class EPUBReaderModel: ObservableObject {
             return
         }
         let start = min(max(unit, 0), source.chapterCount - 1)
-        await relayout(keepingCurrentSpine: false, reason: offset == nil ? .first : .restore, target: (start, offset))
+        let localOffset = await (source as? TextChapterSource)?.onlineStartOffset(at: start)
+        guard !Task.isCancelled else { return }
+        let targetOffset = localOffset ?? offset
+        await relayout(keepingCurrentSpine: false, reason: targetOffset == nil ? .first : .restore, target: (start, targetOffset))
         isRestoringPosition = false
         if status == .ready {
             onPosition(location.spineIndex, pageBook?.savedOffset(spineIndex: location.spineIndex, pageIndex: location.pageIndex))

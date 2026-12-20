@@ -334,8 +334,10 @@ final class ReadiumEPUBReaderModel: ObservableObject {
             resetTOCGeometry()
             guard !publication.readingOrder.isEmpty else { throw ReadiumOpenError.parse("没有可阅读的章节。") }
             let unit = min(max(0, textBook.startUnit), source.chapterCount - 1)
+            let localOffset = await source.onlineStartOffset(at: unit)
+            try Task.checkCancellation()
             let initial = try await ReadiumTextPublication.initialLocation(
-                publication: publication, source: source, unit: unit, offset: textBook.startOffset,
+                publication: publication, source: source, unit: unit, offset: localOffset ?? textBook.startOffset,
                 identity: textBook.readiumIdentity, updatedAt: textBook.positionUpdatedAt)
             try Task.checkCancellation()
             try makeNavigator(initialLocation: initial)
@@ -389,7 +391,12 @@ final class ReadiumEPUBReaderModel: ObservableObject {
                   let self, self.locator == location, self.textProgressGeneration == generation else { return }
             let length = EPUBChapterProgress.textLength(html: html)
             let progression = min(1, max(0, location.locations.progression ?? 0))
-            book.onPosition(unit, EPUBChapterProgress.offset(progression: progression, length: length))
+            // Readium 按视口起点向下吸附。在线章节没有 TXT 的精确 Locator，
+            // 偏移向下取整再除回长度可能落到前一页，因此向页内取整。
+            let offset = source.extractPositionText == nil
+                ? EPUBChapterProgress.offset(progression: progression, length: length)
+                : Int(ceil(progression * Double(length)))
+            book.onPosition(unit, offset)
             if let identity = book.readiumIdentity, let json = try? location.jsonString() {
                 UserDefaults.standard.set(json, forKey: ReadiumLocatorKeys.textLocator(identity: identity))
                 // 回调可能更新同步位置，精确 Locator 的时间在它之后记录。

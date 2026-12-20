@@ -13,7 +13,7 @@ extension AppServices {
         if ProcessInfo.processInfo.arguments.contains("-resetArchitectureValidation") {
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier!)
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            for name in ["Library", "WebNovelDownloads", "WenkuEPUB", "ReadingStatistics", "Bookmarks", "Annotations", "CharacterPortraits"] {
+            for name in ["Library", "NetworkShelf", "OfflineChapters", "WebNovelDownloads", "WenkuEPUB", "ReadingStatistics", "Bookmarks", "Annotations", "CharacterPortraits"] {
                 try? FileManager.default.removeItem(at: support.appendingPathComponent(name))
             }
         }
@@ -125,7 +125,7 @@ extension AppServices {
                 try! local.readerSettings.characters.setPortrait(jpeg, entity: id, scope: scope)
             }
         }
-        local.readerSettings.pagedTextReading = readium
+        local.readerSettings.pagedTextReading = readium || ProcessInfo.processInfo.arguments.contains("-architectureNativeOnline")
         let configuration = APIConfiguration(
             novelAPI: URL(string: "https://novels.example.invalid/api/")!,
             forumAPI: URL(string: "https://forum.example.invalid/api/v1/")!,
@@ -144,6 +144,13 @@ extension AppServices {
         let newerFile: (@Sendable () async throws -> URL)?
         if webUpdate { newerFile = { try await ArchitectureWebEPUBFixture.file(updated: true, ambiguous: ambiguous, countOverride: large ? 131 : nil) } }
         else { newerFile = nil }
+        // 验证画廊只读合成的本机图片，网络陷阱仍应记录零外部请求。
+        let art = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 168)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 120, height: 168))
+            UIImage(systemName: "book.closed.fill")?.draw(in: CGRect(x: 38, y: 58, width: 44, height: 52))
+        }
+        try? art.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("fixture-publication.png"), options: .atomic)
         let backend = ArchitectureFixtureBackend(initialFailure: failure, sampleFile: initialFile, updatedSampleFile: newerFile, ambiguousChapters: ambiguous, directorySize: large ? 131 : nil, onCall: { ArchitectureNetworkTrap.serviceCalled($0) })
         let refreshQueue = SerialAsyncGate()
         let cookieStore = MemoryAuthRefreshCookieStore()

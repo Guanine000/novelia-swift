@@ -375,6 +375,9 @@ struct RootView: View {
     @StateObject private var forumAuth: ForumAuthStore
     @StateObject private var favorites: FavoritesStore
     @StateObject private var readingHistory: ReadingHistoryStore
+    @StateObject private var shelfPreferences = ShelfPreferences(
+        root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NetworkShelf", isDirectory: true))
     @StateObject private var downloadQueue: DownloadQueue
     @StateObject private var wenkuDownloads: WenkuLocalLibraryStore
     @StateObject private var wenkuStore: WenkuStore
@@ -503,6 +506,7 @@ struct RootView: View {
         .environmentObject(forumAuth)
         .environmentObject(favorites)
         .environmentObject(readingHistory)
+        .environmentObject(shelfPreferences)
         .environmentObject(downloadQueue)
         .environmentObject(wenkuDownloads)
         .environmentObject(wenkuStore)
@@ -521,6 +525,7 @@ struct RootView: View {
         .task { if services.performsUpdateChecks { await updates.check() } }
         .task(id: auth.sessionIdentity) {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
+            shelfPreferences.activate(auth.offlineAccountScope)
             downloadQueue.syncAccountScope(auth.offlineAccountScope)
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。

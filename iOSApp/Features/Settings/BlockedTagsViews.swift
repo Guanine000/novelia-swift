@@ -51,17 +51,10 @@ struct TagBlockingMenu: View {
                 Label("标签屏蔽管理", systemImage: "slider.horizontal.3")
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "eye.slash")
-                Text("选择标签屏蔽")
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(NoveliaStyle.brandGreen)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(NoveliaStyle.brandGreen.opacity(0.10), in: Capsule())
+            Image(systemName: "eye.slash").font(.subheadline)
+                .foregroundStyle(NoveliaStyle.muted).frame(width: 40, height: 40)
         }
+        .accessibilityLabel("选择标签屏蔽")
         .buttonStyle(.plain)
         .compatNavigationDestination(isPresented: $showsManager) { BlockedTagsView() }
     }

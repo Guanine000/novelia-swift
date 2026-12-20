@@ -2,14 +2,14 @@ import XCTest
 @testable import NoveliaIOSCore
 
 final class WenkuVolumeSnapshotTests: XCTestCase {
-    private func detail(_ ids: [String], translated: [String] = [], id: String = "work", count: Int = 1) throws -> WenkuNovelDetail {
+    private func detail(_ ids: [String], translated: [String] = [], id: String = "work", count: Int = 1, metadata: [WenkuVolumeMetadata] = []) throws -> WenkuNovelDetail {
         let volumes = try ids.map { volume in
             try JSONDecoder().decode(WenkuVolumeAvailability.self, from: JSONSerialization.data(withJSONObject:
                 ["volumeId": volume, "total": count, "baidu": 0, "youdao": 0, "gpt": count, "sakura": 0]))
         }
         return .init(id: id, title: id, titleZh: "", cover: nil, authors: [], artists: [], keywords: [],
             publisher: nil, imprint: nil, latestPublishAt: nil, level: "0", introduction: "", webIds: [],
-            volumes: [], glossary: [:], visited: 0, favored: nil, volumeZh: translated, volumeJp: volumes)
+            volumes: metadata, glossary: [:], visited: 0, favored: nil, volumeZh: translated, volumeJp: volumes)
     }
     func testFirstCheckAndNewIDsIgnoreOrderingAndRemovals() throws {
         var history = WenkuVolumeHistory()
@@ -47,5 +47,19 @@ final class WenkuVolumeSnapshotTests: XCTestCase {
         let changed = history.record(try detail(["jp-one"]), account: "a")
         XCTAssertEqual(changed.status, .catalogChanged); XCTAssertTrue(changed.newVolumeIDs.isEmpty)
         XCTAssertEqual(history.record(try detail(["jp-one", "jp-two"]), account: "a").newVolumeIDs, ["jp-two"])
+    }
+}
+
+extension WenkuVolumeSnapshotTests {
+    func testPublicationChangesDoNotChangeDownloadCatalog() throws {
+        let data = Data(#"[{"asin":"B","title":"二","cover":"2"},{"asin":"A","title":"一","cover":"1"}]"#.utf8)
+        let covers = try JSONDecoder().decode([WenkuVolumeMetadata].self, from: data)
+        var history = WenkuVolumeHistory()
+        let first = try detail(["A.epub", "special.epub"], metadata: covers)
+        let baseline = history.record(first, account: "a")
+        XCTAssertEqual(baseline.snapshot?.volumeIDs, ["A.epub", "special.epub"])
+        let changed = try detail(["special.epub", "A.epub"], metadata: [covers[1]])
+        XCTAssertTrue(history.record(changed, account: "a").newVolumeIDs.isEmpty)
+        XCTAssertNil(WenkuVolumeSnapshot.make(from: try detail([], metadata: covers)))
     }
 }

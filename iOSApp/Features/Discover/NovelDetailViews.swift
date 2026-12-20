@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct NovelDetailView: View {
     @EnvironmentObject private var discoverDeps: DiscoverDependencies
     @EnvironmentObject private var readerSettings: ReaderSettings
-    @EnvironmentObject private var blocked: BlockedTagsStore
     @EnvironmentObject private var auth: AccountAuthStore
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var webNovelDownloads: WebNovelDownloadStore
@@ -23,116 +22,91 @@ struct NovelDetailView: View {
     /// 读取收藏夹、加入或取消收藏进行中；期间禁用收藏按钮，避免连点重复请求。
     @State private var isUpdatingFavorite = false
     @State private var downloadRequest: Novel?
-    @AppStorage private var savedChapterIndex: Int
+    @AppStorage private var savedChapterIndex: Int?
 
     init(novel: Novel) {
         self.novel = novel
         _displayNovel = State(initialValue: novel)
-        _savedChapterIndex = AppStorage(wrappedValue: 0, ReadingProgressStore.chapterKey(novelID: novel.id))
+        _savedChapterIndex = AppStorage(ReadingProgressStore.chapterKey(novelID: novel.id))
     }
 
+    @EnvironmentObject private var prefs: ShelfPreferences
+    @State private var editCover = false
+    @State private var translations = false
+    @State private var reversed = false
+    @State private var compactTitle = false
+
     private var informationCard: some View {
-        // 信息决定卡片高度，避免长译名、原名和多人署名被压缩截断。
-        VStack(alignment: .leading, spacing: 18) {
-            Text(verbatim: displayNovel.title)
-                .font(.system(.title2, design: .rounded).weight(.bold))
-                .foregroundStyle(NoveliaStyle.ink)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("novel-detail-title")
-
-            if let originalTitle = displayNovel.distinctOriginalTitle {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("原名")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(NoveliaStyle.muted)
-                    Text(verbatim: originalTitle)
-                        .font(.subheadline)
-                        .foregroundStyle(NoveliaStyle.ink.opacity(0.85))
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        HStack(alignment: .top, spacing: 16) {
+            if prefs.value.covers[novel.id] != nil && !dynamicTypeSize.isAccessibilitySize {
+                Button { editCover = true } label: {
+                    WebNovelCoverView(novel: displayNovel, width: 94, height: 131, elevated: true)
+                }.accessibilityLabel("自定义封面")
             }
-
-            Divider()
-
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "person")
-                    .foregroundStyle(NoveliaStyle.brandGreen)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("作者")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(NoveliaStyle.muted)
-                    Text(verbatim: displayNovel.author)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(NoveliaStyle.ink)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(verbatim: displayNovel.title)
+                    .font(.title.bold()).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("novel-detail-title")
+                if let original = displayNovel.distinctOriginalTitle {
+                    Text(verbatim: original).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if let totalCharacters = displayNovel.totalCharacters, totalCharacters > 0 {
-                HStack(spacing: 8) {
-                    Label("\(totalCharacters.formatted()) 字", systemImage: "text.alignleft")
-                        .font(.footnote.weight(.medium).monospacedDigit())
-                        .foregroundStyle(NoveliaStyle.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(NoveliaStyle.muted.opacity(0.10), in: Capsule())
-                    if !displayNovel.chapters.isEmpty {
-                        Label("\(displayNovel.chapters.count) 章", systemImage: "list.bullet")
-                            .font(.footnote.weight(.medium).monospacedDigit())
-                            .foregroundStyle(NoveliaStyle.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(NoveliaStyle.muted.opacity(0.10), in: Capsule())
-                    }
-                }
+                Text(displayNovel.author).font(.subheadline.weight(.medium)).padding(.top, 6)
+                HStack {
+                    if let count = displayNovel.totalCharacters { Text("\(count.formatted()) 字") }
+                    if !displayNovel.chapters.isEmpty { Text("\(displayNovel.chapters.count) 章") }
+                    if let type = displayNovel.publicationType { Text(type) }
+                }.font(.footnote).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background {
-            ZStack(alignment: .top) {
-                NoveliaStyle.card
-                LinearGradient(
-                    colors: [NoveliaStyle.accent(for: displayNovel.accent).opacity(0.12), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 88)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous)
-                .stroke(NoveliaStyle.hairline, lineWidth: 0.75)
-                .allowsHitTesting(false)
-        )
-        .shadow(color: NoveliaStyle.cardShadowColor, radius: 10, x: 0, y: 3)
     }
 
     private var introduction: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("作品简介")
-                .accessibilityIdentifier("novel-detail-introduction")
-                .font(.system(size: 19, weight: .bold, design: .rounded))
-            Text(displayNovel.summary)
-                .font(.system(size: 15))
-                .lineSpacing(5)
-                .foregroundStyle(NoveliaStyle.muted)
+        WorkIntroduction(summary: displayNovel.summary, tags: displayNovel.genres, wenku: false)
+    }
+
+    private var quickLinks: some View {
+        WorkLinks {
+            if let id = displayNovel.wenkuId {
+                NavigationLink {
+                    WenkuDetailView(outline: WenkuNovelOutline(id: id, title: "正在加载…"))
+                } label: { WorkAction("文库版", "books.vertical") }
+            }
+            if displayNovel.translationChapterCounts != nil {
+                Button { translations = true } label: { WorkAction("译源进度", "chart.bar") }
+            }
+            if let provider = displayNovel.providerId, let id = displayNovel.novelId {
+                NavigationLink {
+                    NovelCommentsView(title: displayNovel.title, subjectKey: "web-\(provider)-\(id)")
+                } label: { WorkAction("评论区", "text.bubble") }
+            }
         }
     }
 
+    private var translationPanel: some View {
+        CompatNavigationStack {
+            List {
+                let total = displayNovel.chapters.count
+                ForEach(NovelTranslationSource.allCases) { source in
+                    let count = displayNovel.translationChapterCounts?[source] ?? 0
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack { Text(source.title); Spacer(); Text("\(count) / \(total) 章").foregroundStyle(.secondary) }
+                        ProgressView(value: Double(min(count, total)), total: Double(max(1, total)))
+                    }.padding(.vertical, 6)
+                }
+                Text("阅读时可在右上角设置中切换译源。").font(.footnote).foregroundStyle(.secondary)
+            }
+            .navigationTitle("译源进度").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { translations = false } } }
+        }.compatPresentationDetents(.height(390))
+    }
+
+    private var hasPosition: Bool { savedChapterIndex != nil || cloudLastReadChapterID != nil }
+
     private var continueChapterIndex: Int {
-        if let cloudLastReadChapterID,
-           let cloudIndex = displayNovel.chapters.firstIndex(where: { $0.id == cloudLastReadChapterID }) {
-            return cloudIndex
-        }
-        return min(savedChapterIndex, max(0, displayNovel.chapters.count - 1))
+        if let id = cloudLastReadChapterID,
+           let index = displayNovel.chapters.firstIndex(where: { $0.id == id }) { return index }
+        return max(0, min(savedChapterIndex ?? 0, displayNovel.chapters.count - 1))
     }
 
     private var availableTranslationSources: [NovelTranslationSource] {
@@ -144,313 +118,51 @@ struct NovelDetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    if geometry.size.width >= 800 && !dynamicTypeSize.isAccessibilitySize {
-                        HStack(alignment: .top, spacing: 28) {
-                            informationCard.frame(width: 300)
-                            introduction.frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        informationCard
-                        introduction
-                    }
-
-                    if let wenkuId = displayNovel.wenkuId {
-                        NavigationLink {
-                            WenkuDetailView(outline: WenkuNovelOutline(id: wenkuId, title: "正在加载…"))
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "books.vertical").font(.title3)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("文库版").font(.headline)
-                                    Text("查看对应的 Novelia 文库作品")
-                                        .font(.caption).foregroundStyle(NoveliaStyle.muted)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            if geometry.size.width >= 800 && !dynamicTypeSize.isAccessibilitySize {
+                                HStack(alignment: .top, spacing: 28) {
+                                    informationCard.frame(width: 300)
+                                    introduction.frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption)
+                            } else {
+                                informationCard
+                                introduction
                             }
-                            .padding(14)
-                            .background(NoveliaStyle.brandGreen.opacity(0.08), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                            quickLinks
                         }
-                        .buttonStyle(.plain)
+                        .padding(.top, 24)
+                        .workTitleVisibility($compactTitle)
+                        catalogHeader(proxy)
+                        catalogStatus
+                        chapterList
                     }
-
-                    if let translationCounts = displayNovel.translationChapterCounts {
-                        VStack(alignment: .leading, spacing: 11) {
-                            Text("译源进度")
-                                .font(.system(size: 19, weight: .bold, design: .rounded))
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 220 : 140), spacing: 9)], spacing: 9) {
-                                let totalChapters = displayNovel.chapters.count
-                                ForEach(NovelTranslationSource.allCases) { source in
-                                    let translated = translationCounts[source] ?? 0
-                                    let ratio = totalChapters > 0 ? min(1.0, max(0.0, Double(translated) / Double(totalChapters))) : 0
-                                    let isComplete = totalChapters > 0 && translated >= totalChapters
-                                    VStack(spacing: 6) {
-                                        Text(source.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(NoveliaStyle.ink)
-                                        Text("\(translated) / \(totalChapters) 章")
-                                            .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(isComplete ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                        GeometryReader { bar in
-                                            ZStack(alignment: .leading) {
-                                                Capsule()
-                                                    .fill(NoveliaStyle.muted.opacity(0.14))
-                                                if ratio > 0 {
-                                                    Capsule()
-                                                        .fill(isComplete ? NoveliaStyle.brandGreen : NoveliaStyle.accent(for: displayNovel.accent))
-                                                        .frame(width: max(4, bar.size.width * ratio))
-                                                }
-                                            }
-                                        }
-                                        .frame(height: 3.5)
-                                        .padding(.horizontal, 14)
-                                        .accessibilityHidden(true)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
-                                }
-                            }
-                            Text("阅读时可在右上角设置中切换译源。")
-                                .font(NoveliaStyle.fontFootnote)
-                                .foregroundStyle(NoveliaStyle.muted)
-                        }
-                    }
-
-                    if !displayNovel.genres.isEmpty {
-                        VStack(alignment: .leading, spacing: 11) {
-                            HStack(spacing: 8) {
-                                Text("标签").font(.system(size: 19, weight: .bold, design: .rounded))
-                                Text("点击搜索，长按屏蔽")
-                                    .font(NoveliaStyle.fontFootnote)
-                                    .foregroundStyle(NoveliaStyle.muted)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                Spacer(minLength: 6)
-                                TagBlockingMenu(tags: displayNovel.genres)
-                            }
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 92), alignment: .leading)],
-                                alignment: .leading,
-                                spacing: 9
-                            ) {
-                                ForEach(displayNovel.genres, id: \.self) { tag in
-                                    NavigationLink {
-                                        TagSearchResultsView(tag: tag)
-                                    } label: {
-                                        Text(tag)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(blocked.contains(tag) ? NoveliaStyle.muted : NoveliaStyle.accent(for: displayNovel.accent))
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(NoveliaStyle.card, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(blocked.contains(tag) ? "解除屏蔽此标签" : "屏蔽此标签", systemImage: "eye.slash") {
-                                            if blocked.contains(tag) { blocked.remove(tag) } else { blocked.add(tag) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !displayNovel.chapters.isEmpty {
-                        BrowseReadingLink(destination: .online(displayNovel, continueChapterIndex)) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "book.fill")
-                                    .font(.system(size: 17, weight: .semibold))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("继续阅读")
-                                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                                    Text(displayNovel.chapters[continueChapterIndex].title)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .lineLimit(1)
-                                        .opacity(0.85)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 13, weight: .bold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 17)
-                            .padding(.vertical, 14)
-                            .background(NoveliaStyle.brandGreen, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if displayNovel.isRemote && !displayNovel.chapters.isEmpty {
-                        let progress = webNovelDownloads.progress[displayNovel.id]
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                downloadRequest = displayNovel
-                            } label: {
-                                HStack(spacing: 10) {
-                                    if progress != nil {
-                                        if progress?.fraction == nil { ProgressView().tint(.white) }
-                                    } else {
-                                        Image(systemName: webNovelDownloads.isDownloaded(displayNovel.id) ? "arrow.clockwise" : "arrow.down.to.line")
-                                    }
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(progress == nil
-                                             ? (webNovelDownloads.isDownloaded(displayNovel.id) ? "重新下载全书 EPUB" : "下载全书 EPUB")
-                                             : (progress?.downloadLabel ?? "正在下载整本小说…"))
-                                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                                        Text("选择原文、译文或双语 EPUB，下载后可在 App 内阅读")
-                                            .font(.system(size: 12, weight: .medium)).opacity(0.82)
-                                    }
-                                    Spacer()
-                                    if let fraction = progress?.fraction {
-                                        ProgressView(value: fraction).tint(.white).frame(width: 48)
-                                    }
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 17)
-                                .padding(.vertical, 14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(NoveliaStyle.accent(for: displayNovel.accent), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusLarge, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(progress != nil)
-                            if let error = webNovelDownloads.errors[displayNovel.id] {
-                                Text("下载失败：\(error)")
-                                    .font(.footnote).foregroundStyle(NoveliaStyle.danger)
-                            }
-                        }
-                    }
-
-                    if displayNovel.isRemote,
-                       let providerId = displayNovel.providerId,
-                       let novelId = displayNovel.novelId {
-                        NavigationLink {
-                            NovelCommentsView(title: displayNovel.title, subjectKey: "web-\(providerId)-\(novelId)")
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "text.bubble")
-                                    .font(.system(size: 17, weight: .semibold))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("评论区")
-                                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                                    Text("查看或参与 Novelia 网页端讨论")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .opacity(0.82)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 13, weight: .bold))
-                            }
-                            .foregroundStyle(NoveliaStyle.ink)
-                            .padding(.horizontal, 17)
-                            .padding(.vertical, 14)
-                            .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    HStack {
-                        Text("章节目录")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                        Spacer()
-                        if !cachedChapterIDs.isEmpty {
-                            Text("已缓存 \(cachedChapterIDs.count) / \(displayNovel.chapters.count) 章")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(NoveliaStyle.brandGreen)
-                        } else {
-                            Text("\(displayNovel.chapters.count) 章")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(NoveliaStyle.muted)
-                        }
-                    }
-
-                    if isUsingOfflineCatalog {
-                        HStack(spacing: 10) {
-                            Image(systemName: "wifi.slash")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(NoveliaStyle.warning)
-                            Text("当前无法联网，正在使用本地缓存目录（标记绿色图标的章节可离线阅读）。")
-                                .font(NoveliaStyle.fontFootnote)
-                                .foregroundStyle(NoveliaStyle.muted)
-                            Spacer(minLength: 6)
-                            Button("重试") { Task { await loadDetail() } }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(NoveliaStyle.brandGreen)
-                                .buttonStyle(.plain)
-                        }
-                        .padding(12)
-                        .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
-                    }
-
-                    if isLoadingDetail {
-                        HStack { Spacer(); ProgressView("加载作品信息…"); Spacer() }
-                            .padding(.vertical, 16)
-                    } else if let detailError, !isUsingOfflineCatalog {
-                        CompatUnavailable {
-                            Label("作品信息加载失败", systemImage: "wifi.exclamationmark")
-                        } description: {
-                            Text(detailError)
-                        } actions: {
-                            Button("重试") { Task { await loadDetail() } }
-                                .buttonStyle(.borderedProminent)
-                                .tint(NoveliaStyle.brandGreen)
-                        }
-                    } else if displayNovel.chapters.isEmpty {
-                        Text("没有可阅读的章节。")
-                            .font(.system(size: 14))
-                            .foregroundStyle(NoveliaStyle.muted)
-                            .padding(.vertical, 12)
-                    }
-
-                    ForEach(Array(displayNovel.chapters.enumerated()), id: \.element.id) { index, chapter in
-                        let isCached = cachedChapterIDs.contains(chapter.id)
-                        BrowseReadingLink(destination: .online(displayNovel, index)) {
-                            HStack(spacing: 13) {
-                                Text(String(format: "%02d", index + 1))
-                                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                                    .foregroundStyle(NoveliaStyle.brandGreen)
-                                    .frame(width: 35, height: 35)
-                                    .background(NoveliaStyle.brandGreen.opacity(0.09), in: Circle())
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(chapter.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(NoveliaStyle.ink)
-                                    if let updateDate = chapter.formattedUpdateDate {
-                                        Text(updateDate)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(NoveliaStyle.muted)
-                                    }
-                                }
-                                Spacer()
-                                if isCached {
-                                    Image(systemName: "arrow.down.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(NoveliaStyle.brandGreen.opacity(0.85))
-                                        .accessibilityLabel("已离线缓存")
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(NoveliaStyle.muted.opacity(0.6))
-                            }
-                            .padding(13)
-                            .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
+                    .frame(maxWidth: geometry.size.width >= 800 ? 1040 : 760)
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .workBackdrop(url: prefs.photoURL(novel.id))
                 }
-                .padding(20)
-                .frame(maxWidth: geometry.size.width >= 800 ? 1040 : 760)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .coordinateSpace(name: "work-scroll")
+                .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(proxy) }
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
-        .navigationTitle("作品详情")
+        .navigationTitle(compactTitle ? displayNovel.title : "作品详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                Button { editCover = true } label: { Image(systemName: "photo") }.accessibilityLabel("自定义封面")
+            }
+        }
+        .sheet(isPresented: $editCover) { ShelfEditor(panel: .cover(displayNovel), books: []) }
+        .sheet(isPresented: $translations) { translationPanel }
+        .onValueChange(of: auth.sessionIdentity) { _, _ in
+            editCover = false
+            cloudLastReadChapterID = nil
+            cachedChapterIDs = []
+        }
         .task(id: DetailKey(book: novel.id, session: auth.sessionIdentity)) { await loadDetail() }
         .sheet(item: $downloadRequest) { requestedNovel in
             WebNovelDownloadSheet(
@@ -459,7 +171,6 @@ struct NovelDetailView: View {
                 defaults: readerSettings.defaults
             )
         }
-        .modifier(DetailToolbar(offline: offlineItem, favorite: favoriteItem))
         .confirmationDialog("收藏到网页端", isPresented: $showCloudFavoriteOptions, titleVisibility: .visible) {
             ForEach(cloudFolders) { folder in
                 Button(folder.title) {
@@ -546,46 +257,150 @@ struct NovelDetailView: View {
         favorites.contains(displayNovel) || favorites.folderID(for: displayNovel) != nil
     }
 
-    private var offlineItem: some ToolbarContent {
-        ToolbarItem(placement: .compatTopBarTrailing) {
-            NavigationLink("离线章节") {
-                OfflineChapterManagementView(novel: displayNovel)
+    private func catalogHeader(_ proxy: ScrollViewProxy) -> some View {
+        HStack {
+            Text("目录").font(.title3.bold())
+            Text("\(displayNovel.chapters.count) 章").foregroundStyle(.secondary)
+            if !cachedChapterIDs.isEmpty { Text("已缓存 \(cachedChapterIDs.count)").foregroundStyle(NoveliaStyle.brandGreen) }
+            Spacer()
+            if hasPosition, !displayNovel.chapters.isEmpty {
+                Button { locate(proxy) } label: { Image(systemName: "scope").frame(width: 44, height: 44) }
+                    .accessibilityLabel("定位上次阅读")
             }
-        }
+            Button(reversed ? "倒序 ↓" : "正序 ↑") { reversed.toggle() }
+                .frame(minHeight: 44)
+        }.font(.footnote).padding(.top, 10)
     }
 
-    private var favoriteItem: some ToolbarContent {
-        ToolbarItem(placement: .compatTopBarTrailing) {
-            Button {
-                favoriteTapped()
-            } label: {
-                Image(systemName: isCloudFavorite ? "heart.fill" : "heart")
+    private func locate(_ proxy: ScrollViewProxy) {
+        let index = continueChapterIndex
+        guard displayNovel.chapters.indices.contains(index) else { return }
+        withAnimation { proxy.scrollTo(displayNovel.chapters[index].id, anchor: .center) }
+    }
+
+    @ViewBuilder private var catalogStatus: some View {
+        if isUsingOfflineCatalog {
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.warning)
+                Text("当前无法联网，正在使用本地缓存目录（标记绿色图标的章节可离线阅读）。")
+                    .font(NoveliaStyle.fontFootnote)
+                    .foregroundStyle(NoveliaStyle.muted)
+                Spacer(minLength: 6)
+                Button("重试") { Task { await loadDetail() } }
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(NoveliaStyle.brandGreen)
+                    .buttonStyle(.plain)
             }
-            .accessibilityLabel(isCloudFavorite ? "取消网页收藏" : "收藏到网页端")
-            .disabled(isLoadingDetail || isUpdatingFavorite)
+            .padding(12)
+            .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+        }
+
+        if isLoadingDetail {
+            HStack { Spacer(); ProgressView("加载作品信息…"); Spacer() }
+                .padding(.vertical, 16)
+        } else if let detailError, !isUsingOfflineCatalog {
+            CompatUnavailable {
+                Label("作品信息加载失败", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(detailError)
+            } actions: {
+                Button("重试") { Task { await loadDetail() } }
+                    .buttonStyle(.borderedProminent)
+                    .tint(NoveliaStyle.brandGreen)
+            }
+        } else if displayNovel.chapters.isEmpty {
+            Text("没有可阅读的章节。")
+                .font(.system(size: 14))
+                .foregroundStyle(NoveliaStyle.muted)
+                .padding(.vertical, 12)
+        }
+
+    }
+
+    @ViewBuilder private var chapterList: some View {
+        // 倒序只改变展示顺序，阅读器始终接收原始目录下标。
+        let items = Array(displayNovel.chapters.enumerated())
+        let current = hasPosition ? continueChapterIndex : -1
+        ForEach(reversed ? Array(items.reversed()) : items, id: \.element.id) { index, chapter in
+            let cached = cachedChapterIDs.contains(chapter.id)
+            let active = index == current
+            BrowseReadingLink(destination: .online(displayNovel, index)) {
+                HStack(spacing: 12) {
+                    Text(String(format: "%02d", index + 1)).font(.system(.subheadline, design: .serif).italic())
+                        .foregroundStyle(active ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
+                        .frame(minWidth: 26)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(chapter.title).font(.body.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? NoveliaStyle.brandGreen : NoveliaStyle.ink)
+                        HStack {
+                            if active { Text("上次读到").foregroundStyle(NoveliaStyle.brandGreen) }
+                            if let date = chapter.formattedUpdateDate { Text(date).foregroundStyle(.secondary) }
+                        }.font(.caption)
+                    }
+                    Spacer()
+                    if cached {
+                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(NoveliaStyle.brandGreen)
+                            .accessibilityLabel("已离线缓存")
+                    } else {
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 11).frame(minHeight: 56).contentShape(Rectangle())
+                    // HStack 内的 Divider 会继承水平方向，显式限定为横向细线。
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(NoveliaStyle.hairline).frame(height: 0.5)
+                    }
+            }
+            .buttonStyle(.plain).id(chapter.id)
+            .disabled(isUsingOfflineCatalog && !cached)
         }
     }
 
-    // iOS 15 不支持可选 ToolbarContent，系统分支必须放在工具栏构建器外。
-    private struct DetailToolbar<Offline: ToolbarContent, Favorite: ToolbarContent>: ViewModifier {
-        let offline: Offline
-        let favorite: Favorite
-
-        func body(content: Content) -> some View {
-            if #available(iOS 26.0, *) {
-                content.toolbar {
-                    offline
-                    ToolbarSpacer(.fixed, placement: .compatTopBarTrailing)
-                    favorite
+    private func actionBar(_ proxy: ScrollViewProxy) -> some View {
+        let progress = webNovelDownloads.progress[displayNovel.id]
+        let index = continueChapterIndex
+        return VStack(spacing: 4) {
+            if let error = webNovelDownloads.errors[displayNovel.id] {
+                Text("下载失败：\(error)").font(.caption).foregroundStyle(NoveliaStyle.danger).lineLimit(2)
+            }
+            if let progress { Text(progress.downloadLabel).font(.caption).lineLimit(1) }
+            WorkBar {
+                if displayNovel.isRemote {
+                    Button(action: favoriteTapped) {
+                        WorkTool(isCloudFavorite ? "已收藏" : "收藏", isCloudFavorite ? "heart.fill" : "heart")
+                    }.disabled(isLoadingDetail || isUpdatingFavorite)
+                    .accessibilityLabel(isCloudFavorite ? "取消网页收藏" : "收藏到网页端")
+                    Menu {
+                        NavigationLink("离线章节") { OfflineChapterManagementView(novel: displayNovel) }
+                        Button(webNovelDownloads.isDownloaded(displayNovel.id) ? "重新下载全书 EPUB / TXT" : "下载全书 EPUB / TXT") {
+                            downloadRequest = displayNovel
+                        }.disabled(progress != nil || displayNovel.chapters.isEmpty)
+                    } label: { WorkTool(progress == nil ? "下载" : "下载中", "arrow.down.to.line") }
                 }
-            } else {
-                content.toolbar {
-                    offline
-                    favorite
+                if displayNovel.chapters.indices.contains(index) {
+                    let chapter = displayNovel.chapters[index]
+                    if isUsingOfflineCatalog && !cachedChapterIDs.contains(chapter.id) {
+                        Button {
+                            if let first = displayNovel.chapters.first(where: { cachedChapterIDs.contains($0.id) }) {
+                                withAnimation { proxy.scrollTo(first.id, anchor: .center) }
+                            }
+                        } label: {
+                            WorkPrimary(cachedChapterIDs.isEmpty ? "暂无离线章节" : "选择离线章节", "目标章节未缓存")
+                        }.disabled(cachedChapterIDs.isEmpty)
+                    } else {
+                        BrowseReadingLink(destination: .online(displayNovel, index)) {
+                            let anchor = OnlineChapterAnchor.read(readerSettings.defaults, book: displayNovel.id,
+                                account: auth.offlineAccountScope, chapter: chapter.id)
+                            return WorkPrimary(hasPosition ? "继续阅读" : "开始阅读",
+                                        anchor.map { "\($0.label) · \(chapter.title)" } ?? chapter.title)
+                        }
+                    }
+                } else {
+                    WorkPrimary(isLoadingDetail ? "加载中…" : "暂无章节", "").opacity(0.55)
                 }
             }
-        }
+        }.background(.regularMaterial)
     }
 
     private func favoriteTapped() {
@@ -865,5 +680,79 @@ private struct WebNovelDownloadSheet: View {
         guard selectedSources.indices.contains(index), selectedSources.indices.contains(target) else { return }
         selectedSources.swapAt(index, target)
         updatePreferences { $0.translations = selectedSources }
+    }
+}
+
+/// 两类作品共享折叠和屏蔽操作，标签搜索仍进入各自的目录。
+struct WorkIntroduction: View {
+    @EnvironmentObject private var blocked: BlockedTagsStore
+    let summary: String
+    let tags: [String]
+    let wenku: Bool
+    @State private var expanded = false
+    @State private var allTags = false
+    @State private var summaryOverflow = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !summary.isEmpty {
+                let text = Text(summary).font(.body).lineSpacing(5)
+                text.lineLimit(expanded ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("novel-detail-introduction")
+                    .background {
+                        if !expanded {
+                            // 以实际换行高度判断，窄屏和大字号下短简介也可能超过三行。
+                            GeometryReader { clipped in
+                                text.fixedSize(horizontal: false, vertical: true)
+                                    .background {
+                                        GeometryReader { full in
+                                            let overflow = full.size.height > clipped.size.height + 0.5
+                                            Color.clear.onAppear { summaryOverflow = overflow }
+                                                .onValueChange(of: overflow) { _, value in summaryOverflow = value }
+                                        }
+                                    }.hidden().accessibilityHidden(true)
+                            }
+                        }
+                    }
+            }
+            HStack(alignment: .center, spacing: 6) {
+                if !tags.isEmpty {
+                    tagLinks.frame(maxWidth: .infinity, alignment: .leading)
+                    TagBlockingMenu(tags: tags)
+                }
+                if summaryOverflow || expanded {
+                    Spacer(minLength: 0)
+                    Button(expanded ? "收起简介" : "展开简介") { expanded.toggle() }
+                        .font(.footnote).fixedSize()
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var tagLinks: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), alignment: .leading)], alignment: .leading, spacing: 3) {
+                ForEach(Array(tags.prefix(allTags ? tags.count : 3)), id: \.self) { tag in
+                    NavigationLink {
+                        if wenku { WenkuView(initialQuery: tag) } else { TagSearchResultsView(tag: tag) }
+                    } label: {
+                        Text("# " + tag).font(.footnote).lineLimit(allTags ? nil : 1)
+                            .foregroundStyle(blocked.contains(tag) ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
+                            .padding(.vertical, 6)
+                    }
+                    .contextMenu {
+                        Button(blocked.contains(tag) ? "解除屏蔽此标签" : "屏蔽此标签") {
+                            if blocked.contains(tag) { blocked.remove(tag) } else { blocked.add(tag) }
+                        }
+                    }
+                }
+            }
+            if tags.count > 3 {
+                Button(allTags ? "收起标签" : "+\(tags.count - 3) 个标签") { allTags.toggle() }
+                    .font(.footnote)
+            }
+        }
     }
 }

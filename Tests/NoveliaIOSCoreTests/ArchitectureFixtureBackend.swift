@@ -54,11 +54,11 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     private func decode<T: Decodable>(_ object: Any, as: T.Type) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
     }
-    private func novel() -> Novel {
-        Novel(id: "remote/fixture/one", title: "架构验证小说", author: "合成作者", summary: "本书来自内存替代服务。",
+    private func novel(_ id: String = "one") -> Novel {
+        Novel(id: "remote/fixture/\(id)", title: id == "one" ? "架构验证小说" : "续读样本\(id)", author: "合成作者", summary: "本书来自内存替代服务。",
             genres: ["验证"], chapters: (directorySize.map { (1...$0).map { "验证章节 \($0)" } } ?? (ambiguousChapters ? ["幕间", "幕间", "幕间"] : ["第一章", "第二章"])).enumerated().map {
                 NovelChapter(id: String($0.offset + 1), title: $0.element, originalText: "", translatedText: "")
-            }, accent: .ocean, providerId: "fixture", novelId: "one",
+            }, accent: .ocean, providerId: "fixture", novelId: id,
             cloudFavoriteFolderID: favorite ? "folder" : nil,
             translationChapterCounts: [.gpt: 2])
     }
@@ -79,27 +79,43 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func siteRankedNovels(page: Int) async throws -> NoveliaRankPage {
         try mark("siteRankedNovels"); return NoveliaRankPage(novels: [novel()], pageCount: 1)
     }
-    func novel(providerId: String, novelId: String) async throws -> Novel { try mark("novel"); return novel() }
+    func novel(providerId: String, novelId: String) async throws -> Novel { try mark("novel"); return novel(novelId) }
     func chapter(providerId: String, novelId: String, chapterId: String) async throws -> NovelChapter {
         try mark("chapter")
-        let text = String(repeating: "这是替代服务提供的阅读正文，章节获取不经过真实服务器。\n\n", count: 50)
+        let text = (1...50).map { "这是替代服务提供的阅读正文，章节获取不经过真实服务器。段落\($0)号" }.joined(separator: "\n\n")
         return NovelChapter(id: chapterId, title: chapterId == "1" ? "第一章" : "第二章",
                             originalText: text, translatedText: text, translationsBySource: [.gpt: [text]])
     }
     func searchWenku(query: String, page: Int, pageSize: Int, level: Int) async throws -> WenkuNovelPage {
         try mark("searchWenku")
-        return WenkuNovelPage(novels: [WenkuNovelOutline(id: "wenku-one", title: "架构验证文库",
-                              favored: wenkuFavorite ? "folder" : nil)], pageCount: 1)
+        var books = [WenkuNovelOutline(id: "wenku-one", title: "架构验证文库", favored: wenkuFavorite ? "folder" : nil)]
+        if query.isEmpty { books.append(WenkuNovelOutline(id: "wenku-gallery", title: "独立出版目录样本")) }
+        return WenkuNovelPage(novels: books, pageCount: 1)
     }
     func wenkuNovel(id: String) async throws -> WenkuNovelDetail {
         try mark("wenkuNovel")
         let availability: WenkuVolumeAvailability = try decode(["volumeId": "volume-one.epub", "total": 2,
             "baidu": 0, "youdao": 0, "gpt": 2, "sakura": 0], as: WenkuVolumeAvailability.self)
-        return WenkuNovelDetail(id: id, title: "架构验证文库", titleZh: "", cover: nil,
+        var publications: [WenkuVolumeMetadata] = []
+        var files = [availability]
+        if id == "wenku-gallery" {
+            // 故意制造同名、反序和额外出版物，防止展示或下载错误地按出版目录配对。
+            let directory = FileManager.default.temporaryDirectory
+            let image = directory.appendingPathComponent("fixture-publication.png")
+            let missing = directory.appendingPathComponent("missing-publication.png").absoluteString
+            publications = try decode([
+                ["asin": "volume-two", "title": "原名乙", "titleZh": "出版物乙", "cover": missing, "coverHires": image.absoluteString],
+                ["asin": "volume-one", "title": "出版物甲", "cover": image.absoluteString],
+                ["asin": "extra", "title": "独立画集", "cover": missing]
+            ], as: [WenkuVolumeMetadata].self)
+            files.append(try decode(["volumeId": "volume-two.epub", "total": 1, "baidu": 0,
+                                     "youdao": 0, "gpt": 1, "sakura": 0], as: WenkuVolumeAvailability.self))
+        }
+        return WenkuNovelDetail(id: id, title: id == "wenku-gallery" ? "独立出版目录样本" : "架构验证文库", titleZh: "", cover: nil,
             authors: ["合成作者"], artists: [], keywords: [], publisher: nil, imprint: nil,
             latestPublishAt: nil, level: "0", introduction: "替代服务提供的文库详情。",
-            webIds: [], volumes: [], glossary: [:], visited: 1, favored: wenkuFavorite ? "folder" : nil,
-            volumeZh: [], volumeJp: [availability])
+            webIds: [], volumes: publications, glossary: [:], visited: 1, favored: wenkuFavorite ? "folder" : nil,
+            volumeZh: [], volumeJp: files)
     }
     func cloudFavoriteFolders() async throws -> [NoveliaCloudFolder] { try mark("cloudFavoriteFolders"); return [NoveliaCloudFolder(id: "folder", title: "验证收藏夹")] }
     func cloudWenkuFavoriteFolders() async throws -> [NoveliaCloudFolder] { try mark("cloudWenkuFavoriteFolders"); return [NoveliaCloudFolder(id: "folder", title: "验证收藏夹")] }
@@ -118,9 +134,15 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func createCloudWenkuFavoriteFolder(title: String) async throws -> String { try mark("createCloudWenkuFavoriteFolder"); return "created" }
     func renameCloudWenkuFavoriteFolder(id: String, title: String) async throws { try mark("renameCloudWenkuFavoriteFolder") }
     func deleteCloudWenkuFavoriteFolder(id: String) async throws { try mark("deleteCloudWenkuFavoriteFolder") }
-    func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem] { try mark("cloudReadingHistory"); return [NoveliaCloudReadingHistoryItem(novel: novel(), lastReadAt: 1)] }
+    func cloudReadingHistory(page: Int) async throws -> [NoveliaCloudReadingHistoryItem] {
+        try mark("cloudReadingHistory")
+        if ProcessInfo.processInfo.arguments.contains("-architectureRecentBooks") {
+            return (1...6).map { NoveliaCloudReadingHistoryItem(novel: novel(String($0)), lastReadAt: Int64(10 - $0)) }
+        }
+        return [NoveliaCloudReadingHistoryItem(novel: novel(), lastReadAt: 1)]
+    }
     func updateWebReadingHistory(providerId: String, novelId: String, chapterId: String) async throws { try mark("updateWebReadingHistory") }
-    func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail { try mark("novelForContinuation"); return NoveliaCloudNovelDetail(novel: novel(), lastReadChapterID: "1") }
+    func novelForContinuation(providerId: String, novelId: String) async throws -> NoveliaCloudNovelDetail { try mark("novelForContinuation"); return NoveliaCloudNovelDetail(novel: novel(novelId), lastReadChapterID: "1") }
     func readingHistoryPaused() async throws -> Bool { try mark("readingHistoryPaused"); return false }
     func setReadingHistoryPaused(_ paused: Bool) async throws { try mark("setReadingHistoryPaused") }
     func clearReadingHistory() async throws { try mark("clearReadingHistory") }

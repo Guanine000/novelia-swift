@@ -45,10 +45,10 @@ struct LibraryShelfSwitcherMenu: View {
                     .foregroundStyle(NoveliaStyle.muted)
                     .offset(y: -2)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityLabel("切换书库视图，当前：\(mode.title)")
         .accessibilityIdentifier("library-shelf-switcher")
     }
@@ -56,7 +56,10 @@ struct LibraryShelfSwitcherMenu: View {
 
 /// 网络小说书架封面：有可靠封面 URL 时展示原图，否则复用本地书库文字封面样式；
 /// 配色按稳定作品 ID 固定，确保同一本书在收藏、历史、已缓存与续读卡中一致。
-struct WebNovelCoverView: View, Equatable {
+struct WebNovelCoverView: View {
+    @EnvironmentObject private var prefs: ShelfPreferences
+    let previewPalette: Int?
+    let previewDefault: Bool
     let novelID: String
     let title: String
     let author: String
@@ -66,7 +69,7 @@ struct WebNovelCoverView: View, Equatable {
     var height: CGFloat? = 72
     var elevated = false
 
-    private static let palettes: [(top: Color, bottom: Color, ink: Color)] = [
+    static let palettes: [(top: Color, bottom: Color, ink: Color)] = [
         (Color(red: 0.24, green: 0.34, blue: 0.31), Color(red: 0.14, green: 0.21, blue: 0.19), Color(white: 0.95)), // 青瓷深绿
         (Color(red: 0.25, green: 0.31, blue: 0.42), Color(red: 0.15, green: 0.19, blue: 0.28), Color(white: 0.95)), // 靛蓝纸
         (Color(red: 0.44, green: 0.30, blue: 0.27), Color(red: 0.28, green: 0.18, blue: 0.16), Color(white: 0.96)), // 陶土红棕
@@ -76,6 +79,10 @@ struct WebNovelCoverView: View, Equatable {
     ]
 
     private var palette: (top: Color, bottom: Color, ink: Color) {
+        if let previewPalette { return Self.palettes[previewPalette] }
+        if !previewDefault, case let .palette(index) = prefs.value.covers[novelID], Self.palettes.indices.contains(index) {
+            return Self.palettes[index]
+        }
         let index = WebNovelBookshelfLogic.stablePaletteIndex(for: novelID, count: Self.palettes.count)
         return Self.palettes[index]
     }
@@ -83,7 +90,10 @@ struct WebNovelCoverView: View, Equatable {
     private var referenceWidth: CGFloat { width ?? 108 }
     private var referenceHeight: CGFloat { height ?? 150 }
 
-    init(novel: Novel, coverURL: URL? = nil, width: CGFloat? = 52, height: CGFloat? = 72, elevated: Bool = false) {
+    init(novel: Novel, coverURL: URL? = nil, width: CGFloat? = 52, height: CGFloat? = 72, elevated: Bool = false,
+         previewPalette: Int? = nil, previewDefault: Bool = false) {
+        self.previewPalette = previewPalette
+        self.previewDefault = previewDefault
         self.novelID = novel.id
         self.title = novel.title
         self.author = novel.author
@@ -95,7 +105,9 @@ struct WebNovelCoverView: View, Equatable {
 
     var body: some View {
         Group {
-            if let coverURL {
+            if !previewDefault, previewPalette == nil, let url = prefs.photoURL(novelID) {
+                CoverImage(url: url, contentMode: .fill) { textCover }
+            } else if let coverURL {
                 CoverImage(url: coverURL, contentMode: .fill) { textCover }
             } else {
                 textCover
@@ -105,6 +117,12 @@ struct WebNovelCoverView: View, Equatable {
         .frame(maxWidth: width == nil ? .infinity : nil, maxHeight: height == nil ? .infinity : nil)
         .noveliaBookCoverStyle(cornerRadius: NoveliaStyle.radiusSmall, elevated: elevated)
         .contentShape(Rectangle())
+        .overlay(alignment: .topLeading) {
+            if prefs.value.pinned.contains(novelID) && width != 180 {
+                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.white)
+                    .padding(4).background(NoveliaStyle.brandGreen, in: Circle())
+            }
+        }
         .accessibilityHidden(true)
     }
 
@@ -196,6 +214,8 @@ struct WebNovelBookshelfView: View {
     @EnvironmentObject private var wenkuDownloads: WenkuLocalLibraryStore
     @EnvironmentObject private var downloadQueue: DownloadQueue
 
+    @EnvironmentObject private var prefs: ShelfPreferences
+    @State private var panel: ShelfPanel?
     @State private var selectedSection: SectionTab = .favorites
     @State private var selectedFolderID: String? = nil
     @State private var isSearching = false
@@ -213,7 +233,8 @@ struct WebNovelBookshelfView: View {
     @State private var cachedBooks: [WebNovelCachedBookItem] = []
     @State private var isLoadingCached = false
     @State private var cachedLoadError: String?
-    @State private var isResolvingContinue = false
+    @AppStorage("library.webNovelContinueLimit") private var continueLimit = 5
+    @State private var resolvingBookID: String?
     @State private var directReadingTarget: DirectReadingTarget?
     @State private var uncachedPrompt: UncachedResumePrompt?
     @State private var localChaptersSheetBook: WebNovelCachedBookItem?
@@ -228,10 +249,77 @@ struct WebNovelBookshelfView: View {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func matchesSearch(title: String, author: String) -> Bool {
-        let q = normalizedSearchQuery
-        guard isSearching, !q.isEmpty else { return true }
-        return title.localizedCaseInsensitiveContains(q) || author.localizedCaseInsensitiveContains(q)
+    private var filtered: Bool { prefs.value.filter != .init() }
+    private var searching: Bool { isSearching && !normalizedSearchQuery.isEmpty }
+
+    private func results<T>(_ items: [T], novel: (T) -> Novel) -> [T] {
+        prefs.value.results(items, novel: novel, query: isSearching ? normalizedSearchQuery : "",
+                            history: historyByID, cache: cachedSummaryByID)
+    }
+
+    private var currentBooks: [Novel] {
+        switch selectedSection {
+        case .favorites: return sortedFavorites
+        case .history: return displayedHistory.map(\.novel)
+        case .cached: return displayedCachedBooks.map(\.displayNovel)
+        }
+    }
+
+    private func editorBooks(_ item: ShelfPanel) -> [Novel] {
+        switch item {
+        case .batch: return currentBooks
+        case .filter: return loadedBooks
+        case .groups, .cover: return []
+        }
+    }
+
+    private var loadedBooks: [Novel] {
+        favorites.novels + mergedHistory.map(\.novel) + cachedBooks.map(\.displayNovel)
+    }
+
+    @ViewBuilder private func localActions(_ novel: Novel) -> some View {
+        let pinned = prefs.value.pinned.contains(novel.id)
+        Button {
+            prefs.edit { data in
+                if pinned { data.pinned.remove(novel.id) } else { data.pinned.insert(novel.id) }
+            }
+        } label: { Label(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") }
+        Menu {
+            ForEach(prefs.value.groups) { group in
+                let included = group.members.contains(novel.id)
+                Button {
+                    prefs.edit { data in
+                        guard let i = data.groups.firstIndex(where: { $0.id == group.id }) else { return }
+                        if included { data.groups[i].members.remove(novel.id) }
+                        else { data.groups[i].members.insert(novel.id) }
+                    }
+                } label: { Label(group.name, systemImage: included ? "checkmark.circle.fill" : "circle") }
+            }
+            Button("管理本机分组") { panel = .groups }
+        } label: { Label("本机分组", systemImage: "folder") }
+        Button { panel = .cover(novel) } label: { Label("自定义封面", systemImage: "photo") }
+        Divider()
+    }
+
+    private var shelfControls: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Button { panel = .filter } label: {
+                    Label(filtered ? "已筛选" : prefs.value.sort.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                }
+                if filtered {
+                    Button("清除筛选") { prefs.edit { $0.filter = .init() } }
+                }
+                ForEach(prefs.value.groups) { group in
+                    folderChip(title: group.name, isSelected: prefs.value.filter.group == group.id) {
+                        prefs.edit { data in
+                            data.filter.ungrouped = false
+                            data.filter.group = data.filter.group == group.id ? nil : group.id
+                        }
+                    }
+                }
+            }.font(.subheadline).padding(.horizontal, 16).frame(minHeight: 40)
+        }.frame(maxWidth: 760)
     }
 
     private var mergedHistory: [WebNovelHistoryEntry] {
@@ -242,19 +330,19 @@ struct WebNovelBookshelfView: View {
     }
 
     private var displayedHistory: [WebNovelHistoryEntry] {
-        mergedHistory.filter { matchesSearch(title: $0.novel.title, author: $0.novel.author) }
+        results(mergedHistory) { $0.novel }
     }
 
     private var sortedFavorites: [Novel] {
-        WebNovelBookshelfLogic.sortedFavorites(
+        results(WebNovelBookshelfLogic.sortedFavorites(
             favorites: favorites.novels,
             folderID: selectedFolderID,
             history: mergedHistory
-        ).filter { matchesSearch(title: $0.title, author: $0.author) }
+        )) { $0 }
     }
 
     private var displayedCachedBooks: [WebNovelCachedBookItem] {
-        cachedBooks.filter { matchesSearch(title: $0.title, author: $0.author) }
+        results(cachedBooks) { $0.displayNovel }
     }
 
     private var cachedCatalogsByID: [String: Novel] {
@@ -271,11 +359,11 @@ struct WebNovelBookshelfView: View {
         Dictionary(uniqueKeysWithValues: cachedBooks.map { ($0.id, $0) })
     }
 
-    private var continueCandidate: WebNovelContinueReadingCandidate? {
-        WebNovelBookshelfLogic.continueReadingCandidate(
+    private var continueCandidates: [WebNovelContinueReadingCandidate] {
+        WebNovelBookshelfLogic.continueReadingCandidates(
             history: mergedHistory,
             favoriteIDs: Set(favorites.novels.map(\.id)),
-            cachedCatalogs: cachedCatalogsByID
+            cachedCatalogs: cachedCatalogsByID, limit: continueLimit
         )
     }
 
@@ -304,6 +392,10 @@ struct WebNovelBookshelfView: View {
                 .padding(.bottom, 10)
                 .frame(maxWidth: 760)
 
+            shelfControls
+            if panel == nil, let error = prefs.error {
+                offlineInlineBanner(message: error) { prefs.error = nil; prefs.activate(accountScope) }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     switch selectedSection {
@@ -378,6 +470,9 @@ struct WebNovelBookshelfView: View {
         }
         .compatNavigationDestination(item: $openedDetailNovel) { novel in
             NovelDetailView(novel: novel)
+        }
+        .sheet(item: $panel) { item in
+            ShelfEditor(panel: item, books: editorBooks(item))
         }
         .sheet(isPresented: $showsFolders) {
             CloudFolderEditor(
@@ -469,6 +564,9 @@ struct WebNovelBookshelfView: View {
             Text(actionError ?? "")
         }
         .onValueChange(of: auth.sessionIdentity) { _, _ in
+            panel = nil
+            searchQuery = ""
+            cachedBooks = []
             selectedFolderID = nil
             confirmingClearBook = nil
             confirmsClearHistory = false
@@ -511,7 +609,7 @@ struct WebNovelBookshelfView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(NoveliaStyle.muted)
-            TextField("搜索书名或作者", text: $searchQuery)
+            TextField("搜索书名、原名或作者", text: $searchQuery)
                 .font(NoveliaStyle.fontBody)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
@@ -546,6 +644,15 @@ struct WebNovelBookshelfView: View {
 
     private var trailingMoreMenu: some View {
         Menu {
+            Button { panel = .groups } label: { Label("管理本机分组", systemImage: "folder.badge.plus") }
+            Button { panel = .batch } label: { Label("批量管理", systemImage: "checkmark.circle") }
+            Button { panel = .filter } label: { Label("筛选与排序", systemImage: "line.3.horizontal.decrease.circle") }
+            Menu {
+                Picker("续读卡片数量", selection: $continueLimit) {
+                    Text("隐藏").tag(0)
+                    ForEach([1, 3, 5, 8, 10], id: \.self) { count in Text("\(count) 本").tag(count) }
+                }
+            } label: { Label("续读卡片数量", systemImage: "rectangle.stack") }
             Picker("视图方式", selection: $booksLayout) {
                 Label("列表视图", systemImage: "list.bullet").tag(LibraryBooksLayout.list)
                 Label("封面网格", systemImage: "square.grid.3x3").tag(LibraryBooksLayout.grid)
@@ -599,13 +706,23 @@ struct WebNovelBookshelfView: View {
 
     @ViewBuilder
     private var favoritesContent: some View {
-        if !isSearching || normalizedSearchQuery.isEmpty, let candidate = continueCandidate {
-            WebNovelContinueCard(
-                candidate: candidate,
-                isResolving: isResolvingContinue,
-                onContinue: { continueReading(candidate) }
-            )
-            .accessibilityIdentifier("web-novel-continue-card")
+        if !filtered && !searching && continueLimit > 0 {
+            let cards = continueCandidates
+            if !cards.isEmpty {
+                let cache = cachedSummaryByID
+                HStack {
+                    Text("继续阅读").font(.headline)
+                    Spacer()
+                    Text("\(cards.count) 本").font(.caption).foregroundStyle(.secondary)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(cards, id: \.novel.id) { candidate in
+                            continueCard(candidate, cached: cache[candidate.novel.id])
+                        }
+                    }.padding(.vertical, 4)
+                }.accessibilityIdentifier("web-novel-continue-strip")
+            }
         }
 
         if favorites.folders.count > 1, auth.username != nil {
@@ -643,6 +760,7 @@ struct WebNovelBookshelfView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            localActions(novel)
                             Button(role: .destructive) { removeFavorite(novel) } label: {
                                 Label("取消收藏", systemImage: "heart.slash")
                             }
@@ -664,6 +782,7 @@ struct WebNovelBookshelfView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        localActions(novel)
                         Button(role: .destructive) { removeFavorite(novel) } label: {
                             Label("取消收藏", systemImage: "heart.slash")
                         }
@@ -711,9 +830,12 @@ struct WebNovelBookshelfView: View {
             }
             .padding(.vertical, 18)
         case .trulyEmpty:
-            if isSearching && !normalizedSearchQuery.isEmpty {
-                CompatSearchUnavailable(text: normalizedSearchQuery)
-                    .padding(.vertical, 18)
+            if searching || filtered {
+                Text("已加载的作品中没有匹配结果").foregroundStyle(.secondary).padding(.vertical, 18)
+                if favorites.canLoadMore && auth.username != nil {
+                    Button("加载更多并继续筛选") { Task { await favorites.loadMore(account: auth.username) } }
+                        .disabled(favorites.isLoadingMore)
+                }
             } else {
                 CompatUnavailable {
                     Label(selectedFolderID == nil ? "暂无收藏作品" : "此收藏夹为空", systemImage: "heart")
@@ -806,6 +928,7 @@ struct WebNovelBookshelfView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            localActions(entry.novel)
                             Button(role: .destructive) { deleteHistoryEntry(entry) } label: {
                                 Label("删除记录", systemImage: "trash")
                             }
@@ -827,6 +950,7 @@ struct WebNovelBookshelfView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        localActions(entry.novel)
                         Button(role: .destructive) { deleteHistoryEntry(entry) } label: {
                             Label("删除记录", systemImage: "trash")
                         }
@@ -862,9 +986,12 @@ struct WebNovelBookshelfView: View {
             }
             .padding(.vertical, 18)
         case .trulyEmpty:
-            if isSearching && !normalizedSearchQuery.isEmpty {
-                CompatSearchUnavailable(text: normalizedSearchQuery)
-                    .padding(.vertical, 18)
+            if searching || filtered {
+                Text("已加载的作品中没有匹配结果").foregroundStyle(.secondary).padding(.vertical, 18)
+                if readingHistory.canLoadMore && auth.username != nil {
+                    Button("加载更多并继续筛选") { Task { await readingHistory.loadMore(account: auth.username) } }
+                        .disabled(readingHistory.isLoadingMore)
+                }
             } else {
                 CompatUnavailable {
                     Label("暂无阅读历史", systemImage: "clock")
@@ -926,9 +1053,8 @@ struct WebNovelBookshelfView: View {
             }
             .padding(.vertical, 18)
         case .loginRequired, .trulyEmpty:
-            if isSearching && !normalizedSearchQuery.isEmpty {
-                CompatSearchUnavailable(text: normalizedSearchQuery)
-                    .padding(.vertical, 18)
+            if searching || filtered {
+                Text("已加载的作品中没有匹配结果").foregroundStyle(.secondary).padding(.vertical, 18)
             } else {
                 CompatUnavailable {
                     Label("暂无已缓存作品", systemImage: "tray")
@@ -966,6 +1092,7 @@ struct WebNovelBookshelfView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
+                localActions(book.displayNovel)
                 if !book.cachedChapters.isEmpty {
                     Button { localChaptersSheetBook = book } label: {
                         Label("查看已缓存章节", systemImage: "list.bullet")
@@ -983,6 +1110,7 @@ struct WebNovelBookshelfView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
+                localActions(book.displayNovel)
                 Button(role: .destructive) { confirmingClearBook = book } label: {
                     Label("清理本书缓存", systemImage: "trash")
                 }
@@ -1098,13 +1226,26 @@ struct WebNovelBookshelfView: View {
         }
     }
 
+    private func continueCard(_ candidate: WebNovelContinueReadingCandidate, cached: WebNovelCachedBookItem?) -> some View {
+        let target = candidate.targetIndex(in: candidate.novel)
+        let chapterID = candidate.chapterID ?? target.map { candidate.novel.chapters[$0].id }
+        let anchor = chapterID.flatMap {
+            OnlineChapterAnchor.read(readerSettings.defaults, book: candidate.novel.id, account: accountScope, chapter: $0)
+        }
+        return WebNovelContinueCard(candidate: candidate, anchor: anchor,
+            offline: candidate.canResumeOffline(cached), isResolving: resolvingBookID == candidate.novel.id,
+            onContinue: { continueReading(candidate) })
+            .frame(width: 276)
+            .accessibilityIdentifier("web-novel-continue-card-\(candidate.novel.id)")
+    }
+
     private func continueReading(_ candidate: WebNovelContinueReadingCandidate) {
-        guard !isResolvingContinue else { return }
+        guard resolvingBookID == nil else { return }
         let scope = accountScope
         let identity = auth.sessionIdentity
-        isResolvingContinue = true
+        resolvingBookID = candidate.novel.id
         Task {
-            defer { isResolvingContinue = false }
+            defer { resolvingBookID = nil }
             let cachedItem = cachedSummaryByID[candidate.novel.id]
             let catalogSnapshot: Novel?
             if let existing = cachedItem?.catalogSnapshot {
@@ -1158,32 +1299,17 @@ struct WebNovelBookshelfView: View {
         if let cloudItem = candidate.cloudItem, let account = identity?.account {
             if let continuation = try? await readingHistory.continuation(for: cloudItem, account: account) {
                 try? await readerSettings.offlineChapters.saveCatalog(continuation.novel, account: scope)
-                let resolvedIndex: Int
-                if continuation.didResolveCloudPosition {
-                    resolvedIndex = continuation.chapterIndex
-                } else if let targetID = candidate.chapterID,
-                          let idx = continuation.novel.chapters.firstIndex(where: { $0.id == targetID }) {
-                    resolvedIndex = idx
-                } else if let idx = candidate.chapterIndex, continuation.novel.chapters.indices.contains(idx) {
-                    resolvedIndex = idx
-                } else {
-                    resolvedIndex = continuation.chapterIndex
-                }
-                return (continuation.novel, resolvedIndex)
+                if let index = candidate.targetIndex(in: continuation.novel) { return (continuation.novel, index) }
+                // 纯云端历史要等服务端给出位置，不能把缺失的章节默认为第一章。
+                guard candidate.chapterID == nil, candidate.chapterIndex == nil, continuation.didResolveCloudPosition else { return nil }
+                return (continuation.novel, continuation.chapterIndex)
             }
         }
         guard let providerId = candidate.novel.providerId, let novelId = candidate.novel.novelId else { return nil }
         guard let fetched = try? await libraryDeps.catalog.novel(providerId: providerId, novelId: novelId),
               !fetched.chapters.isEmpty else { return nil }
         try? await readerSettings.offlineChapters.saveCatalog(fetched, account: scope)
-        if let targetID = candidate.chapterID,
-           let idx = fetched.chapters.firstIndex(where: { $0.id == targetID }) {
-            return (fetched, idx)
-        }
-        if let idx = candidate.chapterIndex, fetched.chapters.indices.contains(idx) {
-            return (fetched, idx)
-        }
-        return nil
+        return candidate.targetIndex(in: fetched).map { (fetched, $0) }
     }
 
     private func openCachedEntry(
@@ -1278,78 +1404,61 @@ struct WebNovelBookshelfView: View {
 
 private struct WebNovelContinueCard: View {
     let candidate: WebNovelContinueReadingCandidate
+    let anchor: OnlineChapterAnchor?
+    let offline: Bool
     let isResolving: Bool
     let onContinue: () -> Void
 
-    var body: some View {
-        HStack(spacing: 12) {
-            BrowseDetailLink(destination: .novel(candidate.novel)) {
-                HStack(spacing: 12) {
-                    WebNovelCoverView(novel: candidate.novel, width: 52, height: 72, elevated: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text("继续阅读")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(NoveliaStyle.brandGreen)
-                            if !candidate.isFavorited {
-                                Text("未收藏")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(NoveliaStyle.muted)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(NoveliaStyle.muted.opacity(0.12), in: Capsule())
-                            }
-                        }
-                        Text(candidate.novel.title)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(NoveliaStyle.ink)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Text(subtitleText)
-                            .font(NoveliaStyle.fontCaption)
-                            .foregroundStyle(NoveliaStyle.muted)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button(action: onContinue) {
-                Group {
-                    if isResolving {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    } else {
-                        Text("继续")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-                .frame(minWidth: 54, minHeight: 34)
-                .padding(.horizontal, 12)
-                .background(NoveliaStyle.brandGreen, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isResolving)
-            .accessibilityLabel("继续阅读《\(candidate.novel.title)》")
-            .accessibilityIdentifier("web-novel-continue-button")
-        }
-        .padding(12)
-        .noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+    private var chapterText: String {
+        if let title = candidate.chapterTitle, !title.isEmpty { return title }
+        if let index = candidate.chapterIndex { return "第 \(index + 1) 章" }
+        return "云端进度"
     }
 
-    private var subtitleText: String {
-        let time = WebNovelBookshelfView.relativeTime(candidate.readAt)
-        if let title = candidate.chapterTitle, !title.isEmpty {
-            return "\(title) · \(time)"
-        }
-        if let idx = candidate.chapterIndex {
-            return "第 \(idx + 1) 章 · \(time)"
-        }
-        return "最近阅读 · \(time)"
+    private var progressLabel: String? {
+        if let anchor { return anchor.label }
+        guard let index = candidate.targetIndex(in: candidate.novel) else { return nil }
+        return "\(index + 1)/\(candidate.novel.chapters.count) 章"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                BrowseDetailLink(destination: .novel(candidate.novel)) {
+                    WebNovelCoverView(novel: candidate.novel, width: 54, height: 76, elevated: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("作品主页《\(candidate.novel.title)》")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(candidate.novel.title).font(.headline).lineLimit(1)
+                    Text(chapterText).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if let progressLabel { Text(progressLabel).monospacedDigit().lineLimit(1) }
+                        Text(WebNovelBookshelfView.relativeTime(candidate.readAt)).lineLimit(1)
+                        if !candidate.isFavorited { Text("未收藏").lineLimit(1) }
+                    }.font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ProgressView(value: anchor?.fraction ?? 0).tint(NoveliaStyle.brandGreen)
+                .accessibilityLabel("章内进度")
+                .opacity(anchor == nil ? 0 : 1)
+                .accessibilityHidden(anchor == nil)
+            HStack {
+                Label(offline ? "本章可离线" : "需联网", systemImage: offline ? "checkmark.circle.fill" : "wifi")
+                    .font(.caption).foregroundStyle(offline ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
+                Spacer()
+                Button(action: onContinue) {
+                    Group {
+                        if isResolving { ProgressView().tint(.white) }
+                        else { Label("继续", systemImage: "book.fill").font(.subheadline.bold()) }
+                    }.frame(minWidth: 84, minHeight: 36)
+                        .foregroundStyle(.white).background(NoveliaStyle.brandGreen, in: Capsule())
+                }.buttonStyle(.plain)
+                    .disabled(isResolving)
+                    .accessibilityLabel("继续阅读《\(candidate.novel.title)》")
+                    .accessibilityIdentifier("web-novel-continue-button-\(candidate.novel.id)")
+            }
+        }.padding(12).noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
 }
 
@@ -1424,7 +1533,6 @@ private struct WebNovelGridCell: View {
                 .aspectRatio(96.0 / 134.0, contentMode: .fit)
                 .overlay {
                     WebNovelCoverView(novel: novel, width: nil, height: nil)
-                        .equatable()
                 }
                 .overlay(alignment: .topTrailing) {
                     if let badgeText {

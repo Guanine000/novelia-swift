@@ -55,6 +55,7 @@ final class OnlineReadingSessionTests: XCTestCase {
 
         var updatedIndices: [Int] = []
         var recordedIndices: [Int] = []
+        var pageTurns = 0
         var reportedChapters: [String] = []
 
         // 首次恢复不写同步进度，但上报阅读历史。
@@ -65,6 +66,7 @@ final class OnlineReadingSessionTests: XCTestCase {
             isRestoringSavedPosition: { true },
             onUpdateChapterIndex: { updatedIndices.append(ch0.index) },
             onRecordPosition: { recordedIndices.append(ch0.index) },
+            onPageTurn: { pageTurns += 1 },
             onReportHistory: { reportedChapters.append("c0") }
         )
         XCTAssertTrue(accepted0)
@@ -76,9 +78,11 @@ final class OnlineReadingSessionTests: XCTestCase {
             isRestoringSavedPosition: { false },
             onUpdateChapterIndex: { updatedIndices.append(ch0.index) },
             onRecordPosition: { recordedIndices.append(ch0.index) },
+            onPageTurn: { pageTurns += 1 },
             onReportHistory: { reportedChapters.append("c0-dup") }
         )
         XCTAssertFalse(duplicate0)
+        XCTAssertEqual(pageTurns, 1)
 
         await Task.yield()
         XCTAssertEqual(updatedIndices, [0])
@@ -168,5 +172,35 @@ final class OnlineReadingSessionTests: XCTestCase {
         )
         XCTAssertFalse(late)
         XCTAssertFalse(reported)
+    }
+}
+
+extension OnlineReadingSessionTests {
+    func testLocalAnchorRelocationAndFallback() throws {
+        let body = String(repeating: "原文", count: 35) + "这里是重要段落，包含🌙和文字。" + String(repeating: "尾声", count: 40)
+        let point = try XCTUnwrap(OnlineChapterAnchor(chapterID: "c", text: body, offset: 78))
+        XCTAssertEqual(point.resolve(in: body), 78)
+        XCTAssertEqual(point.resolve(in: "新段落" + body), 81)
+        XCTAssertEqual(point.resolve(in: String(repeating: "译", count: 200)), Int((200 * point.fraction).rounded()))
+        XCTAssertNil(point.resolve(in: ""))
+        XCTAssertNil(OnlineChapterAnchor(chapterID: "c", text: "", offset: 1))
+    }
+
+    func testLocalAnchorScopeAndChapterOnlyCompatibility() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = ReadingProgressStore.chapterKey(novelID: "n")
+        defaults.set(4, forKey: key)
+        func read(_ account: String, _ chapter: String) -> OnlineChapterAnchor? {
+            OnlineChapterAnchor.read(defaults, book: "n", account: account, chapter: chapter)
+        }
+        XCTAssertNil(read("a", "4"))
+        let point = try XCTUnwrap(OnlineChapterAnchor(chapterID: "4", text: "甲乙丙丁", offset: 2))
+        point.save(defaults, book: "n", account: "a")
+        XCTAssertEqual(read("a", "4"), point)
+        XCTAssertNil(read("b", "4"))
+        XCTAssertNil(read("a", "5"))
+        XCTAssertEqual(defaults.integer(forKey: key), 4)
     }
 }

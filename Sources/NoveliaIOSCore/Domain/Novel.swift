@@ -16,6 +16,8 @@ public struct Novel: Identifiable, Hashable, Codable, Sendable {
     public let wenkuId: String?
     public let cloudFavoriteFolderID: String?
     public let translationChapterCounts: [NovelTranslationSource: Int]?
+    /// 旧目录没有此字段，不能从自由文本简介推断连载状态。
+    public let publicationType: String?
     public let totalCharacters: Int?
 
     public init(
@@ -32,7 +34,8 @@ public struct Novel: Identifiable, Hashable, Codable, Sendable {
         wenkuId: String? = nil,
         cloudFavoriteFolderID: String? = nil,
         translationChapterCounts: [NovelTranslationSource: Int]? = nil,
-        totalCharacters: Int? = nil
+        totalCharacters: Int? = nil,
+        publicationType: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -48,6 +51,7 @@ public struct Novel: Identifiable, Hashable, Codable, Sendable {
         self.cloudFavoriteFolderID = cloudFavoriteFolderID
         self.translationChapterCounts = translationChapterCounts
         self.totalCharacters = totalCharacters
+        self.publicationType = publicationType
     }
 
     public var isRemote: Bool { providerId != nil && novelId != nil }
@@ -75,7 +79,8 @@ public struct Novel: Identifiable, Hashable, Codable, Sendable {
             wenkuId: wenkuId,
             cloudFavoriteFolderID: folderID,
             translationChapterCounts: translationChapterCounts,
-            totalCharacters: totalCharacters
+            totalCharacters: totalCharacters,
+            publicationType: publicationType
         )
     }
 }

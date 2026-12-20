@@ -23,6 +23,26 @@ final class ReadiumTextPublicationTests: XCTestCase {
         XCTAssertEqual(publication.metadata.title, "在线书")
     }
 
+    func testOnlineAnchorLoadsOnlyRequestedChapterAndReusesHTML() async throws {
+        var loaded: [Int] = []
+        let source = TextChapterSource(bookTitle: "在线书", units: (0..<3).map { index in
+            .init(tocTitle: "章节") {
+                loaded.append(index)
+                return TextChapterContent(title: "章节", paragraphs: [.init(text: "第\(index)章内容")])
+            }
+        })
+        let legacy = await source.onlineStartOffset(at: 1)
+        XCTAssertNil(legacy)
+        XCTAssertTrue(loaded.isEmpty)
+        source.extractPositionText = { $0 }
+        source.resolveOnlineOffset = { $0.contains("第1章内容") ? 3 : nil }
+        let restored = await source.onlineStartOffset(at: 1)
+        XCTAssertEqual(restored, 3)
+        _ = try await source.chapterHTML(at: 1)
+        XCTAssertNil(source.cachedPositionText(at: 2))
+        XCTAssertEqual(loaded, [1])
+    }
+
     func testGeneratedResourceEscapesTextAndUsesThemeNeutralStyles() async throws {
         let source = TextChapterSource(bookTitle: "TXT", units: [.init(tocTitle: "第一章") {
             TextChapterContent(title: "第一章", subtitle: "第一卷",

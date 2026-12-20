@@ -84,15 +84,15 @@ final class WebNovelBookshelfTests: XCTestCase {
         let favBook = makeNovel(id: "remote/syosetu/fav", title: "已收藏", novelId: "fav")
         let unfavoritedBook = makeNovel(id: "remote/syosetu/unfav", title: "未收藏但最近读过", novelId: "unfav", folderID: nil)
 
-        // 无实际阅读记录时返回 nil（不留空卡）。
-        let emptyCandidate = WebNovelBookshelfLogic.continueReadingCandidate(
+        // 无实际阅读记录时不留空卡。
+        let emptyCandidate = WebNovelBookshelfLogic.continueReadingCandidates(
             history: [],
             favoriteIDs: [favBook.id],
             cachedCatalogs: [favBook.id: favBook]
         )
-        XCTAssertNil(emptyCandidate)
+        XCTAssertTrue(emptyCandidate.isEmpty)
 
-        // 最近实际读过的是未收藏作品，依然成为唯一续读候选。
+        // 最近实际读过的是未收藏作品，仍排第一。
         let history = WebNovelBookshelfLogic.mergedHistory(
             cloudItems: [
                 NoveliaCloudReadingHistoryItem(novel: favBook, lastReadAt: 1_700_000_100)
@@ -107,16 +107,43 @@ final class WebNovelBookshelfTests: XCTestCase {
                 )
             ]
         )
-        let candidate = WebNovelBookshelfLogic.continueReadingCandidate(
+        let candidates = WebNovelBookshelfLogic.continueReadingCandidates(
             history: history,
             favoriteIDs: [favBook.id],
             cachedCatalogs: [:]
         )
+        XCTAssertEqual(candidates.map { $0.novel.id }, [unfavoritedBook.id, favBook.id])
+        let candidate = candidates.first
         XCTAssertEqual(candidate?.novel.id, unfavoritedBook.id)
         XCTAssertEqual(candidate?.isFavorited, false)
         XCTAssertEqual(candidate?.chapterID, "ch-5")
         XCTAssertEqual(candidate?.chapterIndex, 4)
         XCTAssertEqual(candidate?.chapterTitle, "第五章")
+    }
+
+    func testContinueCardsLimitAfterSkippingMissingAndDuplicatePositions() {
+        let entries = (0..<8).map { index in
+            WebNovelHistoryEntry(novel: makeNovel(id: "b\(index)", title: "书\(index)"),
+                lastReadAt: Date(timeIntervalSince1970: Double(100 - index)),
+                chapterID: index == 0 ? nil : "c", chapterIndex: nil, chapterTitle: nil, cloudItem: nil)
+        }
+        let history = [entries[0], entries[1]] + entries
+        let cards = WebNovelBookshelfLogic.continueReadingCandidates(history: history, favoriteIDs: [], cachedCatalogs: [:])
+        XCTAssertEqual(cards.map { $0.novel.id }, ["b1", "b2", "b3", "b4", "b5"])
+        for limit in [0, 1, 3, 10] {
+            XCTAssertEqual(WebNovelBookshelfLogic.continueReadingCandidates(history: history, favoriteIDs: [],
+                cachedCatalogs: [:], limit: limit).count, min(limit, 7))
+        }
+        let other = makeNovel(id: "b1", title: "书", chapters: [
+            NovelChapter(id: "different", title: "新章", originalText: "", translatedText: "")])
+        let cached = WebNovelCachedBookItem(id: "b1", title: "书", author: "", catalogSnapshot: other,
+            cachedChapters: [.init(entryID: "e", chapterID: "different", title: "新章", savedAt: Date(), bytes: 8)],
+            totalBytes: 8, latestSavedAt: Date())
+        XCTAssertFalse(cards[0].canResumeOffline(cached))
+        let matching = WebNovelContinueReadingCandidate(novel: other, chapterID: "different", chapterIndex: 0,
+            chapterTitle: nil, readAt: Date(), isFavorited: false, cloudItem: nil)
+        XCTAssertTrue(matching.canResumeOffline(cached))
+        XCTAssertNil(cards[0].targetIndex(in: other))
     }
 
     func testCachedBooksAggregatesCatalogOnlyChaptersOnlyAndBoth() {
@@ -312,5 +339,68 @@ final class WebNovelBookshelfTests: XCTestCase {
         XCTAssertEqual(bobAfterClear.map(\.bookID), [bookB.id])
         XCTAssertEqual(positions.all()["web:\(bookA.id)"]?.chapterIndex, 0)
         XCTAssertEqual(bookmarks.bookmarks(for: "online:" + bookA.id).count, 1)
+    }
+}
+
+extension WebNovelBookshelfTests {
+    func testLocalMetadataRoundTripAndIsolation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = ShelfFiles(root: root, scope: "account:a/b")
+        let b = ShelfFiles(root: root, scope: "account:b")
+        var state = try a.load()
+        let photo = UUID()
+        state.groups = [.init(name: "日常", members: ["a", "b"]), .init(name: "收藏", members: ["b"])]
+        state.pinned = ["b"]
+        state.covers = ["a": .palette(2), "b": .photo(photo)]
+        state.sort = .author
+        state.filter.group = state.groups[0].id
+        try a.save(state, image: (photo, Data([1, 2])))
+        XCTAssertEqual(try a.load(), state)
+        XCTAssertEqual(try Data(contentsOf: a.photo(photo)), Data([1, 2]))
+        XCTAssertEqual(try b.load(), ShelfPersonalization())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: b.photo(photo).path))
+        XCTAssertNil(state.validName(" 日常 "))
+        XCTAssertNil(state.validName("  "))
+        state.removeGroup(state.groups[0].id)
+        XCTAssertNil(state.filter.group)
+        XCTAssertEqual(state.groups.first?.members, ["b"])
+        XCTAssertTrue(state.pinned.contains("b"))
+        try Data([0]).write(to: a.directory.appendingPathComponent("shelf.json"))
+        XCTAssertThrowsError(try a.load())
+    }
+
+    func testGroupingPinningAndCombinedSearch() throws {
+        let a = makeNovel(id: "a", title: "A")
+        let b = makeNovel(id: "b", title: "B")
+        let c = makeNovel(id: "c", title: "C")
+        let catalog = Novel(id: "b", title: "B", author: "青野", originalTitle: "Letter", summary: "",
+                            genres: [], chapters: [], accent: .moss, publicationType: "ONGOING")
+        let cache = WebNovelCachedBookItem(id: "b", title: "B", author: "青野", catalogSnapshot: catalog,
+                                           cachedChapters: [], totalBytes: 0, latestSavedAt: Date())
+        var state = ShelfPersonalization()
+        func search(_ q: String = "") -> [String] {
+            state.results([c, b, a], novel: { $0 }, query: q, history: [:], cache: ["b": cache]).map(\.id)
+        }
+        state.pinned = ["b"]
+        XCTAssertEqual(search(), ["b", "c", "a"])
+        state.sort = .title
+        XCTAssertEqual(search(), ["b", "a", "c"])
+        state.groups = [.init(name: "G", members: ["b", "c"])]
+        state.filter.group = state.groups[0].id
+        state.filter.publication = "连载中"
+        state.filter.provider = "syosetu"
+        state.filter.cache = .catalog
+        state.filter.reading = .unread
+        XCTAssertEqual(search("leTTer"), ["b"])
+        XCTAssertEqual(search("青野"), ["b"])
+        state.filter.cache = .body
+        XCTAssertTrue(search().isEmpty)
+        state.filter = .init(ungrouped: true)
+        XCTAssertEqual(search(), ["a"])
+        XCTAssertEqual(WebNovelBookshelfLogic.compactNovel(catalog).publicationType, "ONGOING")
+        XCTAssertEqual(catalog.settingCloudFavoriteFolder("f").publicationType, "ONGOING")
+        let old = try JSONEncoder().encode(a)
+        XCTAssertNil(try JSONDecoder().decode(Novel.self, from: old).publicationType)
     }
 }

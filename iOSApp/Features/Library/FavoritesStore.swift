@@ -325,6 +325,7 @@ final class FavoritesStore: ObservableObject {
             id: novel.id,
             title: novel.title,
             author: novel.author,
+            originalTitle: novel.originalTitle,
             summary: novel.summary,
             genres: novel.genres,
             chapters: novel.chapters.map {
@@ -333,9 +334,11 @@ final class FavoritesStore: ObservableObject {
             accent: novel.accent,
             providerId: novel.providerId,
             novelId: novel.novelId,
+            wenkuId: novel.wenkuId,
             cloudFavoriteFolderID: folderID.isEmpty ? nil : folderID,
             translationChapterCounts: novel.translationChapterCounts,
-            totalCharacters: novel.totalCharacters
+            totalCharacters: novel.totalCharacters,
+            publicationType: novel.publicationType
         )
     }
 
