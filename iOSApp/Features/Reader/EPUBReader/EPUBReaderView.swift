@@ -47,7 +47,6 @@ private struct EPUBReaderViewContent: View {
     @State private var tocExpanded = Set<Int>()
     @State private var tocTab = ReaderTOCTab.contents
     @State private var tocWordCounts: ReaderTOCWordCounts?
-    @State private var isShowingBookPreferences = false
     @State private var isShowingStyle = false
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
@@ -225,7 +224,7 @@ private struct EPUBReaderViewContent: View {
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.isLayingOut && !speech.isActive
                 && !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech
-                && !isShowingBookPreferences && model.activeNote == nil && model.plainLinkMessage == nil && model.verticalFallbackMessage == nil,
+                && model.activeNote == nil && model.plainLinkMessage == nil && model.verticalFallbackMessage == nil,
             libraryBookKey: statisticsBook?.id))
         .modifier(ReaderSpeechPresentation(controller: speech, isPresented: $isShowingSpeech,
                                   anchor: { model.speechAnchor },
@@ -248,8 +247,14 @@ private struct EPUBReaderViewContent: View {
         .sheet(item: $model.remoteIllustration) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
         }
+        .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
+            page: model.status == .ready ? model.currentPageRange : nil, title: currentChapterTitle,
+            chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
+            snippet: { model.currentPageSnippet }))
         .sheet(isPresented: $isShowingBookmarks) {
-            if let key = model.bookmarkKey ?? settings.activeBookID {
+            if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {
+                OnlineBookmarkList(novel: novel) { model.jump(toChapter: $0, progression: 0) }
+            } else if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,
                                            chapterTitle: { model.chapterTitle($0) },
                                            chapterText: { index in if let cached = textBook?.searchChapterText { _ = try await cached(index) }; return try await model.chapterPlainText(index) },
@@ -262,7 +267,6 @@ private struct EPUBReaderViewContent: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NoveliaImportedFontsChanged"))) { _ in model.refreshBackground() }
         .onValueChange(of: settings.fontSize) { _, _ in synchronizeSettings(systemIsDark: colorScheme == .dark) }
-        .sheet(isPresented: $isShowingBookPreferences) { ReaderBookPreferencesView() }
         .sheet(isPresented: $isShowingAnnotations) {
             if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderAnnotationsSheet(store: settings.annotations, bookKey: key,
@@ -342,15 +346,9 @@ private struct EPUBReaderViewContent: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
-                if let key = model.bookmarkKey {
-                    ReaderBookmarkButton(store: settings.bookmarks, bookKey: model.currentBookmarkKey ?? key, pageRange: model.currentPageRange,
-                                         chapterTitle: currentChapterTitle, snippet: { model.currentPageSnippet }, chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) })
-                    Button {
-                        bookmarksTab = .bookmarks; isShowingBookmarks = true
-                    } label: {
-                        Label("书签与搜索", systemImage: "magnifyingglass")
-                    }
-                    .accessibilityLabel("书签与搜索")
+                if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
+                Button("书内搜索") { bookmarksTab = .search; isShowingBookmarks = true }
+                if model.bookmarkKey != nil {
                     Button {
                         isShowingAnnotations = true
                     } label: {
@@ -358,13 +356,6 @@ private struct EPUBReaderViewContent: View {
                     }
                     .accessibilityLabel("摘录与笔记")
                 }
-                Button {
-                    tocTab = .contents
-                    isShowingTOC = true
-                } label: {
-                    Label("目录", systemImage: "list.bullet")
-                }
-                .accessibilityLabel("目录")
                 if model.imageLibrary.isAvailable {
                     Button {
                         tocTab = .images
@@ -377,18 +368,6 @@ private struct EPUBReaderViewContent: View {
                 if model.readingReturnPoint != nil {
                     Button("回到刚才阅读处") { model.returnToReading() }
                 }
-                if model.localTimeSource != nil { ReaderRemainingTimeMenu(store: settings.remainingTime) }
-                if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
-                ReaderKeepScreenOnMenuItem()
-                Button { isShowingBookPreferences = true } label: { Label("本书文字处理", systemImage: "slider.horizontal.3") }
-                Button {
-                    draftStyle = model.style
-                    isShowingStyle = true
-                } label: {
-                    Label("阅读设置", systemImage: "textformat.size")
-                }
-                .accessibilityLabel("阅读设置")
-                Button { isShowingSpeech = true } label: { Label("朗读", systemImage: "speaker.wave.2") }
             }
         )
         .opacity(showChrome ? 1 : 0)
@@ -397,7 +376,7 @@ private struct EPUBReaderViewContent: View {
 
     private var keyboardEnabled: Bool {
         !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations
-            && !isShowingSpeech && !isShowingBookPreferences && model.activeNote == nil
+            && !isShowingSpeech && model.activeNote == nil
             && model.plainLinkMessage == nil && model.verticalFallbackMessage == nil
     }
     private var keyboardActions: [PageKeyAction] {
@@ -412,7 +391,7 @@ private struct EPUBReaderViewContent: View {
             )
             let currentChapter = model.currentPageRange?.chapter ?? 0
             actions += readerExtendedKeyboardActions(
-                bookmarks: model.bookmarkKey != nil ? { bookmarksTab = .bookmarks; isShowingBookmarks = true } : nil,
+                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
                 annotations: model.bookmarkKey != nil ? { isShowingAnnotations = true } : nil,
                 speech: { isShowingSpeech = true },
                 previousChapter: model.chapterCount > 1 ? { speech.suspendFollow(true); model.jump(toChapter: max(0, currentChapter - 1), progression: 0) } : nil,
@@ -434,6 +413,16 @@ private struct EPUBReaderViewContent: View {
 
     // MARK: 底部状态栏（页码 + 进度条）
 
+    private func locateCurrentChapter(_ proxy: ScrollViewProxy) {
+        if let current = model.currentTOCIndex {
+            tocExpanded = Set(TOCOutline.ancestors(of: current, levels: (model.source?.toc ?? []).map(\.level)))
+            // 等展开后的行进入列表再定位。
+            DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
+        } else {
+            tocExpanded = []
+        }
+    }
+
     private var bottomBar: some View {
         ReaderBottomBarShell(
             showChrome: showChrome,
@@ -444,11 +433,32 @@ private struct EPUBReaderViewContent: View {
                 source: model.localTimeSource, point: model.readingTimePoint, mode: "paged|" + settings.projection.identity,
                 active: model.status == .ready && !model.isLayingOut && !isScrubbing && !speech.isActive
                     && !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech
-                    && !isShowingBookPreferences && model.activeNote == nil && model.plainLinkMessage == nil && model.verticalFallbackMessage == nil,
+                    && model.activeNote == nil && model.plainLinkMessage == nil && model.verticalFallbackMessage == nil,
                 isListening: speech.isActive))
         ) {
-            positionAndScrub
+            let index = model.currentPageRange?.chapter ?? 0
+            HStack(spacing: 4) {
+                chapterButton(index - 1, forward: false)
+                positionAndScrub
+                chapterButton(index + 1, forward: true)
+            }
+            ReaderActionBar(contents: { tocTab = .contents; isShowingTOC = true },
+                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
+                speech: { isShowingSpeech = true },
+                settings: { draftStyle = model.style; isShowingStyle = true })
+                .disabled(model.status != .ready)
         }
+    }
+
+    private func chapterButton(_ index: Int, forward: Bool) -> some View {
+        Button {
+            speech.suspendFollow(true)
+            model.jump(toChapter: index, progression: 0)
+        } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(forward ? "下一章" : "上一章")
+        .disabled(model.status != .ready || index < 0 || index >= model.chapterCount || isScrubbing)
     }
 
     /// 位置、进度条与百分比。拆成独立视图，避免 `body` 的类型推导过重。
@@ -560,15 +570,11 @@ private struct EPUBReaderViewContent: View {
                         .task {
                             if tocWordCounts == nil { tocWordCounts = await model.tocWordCounts() }
                         }
-                        .onAppear {
-                            if let current = model.currentTOCIndex {
-                                tocExpanded = Set(TOCOutline.ancestors(of: current, levels: (model.source?.toc ?? []).map(\.level)))
-                                // 等展开后的行进入列表再定位。
-                                DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
-                            } else {
-                                tocExpanded = []
-                            }
+                        .safeAreaInset(edge: .bottom) {
+                            Button("定位当前章") { locateCurrentChapter(proxy) }
+                                .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
                         }
+                        .onAppear { locateCurrentChapter(proxy) }
                     }
                 }
             }
@@ -662,7 +668,8 @@ private struct EPUBReaderViewContent: View {
                                  model.applyStyle(fallback)
                              }
                          },
-                         onMarkIssue: { model.markIssue() }, supportsNativePageTurn: true)
+                         onMarkIssue: { model.markIssue() }, online: textBook?.onlineNovel != nil,
+                         hasLocalMetrics: model.localTimeSource != nil, supportsTextMode: textBook != nil, supportsNativePageTurn: true)
     }
 }
 

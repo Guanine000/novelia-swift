@@ -188,6 +188,16 @@ struct ReaderScrubber: View {
     }
 }
 
+/// 只在工具栏内覆盖外观，正文引擎仍能读到真实的系统外观，切回跟随系统时不会沿用手选值。
+private struct ReaderBarAppearance: ViewModifier {
+    @EnvironmentObject private var settings: ReaderSettings
+    @Environment(\.colorScheme) private var system
+
+    func body(content: Content) -> some View {
+        content.environment(\.colorScheme, settings.appearance.preferredColorScheme ?? system)
+    }
+}
+
 /// 两个分页引擎共用的阅读页顶栏骨架：返回、双行标题与「阅读菜单」容器。
 /// 菜单内容与显隐策略因引擎而异，由调用方传入；这里只统一布局、材质与无障碍。
 struct ReaderTopBarShell<MenuContent: View, TitleTrailer: View>: View {
@@ -241,6 +251,7 @@ struct ReaderTopBarShell<MenuContent: View, TitleTrailer: View>: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(NoveliaStyle.hairline).frame(height: 0.5)
         }
+        .modifier(ReaderBarAppearance())
     }
 }
 
@@ -309,6 +320,7 @@ struct ReaderBottomBarShell<Content: View>: View {
                 hiddenBackground.opacity(0.92)
             }
         }
+        .modifier(ReaderBarAppearance())
         .animation(.easeInOut(duration: 0.18), value: showChrome)
     }
 }
@@ -477,6 +489,9 @@ struct ReaderStyleSheet: View {
     /// 删除自定义字体后，若当前样式仍引用它则回退到书籍默认字体。
     let onDeletedFont: (String) -> Void
     let onMarkIssue: () -> Void
+    var online = false
+    var hasLocalMetrics = false
+    var supportsTextMode = false
     var supportsNativePageTurn = false
     var supportsReadiumPageTurn = false
     @State private var screenBrightness: Double = Double(UIScreen.main.brightness)
@@ -526,6 +541,7 @@ struct ReaderStyleSheet: View {
                 } header: { Text("主题与背景") } footer: {
                     Text("亮度、主题与背景即时生效；字体、字号和排版调整点击“应用”后保存。")
                 }
+                ReaderExtraSettings(online: online, localMetrics: hasLocalMetrics, supportsTextMode: supportsTextMode)
                 Section("分页") {
                     if supportsNativePageTurn {
                         Picker("翻页动画", selection: $settings.nativePageCurlEnabled) {
@@ -798,11 +814,13 @@ func readerExtendedKeyboardActions(
 
 /// 滚动模式菜单内的即时样式操作也可从键盘打开；复用同一 ReaderSettings，不创建第二套偏好。
 struct ScrollReaderKeyboardSettings: View {
+    var online = false
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         CompatNavigationStack {
             Form {
+                Toggle("本书使用独立样式", isOn: Binding(get: { settings.usesBookPreferences }, set: { settings.setBookPreferencesEnabled($0) }))
                 Section("文字") {
                     HStack {
                         Button { settings.fontSize = max(ReaderSettings.fontRange.lowerBound, settings.fontSize - 1) } label: { Image(systemName: "textformat.size.smaller") }
@@ -818,7 +836,9 @@ struct ScrollReaderKeyboardSettings: View {
                 Picker("阅读外观", selection: $settings.appearanceRaw) {
                     ForEach(ReaderAppearance.allCases) { Text($0.title).tag($0.rawValue) }
                 }
+                .pickerStyle(.segmented)
                 NavigationLink("阅读背景") { ReaderBackgroundSettingsView() }
+                ReaderExtraSettings(online: online, localMetrics: !online)
             }
             .navigationTitle("阅读设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("完成") { dismiss() } } }
@@ -833,5 +853,81 @@ extension EnvironmentValues {
     var readerCloseAction: (() -> Void)? {
         get { self[ReaderCloseActionKey.self] }
         set { self[ReaderCloseActionKey.self] = newValue }
+    }
+}
+
+/// 与键盘入口共用同一组动作。分页时整个底栏覆盖在正文上，显隐不触发重排。
+struct ReaderActionBar: View {
+    let contents: () -> Void
+    let bookmarks: () -> Void
+    let speech: () -> Void
+    let settings: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            item("目录", "list.bullet", contents)
+            item("书签", "bookmark", bookmarks)
+            item("朗读", "speaker.wave.2", speech)
+            item("设置", "slider.horizontal.3", settings)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func item(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 19)).frame(height: 22)
+                Text(title).font(.caption)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+    }
+}
+
+private struct ReaderExtraSettings: View {
+    @EnvironmentObject private var settings: ReaderSettings
+    let online: Bool
+    let localMetrics: Bool
+    var supportsTextMode = true
+    @State private var editing = false
+    @AppStorage(SettingsKey.readerMode) private var mode = ReaderMode.bilingual.rawValue
+    @AppStorage(SettingsKey.readerBilingualOrder) private var order = ReaderBilingualOrder.originalFirst.rawValue
+    @AppStorage(SettingsKey.readerTranslationSource) private var source = NovelTranslationSource.gpt.rawValue
+    @AppStorage(SettingsKey.readerFoldIllustrations) private var fold = false
+
+    var body: some View {
+        Section("阅读偏好") {
+            Button("本书文字处理") { editing = true }
+                .sheet(isPresented: $editing) { ReaderBookPreferencesView() }
+            if supportsTextMode {
+                Toggle("分页阅读", isOn: $settings.pagedTextReading)
+            }
+            ReaderKeepScreenOnMenuItem()
+            if localMetrics {
+                ReaderRemainingTimeMenu(store: settings.remainingTime)
+                Picker("久未阅读时询问回顾", selection: Binding(
+                    get: { settings.recaps.promptAfterDays }, set: { settings.recaps.promptAfterDays = $0 }
+                )) {
+                    Text("不自动询问").tag(0)
+                    ForEach([3, 7, 14, 30], id: \.self) { Text("\($0) 天后").tag($0) }
+                }
+            }
+        }
+        if online {
+            Section("在线内容") {
+                Picker("显示内容", selection: $mode) {
+                    ForEach(ReaderMode.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Picker("双语排列", selection: $order) {
+                    ForEach(ReaderBilingualOrder.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Picker("译文来源", selection: $source) {
+                    ForEach(NovelTranslationSource.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Toggle("折叠插图", isOn: $fold)
+            }
+        }
     }
 }

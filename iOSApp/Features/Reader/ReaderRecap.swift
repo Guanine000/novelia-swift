@@ -243,10 +243,6 @@ struct ReaderRecapMenu: View {
             Button("世界观词条") { worldview?() }.disabled(worldview == nil)
             Button("回顾上一卷") { previousVolume?() }.disabled(previousVolume == nil)
             Button("生成 AI 前情回顾") { open?() }.disabled(open == nil)
-            Picker("久未阅读时询问", selection: $store.promptAfterDays) {
-                Text("不自动询问").tag(0)
-                ForEach([3, 7, 14, 30], id: \.self) { Text("\($0) 天后").tag($0) }
-            }
         } label: { Label("AI 阅读辅助", systemImage: "sparkles") }
     }
 }

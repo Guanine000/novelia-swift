@@ -35,8 +35,9 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var contentHash: String?
     @State private var bodyChunks: [String] = []
     @State private var bodyChunksChapterIndex: Int?
-    @State private var isShowingBookPreferences = false
     @State private var isShowingSearch = false
+    @State private var chapterAtTop = false
+    @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
@@ -82,7 +83,7 @@ struct DownloadedWebNovelTXTReader: View {
                              projection: settings.projection)
                     },
                     active: bodyChunksChapterIndex == chapterIndex && !speech.isActive && !isShowingContents
-                        && !isShowingSearch && !isShowingSpeech && !isShowingBookPreferences && !isShowingAdjustment,
+                        && !isShowingSearch && !isShowingSpeech && !isShowingAdjustment,
                     libraryBookKey: statisticsID))
                 .trackReadingTime(ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                   ready: !isShowingAdjustment && chapters?.indices.contains(chapterIndex) == true && bodyChunksChapterIndex == chapterIndex,
@@ -160,6 +161,20 @@ struct DownloadedWebNovelTXTReader: View {
                         .padding(.horizontal, 22)
                         .padding(.top, 20)
                         .padding(.bottom, 36)
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
+                        })
+                    }
+                    .coordinateSpace(name: "reader-scroll")
+                    .onPreferenceChange(ReaderChapterTop.self) { chapterAtTop = $0 >= -1 }
+                    .modifier(ReaderPullBookmark(key: preferenceID,
+                        page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
+                        snippet: { String(chapter.body.prefix(120)) }))
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        ReaderActionBar(contents: { isShowingContents = true },
+                            bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                            speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
+                            .padding(.vertical, 4).background(.regularMaterial)
                     }
                     .background(endFrame(.viewport))
                     .onValueChange(of: chapterIndex) { _, _ in
@@ -188,14 +203,14 @@ struct DownloadedWebNovelTXTReader: View {
                         }
                     }
                     .pageKeyboardActions(enabled: !isShowingSearch && !isShowingContents && !isShowingSpeech
-                        && !isShowingBookPreferences && !isShowingAdjustment && !isShowingKeyboardSettings,
-                        readerKeyboardActions(search: { isShowingSearch = true }, contents: { isShowingContents = true },
+                        && !isShowingAdjustment && !isShowingKeyboardSettings,
+                        readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { isShowingContents = true },
                             settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
                         + PageKeyAction.scrollPages(onManualScroll: { speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
                         + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in goToPreviousChapter() }),
                            .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in goToNextChapter() })]
                         + readerExtendedKeyboardActions(
-                            bookmarks: { isShowingSearch = true },
+                            bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
                             speech: { isShowingSpeech = true },
                             previousChapter: { goToPreviousChapter() },
                             nextChapter: { goToNextChapter() },
@@ -219,7 +234,7 @@ struct DownloadedWebNovelTXTReader: View {
                             ReaderRemainingTimeView(store: settings.remainingTime, source: scrollTimeSource,
                                 point: readingTimePoint, mode: "scroll|" + settings.projection.identity,
                                 active: !speech.isActive && !isShowingContents && !isShowingSearch && !isShowingSpeech
-                                    && !isShowingBookPreferences && !isShowingAdjustment && bodyChunksChapterIndex == chapterIndex,
+                                    && !isShowingAdjustment && bodyChunksChapterIndex == chapterIndex,
                                 isListening: speech.isActive)
                             chapterControls(count: chapters.count)
                         }
@@ -311,48 +326,11 @@ struct DownloadedWebNovelTXTReader: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
-                Button("书内搜索") { isShowingSearch = true }
+                Button("书内搜索") { searchTab = .search; isShowingSearch = true }
                 if let point = readingReturnPoint {
                     Button("回到刚才阅读处") { selectedSearchHit = nil; chapterIndex = point.chapter; returnAnchor = point.anchor; readingReturnPoint = nil }
                 }
-                ReaderRemainingTimeMenu(store: settings.remainingTime)
                 ReaderRecapMenu(store: settings.recaps)
-                ReaderKeepScreenOnMenuItem()
-                Button("本书文字处理") { isShowingBookPreferences = true }
-                Button { settings.pagedTextReading = true } label: {
-                    Label("分页阅读", systemImage: "book.pages")
-                }
-                .accessibilityLabel("分页阅读")
-                if chapters != nil {
-                    Button { isShowingSpeech = true } label: { Label("朗读", systemImage: "speaker.wave.2") }
-                }
-                if chapters != nil {
-                    Button { isShowingContents = true } label: {
-                        Label("章节目录", systemImage: "list.bullet")
-                    }
-                    .accessibilityLabel("章节目录")
-                }
-                Menu {
-                    Toggle("本书使用独立样式", isOn: Binding(get: { settings.usesBookPreferences }, set: { settings.setBookPreferencesEnabled($0) }))
-                    Button { settings.adjustFontSize(by: -1) } label: {
-                        Label("缩小字号", systemImage: "textformat.size.smaller")
-                    }
-                    .accessibilityLabel("缩小字号")
-                    Button { settings.adjustFontSize(by: 1) } label: {
-                        Label("放大字号", systemImage: "textformat.size.larger")
-                    }
-                    .accessibilityLabel("放大字号")
-                    Menu {
-                        Picker("阅读主题", selection: $settings.appearanceRaw) {
-                            ForEach(ReaderAppearance.allCases) { option in
-                                Text(option.title).tag(option.rawValue)
-                            }
-                        }
-                    } label: {
-                        Label("阅读主题", systemImage: "circle.lefthalf.filled")
-                    }
-                    .accessibilityLabel("阅读主题")
-                } label: { Label("阅读设置", systemImage: "textformat.size") }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("阅读菜单")
             }
@@ -364,11 +342,10 @@ struct DownloadedWebNovelTXTReader: View {
                 onJump: { index, _ in chapterIndex = index }, onSearchHit: { hit in
                     if readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
                     speech.pause(); chapterIndex = hit.chapterIndex; selectedSearchHit = hit
-                }, tab: .search)
+                }, tab: searchTab)
                 .keyboardDismissible()
         }
         .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings() }
-        .sheet(isPresented: $isShowingBookPreferences) { ReaderBookPreferencesView() }
         .onValueChange(of: settings.projectionRevision) { _, _ in speech.stop() }
         .sheet(isPresented: $isShowingContents) {
             CompatNavigationStack {
@@ -391,6 +368,10 @@ struct DownloadedWebNovelTXTReader: View {
                                 .accessibilityAddTraits(index == chapterIndex ? .isSelected : [])
                             }
                         }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        Button("定位当前章") { proxy.scrollTo(chapterIndex, anchor: .center) }
+                            .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
                     }
                     .onAppear { proxy.scrollTo(chapterIndex, anchor: .center) }
                 }
@@ -664,16 +645,16 @@ private struct TXTPagedReader: View {
         Group {
             if let book {
                 #if NOVELIA_READIUM_ONLY
-                ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
+                ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: nil,
                                       statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                       onReachedEnd: { finishPagedTXT(book) })
                 #else
                 if #available(iOS 17, *), engine == .native {
-                    EPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
+                    EPUBReaderView(bookURL: nil, textBook: book, accessory: nil,
                                    statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                    onReachedEnd: { finishPagedTXT(book) })
                 } else {
-                    ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: AnyView(scrollButton),
+                    ReadiumEPUBReaderView(bookURL: nil, textBook: book, accessory: nil,
                                           statisticsBook: ReadingBook(id: statisticsID ?? "txt:\(url.lastPathComponent)", title: title, kind: .txt),
                                           onReachedEnd: { finishPagedTXT(book) })
                 }
@@ -712,13 +693,6 @@ private struct TXTPagedReader: View {
             }
         }
         session.reachedEnd()
-    }
-
-    private var scrollButton: some View {
-        Button { settings.pagedTextReading = false } label: {
-            Label("滚动阅读", systemImage: "scroll")
-        }
-        .accessibilityLabel("滚动阅读")
     }
 
     private func load() async {

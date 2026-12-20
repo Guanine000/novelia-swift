@@ -206,13 +206,11 @@ struct LibraryBookRow: View {
                     .accessibilityLabel(isSelected ? "已选择：\(book.title)" : "未选择：\(book.title)")
                     .accessibilityAddTraits(.isButton)
             } else {
-                Menu {
-                    menuItems(for: book)
-                } label: {
+                Button { actions.panelBook = book } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(NoveliaStyle.muted.opacity(0.75))
-                        .frame(width: 36, height: 34, alignment: .trailing)
+                        .frame(width: 44, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多操作：\(book.title)")
@@ -256,34 +254,69 @@ struct LibraryBookMenuItems: View {
     let actions: LibraryBookActions
     let open: (LibraryBook) -> Void
 
+    var panel = false
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        let currentSeries = state.series.seriesID(forBook: book.key)
-        let currentStatus = state.bookStatus(for: book)
-        Button { actions.detailBook = book } label: {
-            Label("显示详细信息", systemImage: "info.circle")
-        }
-        Divider()
-        if case .wenku(let record) = book.origin, let parent = record.parentWenkuID {
-            Button {
-                actions.wenkuDetail = WenkuNovelOutline(id: parent, title: record.parentWenkuTitle ?? book.title)
-            } label: { Label("查看文库详情", systemImage: "info.circle") }
-        }
-        if case .webNovel(let record) = book.origin, record.novel.isRemote {
-            Button {
-                actions.webNovelDetail = record.novel
-            } label: { Label("查看网络小说主页", systemImage: "globe") }
-        }
-        if book.isCloudOnly {
-            Button { open(book) } label: {
-                Label(book.cloudDownloadSizeText.map { "下载（\($0)）" } ?? "下载", systemImage: "icloud.and.arrow.down")
+        if panel {
+            ScrollView {
+                VStack(spacing: 14) {
+                    HStack(spacing: 14) {
+                        LibraryCoverView(book: book, width: 54, height: 76, elevated: false, fitMode: state.coverFitMode(for: book))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(book.title).font(.headline).lineLimit(2)
+                            Text(book.author.isEmpty ? "未知作者" : book.author).lineLimit(1)
+                            Text(state.status(for: book).detail).font(.caption).foregroundStyle(NoveliaStyle.brandGreen)
+                        }
+                        .font(.subheadline)
+                        Spacer()
+                        Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary) }
+                            .accessibilityLabel("关闭")
+                    }
+                    HStack(spacing: 8) { primaryActions }
+                        .buttonStyle(.plain)
+                        .tint(NoveliaStyle.brandGreen)
+                    VStack(spacing: 0) { categories }
+                        .padding(.horizontal, 14).noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+                    deleteButton
+                }
+                .padding(20)
             }
+            .background(NoveliaStyle.paper.ignoresSafeArea())
         } else {
-            Button { open(book) } label: { Label("阅读", systemImage: "book") }
+            primaryActions
+            Divider()
+            categories
+            Divider()
+            deleteButton
         }
-        Button { actions.characterBook = book } label: {
-            Label("AI 人物词条", systemImage: "person.text.rectangle")
+    }
+
+    @ViewBuilder private func item(_ title: String, _ icon: String, primary: Bool = false) -> some View {
+        if !panel { Label(title, systemImage: icon) }
+        else if primary {
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.title3).foregroundStyle(NoveliaStyle.brandGreen)
+                Text(title).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 74)
+            .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
+        } else {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 50).contentShape(Rectangle())
         }
-        Divider()
+    }
+
+    @ViewBuilder private var primaryActions: some View {
+        let currentStatus = state.bookStatus(for: book)
+        Button { actions.perform { open(book) } } label: {
+            item(book.isCloudOnly ? "下载" : (state.status(for: book).isUnread ? "开始阅读" : "继续阅读"),
+                 book.isCloudOnly ? "icloud.and.arrow.down" : "book", primary: true)
+        }
         Menu {
             ForEach(LibraryBookStatus.allCases) { status in
                 Button {
@@ -297,10 +330,47 @@ struct LibraryBookMenuItems: View {
                 }
             }
         } label: {
-            Label("阅读状态：\(currentStatus.title)", systemImage: currentStatus.systemImage)
+            item("阅读状态", currentStatus.systemImage, primary: true)
         }
+        Button { actions.perform { actions.detailBook = book } } label: {
+            item("详细信息", "info.circle", primary: true)
+        }
+    }
+
+    @ViewBuilder private var categories: some View {
+        Menu {
+            organization
+            if !book.isCloudOnly { moveItems }
+        } label: { item("整理书籍", "folder") }
+        if !book.isCloudOnly {
+            if case .webNovel(let record) = book.origin, record.novel.isRemote {
+                if panel { Divider() }
+                Menu {
+                    if record.resolvedFileFormat == .epub {
+                        Button("章节同步与更新") { actions.perform { actions.chapterUpdateBook = record } }
+                        Button("从 WebDAV 获取新版 EPUB") { actions.perform { actions.pendingCloudEPUBUpdate = record } }
+                            .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
+                    }
+                    Button("更新到最新章节") { actions.perform { actions.pendingEPUBUpdate = record } }
+                        .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
+                } label: { item("同步与更新", "arrow.triangle.2.circlepath") }
+            }
+            if panel { Divider() }
+            Menu { files } label: { item("文件与分享", "square.and.arrow.up") }
+        }
+    }
+
+    private var deleteButton: some View {
+        Button(role: .destructive) { actions.perform { actions.pendingDelete = [book] } } label: {
+            Label(book.isCloudOnly ? "从云端删除" : "删除", systemImage: "trash")
+                .frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var organization: some View {
+        let currentSeries = state.series.seriesID(forBook: book.key)
         if case .wenku = book.origin, !book.isCloudOnly {
-            Button { actions.editingBook = book } label: {
+            Button { actions.perform { actions.editingBook = book } } label: {
                 Label("编辑信息", systemImage: "pencil")
             }
         }
@@ -310,8 +380,7 @@ struct LibraryBookMenuItems: View {
             }
             Divider()
             Button {
-                actions.newSeriesName = ""
-                actions.newSeriesBooks = [book]
+                actions.perform { actions.newSeriesName = ""; actions.newSeriesBooks = [book] }
             } label: {
                 Label("新建系列…", systemImage: "plus")
             }
@@ -319,18 +388,22 @@ struct LibraryBookMenuItems: View {
             Label(currentSeries == nil ? "移入系列" : "移到其他系列", systemImage: "rectangle.stack.badge.plus")
         }
         if currentSeries != nil {
-            Button { assign(book, to: nil) } label: {
+            Button { actions.perform { assign(book, to: nil) } } label: {
                 Label("移出系列", systemImage: "rectangle.stack.badge.minus")
             }
         }
-        // 云端书籍没有本机文件，只能下载、调整系列或从云端删除。
-        if book.isCloudOnly {
-            Divider()
-            Button(role: .destructive) { actions.pendingDelete = [book] } label: {
-                Label("从云端删除", systemImage: "icloud.slash")
-            }
-        } else {
-            localFileItems(for: book)
+        if case .wenku(let record) = book.origin, let parent = record.parentWenkuID {
+            Button {
+                actions.perform { actions.wenkuDetail = WenkuNovelOutline(id: parent, title: record.parentWenkuTitle ?? book.title) }
+            } label: { Label("查看文库详情", systemImage: "info.circle") }
+        }
+        if case .webNovel(let record) = book.origin, record.novel.isRemote {
+            Button {
+                actions.perform { actions.webNovelDetail = record.novel }
+            } label: { Label("查看网络小说主页", systemImage: "globe") }
+        }
+        Button { actions.perform { actions.characterBook = book } } label: {
+            Label("AI 人物词条", systemImage: "person.text.rectangle")
         }
     }
 
@@ -345,66 +418,47 @@ struct LibraryBookMenuItems: View {
         state.assign(book, to: seriesID)
     }
 
-    @ViewBuilder
-    private func localFileItems(for book: LibraryBook) -> some View {
-        Divider()
+    @ViewBuilder private var moveItems: some View {
         switch book.origin {
         case .webNovel(let record):
             Button {
-                Task {
-                    do { try await LibraryMover.moveToWenku(record, web: webDownloads, wenku: wenkuDownloads, state: state) }
-                    catch { actions.actionError = error.localizedDescription }
+                actions.perform {
+                    Task {
+                        do { try await LibraryMover.moveToWenku(record, web: webDownloads, wenku: wenkuDownloads, state: state) }
+                        catch { actions.actionError = error.localizedDescription }
+                    }
                 }
             } label: {
                 Label("移至文库", systemImage: "arrow.right.arrow.left")
             }
         case .wenku(let record):
-            Button { actions.associatingBook = book } label: {
+            Button { actions.perform { actions.associatingBook = book } } label: {
                 Label("关联文库作品／分卷", systemImage: "link")
             }
             Button {
-                Task {
-                    do { try await LibraryMover.moveToNetwork(record, web: webDownloads, wenku: wenkuDownloads, state: state) }
-                    catch { actions.actionError = error.localizedDescription }
+                actions.perform {
+                    Task {
+                        do { try await LibraryMover.moveToNetwork(record, web: webDownloads, wenku: wenkuDownloads, state: state) }
+                        catch { actions.actionError = error.localizedDescription }
+                    }
                 }
             } label: {
                 Label("移至网络小说", systemImage: "arrow.right.arrow.left")
             }
         }
-        if case .webNovel(let record) = book.origin, record.novel.isRemote, record.resolvedFileFormat == .txt {
-            Button { actions.pendingEPUBUpdate = record } label: {
-                Label("更新到最新章节", systemImage: "arrow.clockwise")
-            }
-            .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
-        }
-        if case .webNovel(let record) = book.origin, record.novel.isRemote, record.resolvedFileFormat == .epub {
-            Divider()
-            Menu {
-                Button { actions.chapterUpdateBook = record } label: {
-                    Label("章节同步与更新", systemImage: "arrow.triangle.2.circlepath")
-                }
-                Button { actions.pendingEPUBUpdate = record } label: {
-                    Label("更新到最新章节", systemImage: "arrow.clockwise")
-                }
-                .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
-                Button { actions.pendingCloudEPUBUpdate = record } label: {
-                    Label("从 WebDAV 获取新版 EPUB", systemImage: "icloud.and.arrow.down")
-                }
-                .disabled(actions.updatingNovelID != nil || webDownloads.progress[record.id] != nil)
-            } label: {
-                Label("同步与更新", systemImage: "arrow.triangle.2.circlepath")
-            }
-        }
+    }
+
+    @ViewBuilder private var files: some View {
         if book.format == .epub && !book.isCloudOnly {
             Button {
-                actions.epubToolboxBook = book
+                actions.perform { actions.epubToolboxBook = book }
             } label: {
                 Label("EPUB 工具箱", systemImage: "wrench.and.screwdriver")
             }
         }
         if book.format == .txt {
             Button {
-                actions.exportTXTAsEPUB(book, settings: readerSettings)
+                actions.perform { actions.exportTXTAsEPUB(book, settings: readerSettings) }
             } label: {
                 Label("导出为 EPUB", systemImage: "doc.badge.plus")
             }
@@ -413,10 +467,6 @@ struct LibraryBookMenuItems: View {
         Divider()
         CompatShareLink(item: book.fileURL) {
             Label("导出", systemImage: "square.and.arrow.up")
-        }
-        Divider()
-        Button(role: .destructive) { actions.pendingDelete = [book] } label: {
-            Label("删除", systemImage: "trash")
         }
     }
 }
@@ -455,15 +505,15 @@ private struct LibraryBookGridCell: View {
     var isSelected = false
 
     var body: some View {
-        // 使用无预览的菜单，长按只展开操作，不抬起封面或捕获网格快照。
-        Menu {
-            LibraryBookMenuItems(book: book, actions: actions, open: open)
-        } label: {
-            cellContent
-                .contentShape(Rectangle())
-        } primaryAction: {
-            activate()
-        }
+        cellContent
+            .contentShape(Rectangle())
+            .gesture(LongPressGesture(minimumDuration: 0.45).exclusively(before: TapGesture()).onEnded { result in
+                switch result {
+                case .first: if !isSelecting { actions.panelBook = book }
+                case .second: activate()
+                }
+            })
+            .accessibilityAction { activate() }
         .overlay(RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall).stroke(
             !isSelecting && browseSelectedID == "library:" + book.key ? NoveliaStyle.brandGreen : .clear, lineWidth: 2))
         .buttonStyle(.plain)
@@ -473,6 +523,17 @@ private struct LibraryBookGridCell: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(!isSelecting && browseSelectedID == "library:" + book.key ? .isSelected : [])
         .accessibilityIdentifier("library-book-\(book.key)")
+        .overlay(alignment: .bottomTrailing) {
+            if !isSelecting {
+                Button { actions.panelBook = book } label: {
+                    Image(systemName: "ellipsis").font(.subheadline.bold())
+                        .frame(width: 36, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多操作：\(book.title)")
+                .buttonStyle(.plain)
+            }
+        }
+        .pointerBookMenu { if !isSelecting { LibraryBookMenuItems(book: book, actions: actions, open: open) } }
         .hoverEffect(.highlight)
     }
 
@@ -536,10 +597,12 @@ private struct LibraryBookGridCell: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(height: 34, alignment: .topLeading)
+                .padding(.trailing, isSelecting ? 0 : 32)
             Text(status.detail)
                 .font(NoveliaStyle.fontMicro)
                 .foregroundStyle(status.isUnread ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
                 .lineLimit(1)
+                .padding(.trailing, isSelecting ? 0 : 32)
         }
     }
 }

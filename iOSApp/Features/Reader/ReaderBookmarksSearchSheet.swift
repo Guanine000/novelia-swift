@@ -33,12 +33,6 @@ struct ReaderBookmarksSearchSheet: View {
     var body: some View {
         CompatNavigationStack {
             VStack(spacing: 0) {
-                Picker("内容", selection: $tab) {
-                    ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
                 switch tab {
                 case .bookmarks: bookmarkList
                 case .search: searchPane
@@ -69,7 +63,7 @@ struct ReaderBookmarksSearchSheet: View {
         return List {
             if bookmarks.isEmpty {
                 CompatUnavailable("还没有书签", systemImage: "bookmark",
-                                       description: Text("阅读时点右上角的书签按钮，可为当前页添加书签。"))
+                                       description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
                     .listRowBackground(Color.clear)
             }
             ForEach(bookmarks) { bookmark in
@@ -195,45 +189,106 @@ struct ReaderBookmarksSearchSheet: View {
     }
 }
 
-/// 阅读器顶栏的书签按钮：当前页已有书签时显示实心并可移除，否则添加。
-struct ReaderBookmarkButton: View {
-    @ObservedObject var store: ReaderBookmarkStore
-    let bookKey: String
-    let pageRange: (chapter: Int, range: Range<Double>)?
-    let chapterTitle: String?
-    /// 书签摘要：Yuedu 直接取页内文本，Readium 需读取章节正文，因此为异步。
-    let snippet: () async -> String
-    var chapterID: String? = nil
-    @State private var saveError: String?
+/// 在线书签沿用原有章节 ID，目录重排后仍能跳回对应章节。
+struct OnlineBookmarkList: View {
+    let novel: Novel
+    let jump: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage private var json: String
+
+    init(novel: Novel, jump: @escaping (Int) -> Void) {
+        self.novel = novel
+        self.jump = jump
+        _json = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
+    }
 
     var body: some View {
-        let existing = pageRange.map { page in store.bookmarks(for: bookKey).filter { bookmark in
-            (chapterID.map { bookmark.chapterID == $0 } ?? (bookmark.chapterIndex == page.chapter))
-                && (page.range.contains(bookmark.chapterProgression) || bookmark.chapterProgression == page.range.lowerBound)
-        } } ?? []
-        Button {
-            if !existing.isEmpty {
-                do { try store.remove(existing.map(\.id)) }
-                catch { saveError = "未能保存删除操作，请重试。" }
-            } else if let pageRange {
-                // 先记下位置再取摘要，期间翻页不影响书签位置。
-                let title = chapterTitle
-                Task {
-                    let text = await snippet()
-                    do { try store.add(bookKey: bookKey, chapterIndex: pageRange.chapter, progression: pageRange.range.lowerBound,
-                              chapterTitle: title, snippet: text, chapterID: chapterID) }
-                    catch { saveError = "书签未能保存，请重试。" }
+        let ids = (try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []
+        let indices = novel.chapters.indices.filter { ids.contains(novel.chapters[$0].id) }
+        CompatNavigationStack {
+            List {
+                if indices.isEmpty { Text("还没有书签。分页时下拉正文，滚动时在章首下拉即可添加。").foregroundStyle(.secondary) }
+                ForEach(indices, id: \.self) { index in
+                    Button(novel.chapters[index].title) { jump(index); dismiss() }
+                }
+                .onDelete { offsets in
+                    let removed = offsets.map { novel.chapters[indices[$0]].id }
+                    if let data = try? JSONEncoder().encode(ids.subtracting(removed).sorted()) {
+                        json = String(decoding: data, as: UTF8.self)
+                    }
                 }
             }
-        } label: {
-            Label(existing.isEmpty ? "添加书签" : "移除书签", systemImage: existing.isEmpty ? "bookmark" : "bookmark.fill")
+            .navigationTitle("书签").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("关闭") { dismiss() } } }
         }
-        .disabled(pageRange == nil)
-        .accessibilityLabel(existing.isEmpty ? "添加书签" : "移除书签")
-        .alert("书签保存失败", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-            Button("好", role: .cancel) { saveError = nil }
-        } message: { Text(saveError ?? "") }
     }
+}
+
+/// 下拉只添加，已有书签时不删除。滚动阅读需额外判断正文是否已经到顶。
+struct ReaderPullBookmark: ViewModifier {
+    @EnvironmentObject private var settings: ReaderSettings
+    var online: Novel? = nil
+    var key: String?
+    var page: (chapter: Int, range: Range<Double>)?
+    var title: String?
+    var chapterID: String? = nil
+    var atTop: Bool = true
+    var snippet: () async -> String
+    @State private var message: String?
+    @State private var startedAtTop: Bool?
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(DragGesture(minimumDistance: 12)
+            .onChanged { _ in if startedAtTop == nil { startedAtTop = atTop } }
+            .onEnded { value in
+                defer { startedAtTop = nil }
+                guard startedAtTop == true, atTop, value.translation.height > 88,
+                      value.translation.height > abs(value.translation.width) * 2, let page else { return }
+                save(page)
+            })
+            .overlay(alignment: .top) {
+                if let message {
+                    Text(message).font(.subheadline).padding(12).background(.regularMaterial, in: Capsule())
+                        .padding(.top, 64).allowsHitTesting(false)
+                        .task(id: message) {
+                            try? await Task.sleep(nanoseconds: 1500000000)
+                            if !Task.isCancelled { self.message = nil }
+                        }
+                }
+            }
+    }
+
+    private func save(_ point: (chapter: Int, range: Range<Double>)) {
+        if let online {
+            guard online.chapters.indices.contains(point.chapter) else { return }
+            let name = SettingsKey.bookmarks(novelID: online.id)
+            let json = settings.defaults.string(forKey: name) ?? "[]"
+            guard var ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { message = "书签读取失败"; return }
+            guard ids.insert(online.chapters[point.chapter].id).inserted else { message = "已有书签"; return }
+            guard let data = try? JSONEncoder().encode(ids.sorted()) else { message = "书签保存失败"; return }
+            settings.defaults.set(String(decoding: data, as: UTF8.self), forKey: name)
+            message = "已添加书签"
+            return
+        }
+        guard let key else { return }
+        if settings.bookmarks.bookmarks(for: key).contains(where: { mark in
+            (chapterID.map { mark.chapterID == $0 } ?? (mark.chapterIndex == point.chapter))
+                && (point.range.contains(mark.chapterProgression) || mark.chapterProgression == point.range.lowerBound)
+        }) { message = "已有书签"; return }
+        Task {
+            let text = await snippet()
+            do {
+                _ = try settings.bookmarks.add(bookKey: key, chapterIndex: point.chapter, progression: point.range.lowerBound,
+                                               chapterTitle: title, snippet: text, chapterID: chapterID)
+                message = "已添加书签"
+            } catch { message = "书签保存失败" }
+        }
+    }
+}
+
+struct ReaderChapterTop: PreferenceKey {
+    static var defaultValue: CGFloat { -.infinity }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// 「阅读样式」面板末尾的「标记问题」：遇到跳页等异常时点一下，在诊断日志中写入标记与当前位置，

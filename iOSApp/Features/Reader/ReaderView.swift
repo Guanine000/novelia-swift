@@ -66,7 +66,6 @@ struct ReaderView: View {
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
     @State private var illustrationViewer: IllustrationViewerPresentation?
-    @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
     @State private var loadedChapters: [String: NovelChapter] = [:]
     @State private var isLoadingChapter = false
@@ -74,10 +73,11 @@ struct ReaderView: View {
     @State private var retry = OnlineChapterRetry()
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
-    @State private var isShowingBookPreferences = false
     /// 章节目录改为半屏卡片，便于边看正文边跳章。
     @State private var isShowingChapterDirectory = false
     @State private var isShowingSearch = false
+    @State private var chapterAtTop = false
+    @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
@@ -89,14 +89,12 @@ struct ReaderView: View {
     }
     @State private var returnAnchor: String?
     @State private var speechPosition: SpeechReadingPosition?
-    @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
     @StateObject private var scrollRenderCache = OnlineScrollRenderCache()
     @StateObject private var onlineSession = OnlineReadingSession()
 
     init(novel: Novel, startingAt: Int) {
         self.novel = novel
         _chapterIndex = State(initialValue: min(max(0, startingAt), max(0, novel.chapters.count - 1)))
-        _bookmarkIDsJSON = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
         _savedChapterIndex = AppStorage(wrappedValue: 0, ReadingProgressStore.chapterKey(novelID: novel.id))
     }
 
@@ -113,8 +111,6 @@ struct ReaderView: View {
     private var readerBackground: Color { appearance.background(system: systemColorScheme) }
     private var readerPrimaryText: Color { appearance.primaryText(system: systemColorScheme) }
     private var readerSecondaryText: Color { appearance.secondaryText(system: systemColorScheme) }
-    private var bookmarkIDs: Set<String> { bookmarkCache.ids(for: bookmarkIDsJSON) }
-    private var isBookmarked: Bool { bookmarkIDs.contains(chapter.id) }
 
     @AppStorage(SettingsKey.readerEPUBReadium) private var prefersReadium = false
 
@@ -253,18 +249,32 @@ struct ReaderView: View {
                 .padding(.horizontal, 23)
                 .frame(maxWidth: 660)
                 .frame(maxWidth: .infinity)
+                .background(GeometryReader { geometry in
+                    Color.clear.preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
+                })
+            }
+            .coordinateSpace(name: "reader-scroll")
+            .onPreferenceChange(ReaderChapterTop.self) { chapterAtTop = $0 >= -1 }
+            .modifier(ReaderPullBookmark(online: novel, key: nil,
+                page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
+                snippet: { "" }))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ReaderActionBar(contents: { isShowingChapterDirectory = true },
+                    bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                    speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
+                    .padding(.vertical, 4).background(.regularMaterial)
             }
             .background(ReaderBackgroundView(dark: appearance.isDark(system: systemColorScheme), fallback: readerBackground).ignoresSafeArea())
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in beginManualScroll() })
             .pageKeyboardActions(enabled: !isShowingSearch && !isShowingChapterDirectory && !isShowingSpeech
-                && !isShowingBookPreferences && !isShowingKeyboardSettings,
-                readerKeyboardActions(search: { isShowingSearch = true }, contents: { isShowingChapterDirectory = true },
+                && !isShowingKeyboardSettings,
+                readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { isShowingChapterDirectory = true },
                     settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
                 + PageKeyAction.scrollPages(onManualScroll: { beginManualScroll() })
                 + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in changeChapter(by: -1) }),
                    .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in changeChapter(by: 1) })]
                 + readerExtendedKeyboardActions(
-                    bookmarks: toggleBookmark,
+                    bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
                     speech: { isShowingSpeech = true },
                     previousChapter: { changeChapter(by: -1) },
                     nextChapter: { changeChapter(by: 1) },
@@ -345,79 +355,19 @@ struct ReaderView: View {
         .toolbar {
                 ToolbarItem(placement: .compatTopBarTrailing) {
                     Menu {
-                    Button("书内搜索") { isShowingSearch = true }
+                    Button("书内搜索") { searchTab = .search; isShowingSearch = true }
                     if let point = readingReturnPoint {
                         Button("回到刚才阅读处") {
                             selectedSearchHit = nil; chapterIndex = point.chapter; returnAnchor = point.anchor; readingReturnPoint = nil
                         }
                     }
-                    ReaderKeepScreenOnMenuItem()
-                    Button("本书文字处理") { isShowingBookPreferences = true }
                     NavigationLink {
                         NovelDetailView(novel: novel)
                     } label: {
                         Label("书籍主页", systemImage: "book.closed")
                     }
                     NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) }
-                    Button {
-                        isShowingChapterDirectory = true
-                    } label: {
-                        Label("章节目录", systemImage: "list.bullet")
-                            .foregroundStyle(readerPrimaryText)
-                    }
-                    .accessibilityLabel("章节目录")
 
-                    Button { settings.pagedTextReading = true } label: {
-                        Label("分页阅读", systemImage: "book.pages")
-                            .foregroundStyle(readerPrimaryText)
-                    }
-                    .accessibilityLabel("分页阅读")
-
-                    Button { isShowingSpeech = true } label: { Label("朗读", systemImage: "speaker.wave.2") }
-
-                    Button(action: toggleBookmark) {
-                        Label(isBookmarked ? "移除书签" : "添加书签", systemImage: isBookmarked ? "bookmark.fill" : "bookmark")
-                            .foregroundStyle(NoveliaStyle.brandGreen)
-                    }
-                    .accessibilityLabel(isBookmarked ? "移除书签" : "添加书签")
-
-                    Menu {
-                        Toggle("本书使用独立样式", isOn: Binding(get: { settings.usesBookPreferences }, set: { settings.setBookPreferencesEnabled($0) }))
-                        Divider()
-                        Picker("显示内容", selection: $modeRaw) {
-                            ForEach(ReaderMode.allCases) { item in
-                                Text(item.title).tag(item.rawValue)
-                            }
-                        }
-                        Divider()
-                        Picker("双语排列", selection: $bilingualOrderRaw) {
-                            ForEach(ReaderBilingualOrder.allCases) { Text($0.title).tag($0.rawValue) }
-                        }
-                        Picker("译文来源", selection: $translationSourceRaw) {
-                            ForEach(NovelTranslationSource.allCases) { source in
-                                Text(source.title).tag(source.rawValue)
-                            }
-                        }
-                        Toggle("折叠插图", isOn: $foldIllustrations)
-                        Divider()
-                        NavigationLink("阅读背景") { ReaderBackgroundSettingsView() }
-                        Picker("阅读外观", selection: $settings.appearanceRaw) {
-                            ForEach(ReaderAppearance.allCases) { option in
-                                Text(option.title).tag(option.rawValue)
-                            }
-                        }
-                        Divider()
-                        Button("缩小字号", systemImage: "textformat.size.smaller") {
-                            settings.adjustFontSize(by: -1)
-                        }
-                        Button("放大字号", systemImage: "textformat.size.larger") {
-                            settings.adjustFontSize(by: 1)
-                        }
-                    } label: {
-                        Label("阅读设置", systemImage: "textformat.size")
-                            .foregroundStyle(readerPrimaryText)
-                    }
-                    .accessibilityLabel("阅读设置")
                     } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("阅读菜单")
                 }
@@ -467,6 +417,9 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $isShowingSearch) {
+            if searchTab == .bookmarks {
+                OnlineBookmarkList(novel: novel) { speech.pause(); chapterIndex = $0 }
+            } else {
             ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: "online:" + novel.id,
                 chapterCount: novel.chapters.count, chapterTitle: { novel.chapters[$0].title }, chapterText: { index in
                     let listed = novel.chapters[index]
@@ -477,11 +430,11 @@ struct ReaderView: View {
                 onSearchHit: { hit in
                     if readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
                     speech.pause(); chapterIndex = hit.chapterIndex; selectedSearchHit = hit
-                }, tab: .search)
+                }, tab: searchTab)
                 .keyboardDismissible()
+            }
         }
-        .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings() }
-        .sheet(isPresented: $isShowingBookPreferences) { ReaderBookPreferencesView() }
+        .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings(online: true) }
         .sheet(isPresented: $isShowingChapterDirectory) {
             ChapterDirectoryView(novel: novel, selectedIndex: Binding(get: { chapterIndex }, set: { index in
                 if index != chapterIndex, readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
@@ -573,14 +526,6 @@ struct ReaderView: View {
         guard novel.chapters.indices.contains(next) else { return }
         chapterIndex = next
         savedChapterIndex = next
-    }
-
-    private func toggleBookmark() {
-        var next = bookmarkIDs
-        if !next.insert(chapter.id).inserted {
-            next.remove(chapter.id)
-        }
-        bookmarkIDsJSON = String(data: (try? JSONEncoder().encode(Array(next).sorted())) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
     }
 
     /// 与当前显示模式/译源一致，字符偏移才能映射回正文。插图不进入正文偏移。
@@ -813,6 +758,13 @@ private struct ChapterDirectoryView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节标题")
                 .toolbar {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("定位当前章") {
+                            query = ""
+                            guard novel.chapters.indices.contains(selectedIndex) else { return }
+                            DispatchQueue.main.async { proxy.scrollTo(novel.chapters[selectedIndex].id, anchor: .center) }
+                        }
+                    }
                     ToolbarItem(placement: .compatTopBarLeading) {
                         Button(isReversed ? "正序" : "倒序") { isReversed.toggle() }
                             .accessibilityLabel(isReversed ? "切换为从第一章开始" : "切换为从最后一章开始")
@@ -956,21 +908,6 @@ private final class OnlineScrollRenderCache: ObservableObject {
         cachedKey = key
         cachedSnapshot = snapshot
         return snapshot
-    }
-}
-
-/// 书签 JSON 解码缓存：避免视图每次重绘都在主线程重复解析 AppStorage 中的书签集合。
-@MainActor
-private final class OnlineBookmarkIDCache: ObservableObject {
-    private var lastJSON: String?
-    private var lastIDs: Set<String> = []
-
-    func ids(for json: String) -> Set<String> {
-        if lastJSON == json { return lastIDs }
-        let decoded = Set((try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? [])
-        lastJSON = json
-        lastIDs = decoded
-        return decoded
     }
 }
 
@@ -1180,9 +1117,7 @@ private struct OnlinePagedReader: View {
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
-    @AppStorage private var bookmarkIDsJSON: String
     @AppStorage private var savedChapterIndex: Int
-    @StateObject private var bookmarkCache = OnlineBookmarkIDCache()
 
     init(
         engine: ReaderEnginePolicy.Engine,
@@ -1196,14 +1131,12 @@ private struct OnlinePagedReader: View {
         _chapterIndex = chapterIndex
         self.session = session
         self.contentVersion = contentVersion
-        _bookmarkIDsJSON = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
         _savedChapterIndex = AppStorage(wrappedValue: 0, ReadingProgressStore.chapterKey(novelID: novel.id))
     }
 
     private var bilingualOrder: ReaderBilingualOrder { ReaderBilingualOrder(rawValue: bilingualOrderRaw) ?? .originalFirst }
     private var mode: ReaderMode { ReaderMode(rawValue: modeRaw) ?? .bilingual }
     private var translationSource: NovelTranslationSource { NovelTranslationSource(rawValue: translationSourceRaw) ?? .gpt }
-    private var bookmarkIDs: Set<String> { bookmarkCache.ids(for: bookmarkIDsJSON) }
     private var currentChapterID: String? {
         novel.chapters.indices.contains(chapterIndex) ? novel.chapters[chapterIndex].id : nil
     }
@@ -1260,6 +1193,7 @@ private struct OnlinePagedReader: View {
                         .save(settings.defaults, book: novel.id, account: account)
                 }
             }, preferenceKey: "online:" + novel.id,
+            onlineNovel: novel,
             searchChapterText: { index in
                 let listed = novel.chapters[index]
                 guard let chapter = await settings.offlineChapters.cached(book: novel, chapter: listed.id, account: auth.offlineAccountScope) else { throw CocoaError(.fileReadNoSuchFile) }
@@ -1320,8 +1254,6 @@ private struct OnlinePagedReader: View {
 
     private var accessoryView: AnyView {
         AnyView(Group {
-            scrollButton
-            menu
             NavigationLink {
                 NovelDetailView(novel: novel)
             } label: {
@@ -1331,44 +1263,6 @@ private struct OnlinePagedReader: View {
         })
     }
 
-    /// 与 TXT 分页阅读器使用相同的控件和位置。
-    private var scrollButton: some View {
-        Button { settings.pagedTextReading = false } label: {
-            Label("滚动阅读", systemImage: "scroll")
-        }
-        .accessibilityLabel("滚动阅读")
-    }
-
-    private var menu: some View {
-        Menu {
-            Picker("显示内容", selection: $modeRaw) {
-                ForEach(ReaderMode.allCases) { Text($0.title).tag($0.rawValue) }
-            }
-            Picker("双语排列", selection: $bilingualOrderRaw) {
-                ForEach(ReaderBilingualOrder.allCases) { Text($0.title).tag($0.rawValue) }
-            }
-            Picker("译文来源", selection: $translationSourceRaw) {
-                ForEach(NovelTranslationSource.allCases) { Text($0.title).tag($0.rawValue) }
-            }
-            Toggle("折叠插图", isOn: $foldIllustrations)
-            Divider()
-            if let currentChapterID {
-                let marked = bookmarkIDs.contains(currentChapterID)
-                Button(marked ? "移除书签" : "添加书签", systemImage: marked ? "bookmark.fill" : "bookmark") {
-                    toggleBookmark(currentChapterID)
-                }
-            }
-        } label: {
-            Label("阅读选项", systemImage: "ellipsis.circle")
-        }
-        .accessibilityLabel("阅读选项")
-    }
-
-    private func toggleBookmark(_ id: String) {
-        var next = bookmarkIDs
-        if !next.insert(id).inserted { next.remove(id) }
-        bookmarkIDsJSON = String(data: (try? JSONEncoder().encode(Array(next).sorted())) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
-    }
 }
 
 private extension NovelChapter {

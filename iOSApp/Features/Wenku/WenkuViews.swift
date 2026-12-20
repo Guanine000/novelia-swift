@@ -15,10 +15,12 @@ struct WenkuView: View {
     @StateObject private var searchHistory = SearchHistoryStore(scope: .discoverWenku)
     /// 嵌入“发现”页时不设置自己的导航标题。
     private let embedded: Bool
+    private let tabs: AnyView?
 
-    init(initialQuery: String = "", embedded: Bool = false) {
+    init(initialQuery: String = "", embedded: Bool = false, tabs: AnyView? = nil) {
         _query = State(initialValue: initialQuery)
         self.embedded = embedded
+        self.tabs = tabs
     }
 
     var body: some View {
@@ -66,14 +68,16 @@ struct WenkuView: View {
                 .padding(.top, 8)
             }
             HStack(spacing: 10) {
+                if let tabs { tabs } else {
                 BrowseListLink {
                     WenkuFavoritesView()
                         .environmentObject(store)
                         .environmentObject(localLibrary)
                 } label: {
-                    DiscoverShortcutChip(title: "文库收藏", systemImage: "heart.fill", tint: Color.pink, compact: true)
+                    Label("文库收藏", systemImage: "heart")
                 }
                 .buttonStyle(.plain)
+                }
                 Spacer()
             }
             .padding(.horizontal, 16)

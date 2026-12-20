@@ -409,6 +409,7 @@ struct PagedTextBook {
     /// 书签与书内搜索使用的身份（本地 TXT 为 `txt:<文件哈希>`）；在线小说书签身份为 nil，搜索通过本机缓存回调提供。
     var bookmarkKey: String? = nil
     var preferenceKey: String? = nil
+    var onlineNovel: Novel? = nil
     var searchChapterText: ((Int) async throws -> String)? = nil
     /// 目录字数（本地 TXT）；在线小说为 nil，不显示字数。
     var tocWordCounts: (@Sendable () async -> ReaderTOCWordCounts)? = nil

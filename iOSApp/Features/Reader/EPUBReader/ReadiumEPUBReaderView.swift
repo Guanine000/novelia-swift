@@ -42,7 +42,6 @@ private struct ReadiumEPUBReaderViewContent: View {
     @State private var tocExpanded = Set<Int>()
     @State private var tocTab = ReaderTOCTab.contents
     @State private var tocWordCounts: ReaderTOCWordCounts?
-    @State private var isShowingBookPreferences = false
     @State private var isShowingStyle = false
     @State private var isShowingSpeech = false
     @State private var isShowingBookmarks = false
@@ -187,7 +186,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.speech.isActive && !isShowingTOC && !isShowingStyle
-                && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech && !isShowingBookPreferences && model.activeNote == nil,
+                && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech && model.activeNote == nil,
             libraryBookKey: statisticsBook?.id))
         .onAppear {
             if speechHandoff?.openRequest == nil { speechHandoff?.release() }
@@ -231,7 +230,6 @@ private struct ReadiumEPUBReaderViewContent: View {
             Button("好") { model.curlError = nil }
         } message: { Text(model.curlError ?? "") }
         .onValueChange(of: settings.fontSize) { _, _ in model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
-        .sheet(isPresented: $isShowingBookPreferences) { ReaderBookPreferencesView() }
         .sheet(isPresented: $isShowingAnnotations) {
             if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderAnnotationsSheet(store: settings.annotations, bookKey: key,
@@ -273,8 +271,14 @@ private struct ReadiumEPUBReaderViewContent: View {
         .sheet(item: $model.remoteIllustration) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
         }
+        .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
+            page: model.status == .ready ? model.currentPageRange : nil, title: model.currentChapterTitle,
+            chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
+            snippet: { await model.currentPageSnippet() }))
         .sheet(isPresented: $isShowingBookmarks) {
-            if let key = model.bookmarkKey ?? settings.activeBookID {
+            if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {
+                OnlineBookmarkList(novel: novel) { model.jump(toChapter: $0, progression: 0) }
+            } else if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,
                                            chapterTitle: { model.chapterTitle($0) },
                                            chapterText: { index in if let cached = textBook?.searchChapterText { return try await cached(index) }; return try await model.chapterPlainText(index) },
@@ -325,17 +329,17 @@ private struct ReadiumEPUBReaderViewContent: View {
 
     private var keyboardEnabled: Bool {
         !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations
-            && !isShowingSpeech && !isShowingBookPreferences && model.activeNote == nil && model.activeAnnotation == nil
+            && !isShowingSpeech && model.activeNote == nil && model.activeAnnotation == nil
     }
     private var keyboardActions: [PageKeyAction] {
         var actions = readerKeyboardActions(search: { bookmarksTab = .search; isShowingBookmarks = true },
-            contents: { isShowingTOC = true }, settings: { isShowingStyle = true },
+            contents: { isShowingTOC = true }, settings: { draftStyle = model.style; isShowingStyle = true },
             close: { if let readerCloseAction { readerCloseAction() } else { dismiss() } })
         if model.status == .ready {
             actions += PageKeyAction.pages(previous: { model.speech.suspendFollow(true); model.goBackward() }, next: { model.speech.suspendFollow(true); model.goForward() })
             let currentChapter = model.currentPageRange?.chapter ?? 0
             actions += readerExtendedKeyboardActions(
-                bookmarks: model.bookmarkKey != nil ? { bookmarksTab = .bookmarks; isShowingBookmarks = true } : nil,
+                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
                 annotations: model.bookmarkKey != nil ? { isShowingAnnotations = true } : nil,
                 speech: { isShowingSpeech = true },
                 previousChapter: model.chapterCount > 1 ? { model.speech.suspendFollow(true); model.jump(toChapter: max(0, currentChapter - 1), progression: 0) } : nil,
@@ -372,15 +376,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
-                if let key = model.bookmarkKey, model.status == .ready {
-                    ReaderBookmarkButton(store: settings.bookmarks, bookKey: model.currentBookmarkKey ?? key, pageRange: model.currentPageRange,
-                                         chapterTitle: model.currentChapterTitle, snippet: { await model.currentPageSnippet() }, chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) })
-                    Button {
-                        bookmarksTab = .bookmarks; isShowingBookmarks = true
-                    } label: {
-                        Label("书签与搜索", systemImage: "magnifyingglass")
-                    }
-                    .accessibilityLabel("书签与搜索")
+                if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
+                Button("书内搜索") { bookmarksTab = .search; isShowingBookmarks = true }
+                if model.bookmarkKey != nil {
                     Button {
                         isShowingAnnotations = true
                     } label: {
@@ -388,15 +386,6 @@ private struct ReadiumEPUBReaderViewContent: View {
                     }
                     .accessibilityLabel("摘录与笔记")
                 }
-                Button {
-                    model.isTOCDiagnosticsExpanded = false
-                    tocTab = .contents
-                    isShowingTOC = true
-                } label: {
-                    Label("目录", systemImage: "list.bullet")
-                }
-                .accessibilityLabel("目录")
-                .disabled(model.status != .ready)
                 if model.imageLibrary.isAvailable {
                     Button {
                         model.isTOCDiagnosticsExpanded = false
@@ -411,26 +400,6 @@ private struct ReadiumEPUBReaderViewContent: View {
                 if model.readingReturnPoint != nil {
                     Button("回到刚才阅读处") { model.returnToReading() }
                 }
-                if model.localTimeSource != nil { ReaderRemainingTimeMenu(store: settings.remainingTime) }
-                if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
-                ReaderKeepScreenOnMenuItem()
-                Button { isShowingBookPreferences = true } label: { Label("本书文字处理", systemImage: "slider.horizontal.3") }
-                Button {
-                    draftStyle = model.style
-                    isShowingStyle = true
-                } label: {
-                    Label("阅读设置", systemImage: "textformat.size")
-                }
-                .accessibilityLabel("阅读设置")
-                .disabled(model.status != .ready)
-                Button {
-                    model.prepareSpeech()
-                    isShowingSpeech = true
-                } label: {
-                    Label("朗读", systemImage: "speaker.wave.2")
-                }
-                .accessibilityLabel("朗读")
-                .disabled(model.status != .ready)
             }
         )
     }
@@ -446,6 +415,17 @@ private struct ReadiumEPUBReaderViewContent: View {
 
     // MARK: 底栏
 
+    private func locateCurrentChapter(_ proxy: ScrollViewProxy) {
+        if let current = model.currentTOCIndex,
+           let index = model.toc.firstIndex(where: { $0.id == current }) {
+            tocExpanded = Set(TOCOutline.ancestors(of: index, levels: model.toc.map(\.level)))
+            // 等展开后的行进入列表再定位。
+            DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
+        } else {
+            tocExpanded = []
+        }
+    }
+
     private var bottomBar: some View {
         ReaderBottomBarShell(
             showChrome: showChrome,
@@ -455,10 +435,31 @@ private struct ReadiumEPUBReaderViewContent: View {
                 source: model.localTimeSource, point: model.readingTimePoint, mode: "paged|" + settings.projection.identity,
                 active: model.status == .ready && model.viewportRestoration == nil && !isScrubbing && !model.speech.isActive
                     && !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech
-                    && !isShowingBookPreferences && model.activeNote == nil, isListening: model.speech.isActive))
+                    && model.activeNote == nil, isListening: model.speech.isActive))
         ) {
-            positionAndScrub
+            let index = model.currentPageRange?.chapter ?? 0
+            HStack(spacing: 4) {
+                chapterButton(index - 1, forward: false)
+                positionAndScrub
+                chapterButton(index + 1, forward: true)
+            }
+            ReaderActionBar(contents: { model.isTOCDiagnosticsExpanded = false; tocTab = .contents; isShowingTOC = true },
+                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
+                speech: { model.prepareSpeech(); isShowingSpeech = true },
+                settings: { draftStyle = model.style; isShowingStyle = true })
+                .disabled(model.status != .ready)
         }
+    }
+
+    private func chapterButton(_ index: Int, forward: Bool) -> some View {
+        Button {
+            model.speech.suspendFollow(true)
+            model.jump(toChapter: index, progression: 0)
+        } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(forward ? "下一章" : "上一章")
+        .disabled(model.status != .ready || index < 0 || index >= model.chapterCount || isScrubbing)
     }
 
     /// 位置、进度条与百分比。拆成独立视图，避免 `body` 的类型推导过重。
@@ -586,16 +587,11 @@ private struct ReadiumEPUBReaderViewContent: View {
             .task {
                 if tocWordCounts == nil { tocWordCounts = await model.tocWordCounts() }
             }
-            .onAppear {
-                if let current = model.currentTOCIndex,
-                   let index = model.toc.firstIndex(where: { $0.id == current }) {
-                    tocExpanded = Set(TOCOutline.ancestors(of: index, levels: model.toc.map(\.level)))
-                    // 等展开后的行进入列表再定位。
-                    DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
-                } else {
-                    tocExpanded = []
-                }
+            .safeAreaInset(edge: .bottom) {
+                Button("定位当前章") { locateCurrentChapter(proxy) }
+                    .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
             }
+            .onAppear { locateCurrentChapter(proxy) }
         }
     }
 
@@ -616,7 +612,8 @@ private struct ReadiumEPUBReaderViewContent: View {
                                  model.applyStyle(fallback)
                              }
                          },
-                         onMarkIssue: { model.markIssue() }, supportsReadiumPageTurn: model.supportsPageCurl)
+                         onMarkIssue: { model.markIssue() }, online: textBook?.onlineNovel != nil,
+                         hasLocalMetrics: model.localTimeSource != nil, supportsTextMode: textBook != nil, supportsReadiumPageTurn: model.supportsPageCurl)
     }
 }
 

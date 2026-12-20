@@ -16,21 +16,27 @@ struct DiscoverHomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("发现内容", selection: $catalog) {
-                ForEach(Catalog.allCases) { Text($0.title).tag($0) }
+            HStack(spacing: 0) {
+                Text("发现").font(.largeTitle.bold())
+                Spacer()
+                if catalog == .webNovel {
+                    DiscoverShortcuts()
+                } else {
+                    BrowseListLink { WenkuFavoritesView() } label: {
+                        DiscoverShortcutChip(title: "文库收藏", systemImage: "heart")
+                    }
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
             .frame(maxWidth: 760)
             // 两个分段首次打开后都保留，切换时不丢失搜索词和已加载的列表。
             ZStack {
                 ForEach(Catalog.allCases.filter { loaded.contains($0) || $0 == catalog }) { item in
                     Group {
                         switch item {
-                        case .webNovel: DiscoverView(embedded: true)
-                        case .wenku: WenkuView(embedded: true)
+                        case .webNovel: DiscoverView(embedded: true, tabs: AnyView(catalogTabs))
+                        case .wenku: WenkuView(embedded: true, tabs: AnyView(catalogTabs))
                         }
                     }
                     .opacity(item == catalog ? 1 : 0)
@@ -42,39 +48,54 @@ struct DiscoverHomeView: View {
         }
         .onValueChange(of: catalog, initial: true) { _, value in loaded.insert(value) }
         .background(NoveliaStyle.paper.ignoresSafeArea())
-        .navigationTitle("发现")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
+    }
+
+    private var catalogTabs: some View {
+        HStack(spacing: 18) {
+            ForEach(Catalog.allCases) { item in
+                Button { catalog = item } label: {
+                    Text(item.title)
+                        .font(.subheadline.weight(catalog == item ? .bold : .medium))
+                        .foregroundStyle(catalog == item ? NoveliaStyle.ink : NoveliaStyle.muted)
+                        .frame(minHeight: 44)
+                        .overlay(alignment: .bottom) {
+                            if catalog == item { Capsule().fill(NoveliaStyle.brandGreen).frame(width: 24, height: 3) }
+                        }
+                }
+                .accessibilityAddTraits(catalog == item ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// 发现页快捷入口：轻图标徽章 + 标题，视觉上与筛选药丸明确区分。
+private struct DiscoverShortcuts: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            BrowseListLink { RankingView() } label: {
+                DiscoverShortcutChip(title: "排行榜", systemImage: "chart.bar")
+            }
+            BrowseListLink { CloudFavoritesListView() } label: {
+                DiscoverShortcutChip(title: "收藏", systemImage: "heart")
+            }
+            BrowseListLink { CloudReadingHistoryListView() } label: {
+                DiscoverShortcutChip(title: "历史", systemImage: "clock.arrow.circlepath")
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct DiscoverShortcutChip: View {
     let title: String
     let systemImage: String
-    var tint: Color = NoveliaStyle.brandGreen
-    var compact: Bool = false
-
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 24, height: 24)
-                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(NoveliaStyle.ink)
-                .lineLimit(1)
-            if !compact {
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: compact ? nil : .infinity, minHeight: 40)
-        .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
-        .contentShape(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous))
+        Image(systemName: systemImage).font(.system(size: 18, weight: .medium))
+            .foregroundStyle(NoveliaStyle.brandGreen)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+            .accessibilityLabel(title)
     }
 }
 
@@ -234,9 +255,10 @@ struct DiscoverView: View {
     var initialQuery: String = ""
     var showsNavigationBar = false
     var embedded = false
+    var tabs: AnyView? = nil
     var body: some View {
         DiscoverContentView(initialQuery: initialQuery, showsNavigationBar: showsNavigationBar,
-                            embedded: embedded, api: discoverDeps.catalog, wenku: discoverDeps.wenku)
+                            embedded: embedded, tabs: tabs, api: discoverDeps.catalog, wenku: discoverDeps.wenku)
     }
 }
 
@@ -258,12 +280,15 @@ private struct DiscoverContentView: View {
     private let showsNavigationBar: Bool
     /// 嵌入“发现”页的“网络小说”分段时，不显示自己的大标题，也不改动导航栏。
     private let embedded: Bool
+    private let tabs: AnyView?
+    @State private var showsFilter = false
 
-    init(initialQuery: String, showsNavigationBar: Bool, embedded: Bool, api: any NovelCatalogService, wenku: any WenkuCatalogService) {
+    init(initialQuery: String, showsNavigationBar: Bool, embedded: Bool, tabs: AnyView?, api: any NovelCatalogService, wenku: any WenkuCatalogService) {
         _store = StateObject(wrappedValue: DiscoverStore(api: api, wenku: wenku))
         _query = State(initialValue: initialQuery)
         self.showsNavigationBar = showsNavigationBar
         self.embedded = embedded
+        self.tabs = tabs
     }
 
     /// 切换筛选或搜索词都从第 1 页重新加载；返回详情页时同一组合不会重复请求。
@@ -295,18 +320,6 @@ private struct DiscoverContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Color.clear.frame(height: 0).id(Self.topAnchor)
-                if !embedded {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("FIND YOUR NEXT STORY")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .compatTracking(1.4)
-                            .foregroundStyle(NoveliaStyle.brandGreen)
-                        Text("发现好故事")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundStyle(NoveliaStyle.ink)
-                    }
-                }
-
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14, weight: .medium))
@@ -340,6 +353,24 @@ private struct DiscoverContentView: View {
                     }
                 }
 
+                HStack(spacing: 8) {
+                    if let tabs { tabs } else { DiscoverShortcuts() }
+                    Spacer()
+                    Button { showsFilter = true } label: {
+                        Label("筛选", systemImage: filter == .standard ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                            .font(.subheadline).frame(minHeight: 44)
+                    }
+                    .tint(NoveliaStyle.brandGreen)
+                    .sheet(isPresented: $showsFilter) {
+                        DiscoverFilterSheet(draft: filter) { filter = $0 }
+                    }
+                }
+                if filter != .standard {
+                    Button { showsFilter = true } label: {
+                        Text("\(filter.kind.title) · \(filter.rating.title) · \(filter.sort.title)")
+                            .font(.caption).foregroundStyle(NoveliaStyle.brandGreen)
+                    }
+                }
                 let recentOnline = recentContinueItems
                 if !recentOnline.isEmpty {
                     DiscoverContinueReadingStrip(
@@ -351,77 +382,11 @@ private struct DiscoverContentView: View {
                     )
                 }
 
-                HStack(spacing: 10) {
-                    BrowseListLink { RankingView() } label: {
-                        DiscoverShortcutChip(title: "排行榜", systemImage: "flame.fill", tint: Color.orange)
-                    }
-                    BrowseListLink { CloudFavoritesListView() } label: {
-                        DiscoverShortcutChip(title: "收藏", systemImage: "heart.fill", tint: Color.pink)
-                    }
-                    BrowseListLink { CloudReadingHistoryListView() } label: {
-                        DiscoverShortcutChip(title: "历史", systemImage: "clock.arrow.circlepath", tint: Color.blue)
-                    }
+                HStack {
+                    Text(listTitle).font(.headline)
+                    Spacer()
+                    if store.isLoading { ProgressView().controlSize(.small) }
                 }
-                .buttonStyle(.plain)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(listTitle)
-                            .font(.system(size: 19, weight: .bold, design: .rounded))
-                            .foregroundStyle(NoveliaStyle.ink)
-                        Spacer()
-                        if store.isLoading {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Novelia 在线书源")
-                                .font(NoveliaStyle.fontCaption)
-                                .foregroundStyle(NoveliaStyle.muted)
-                        }
-                    }
-
-                    // 与网页端一致的列表筛选：类型、分级和排序；默认组合保持原有“全部/一般向/更新”。
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Menu {
-                                Picker("类型", selection: $filter.kind) {
-                                    ForEach(NovelCatalogFilter.Kind.allCases, id: \.self) { kind in
-                                        Text(kind.title).tag(kind)
-                                    }
-                                }
-                            } label: {
-                                DiscoverFilterChip(category: "类型", value: filter.kind.title,
-                                                   isDefault: filter.kind == .all)
-                            }
-                            Menu {
-                                Picker("分级", selection: $filter.rating) {
-                                    ForEach(NovelCatalogFilter.Rating.allCases, id: \.self) { rating in
-                                        Text(rating.title).tag(rating)
-                                    }
-                                }
-                            } label: {
-                                DiscoverFilterChip(category: "分级", value: filter.rating.title,
-                                                   isDefault: filter.rating == .general)
-                            }
-                            Menu {
-                                Picker("排序", selection: $filter.sort) {
-                                    ForEach(NovelCatalogFilter.Sort.allCases, id: \.self) { sort in
-                                        Text(sort.title).tag(sort)
-                                    }
-                                }
-                            } label: {
-                                DiscoverFilterChip(category: "排序", value: filter.sort.title,
-                                                   isDefault: filter.sort == .updated)
-                            }
-                        }
-                    }
-
-                    if filter.rating != .general {
-                        Text("“全部”和“R18”分级需要已登录且具备 R18 权限的账号。")
-                            .font(NoveliaStyle.fontMicro)
-                            .foregroundStyle(NoveliaStyle.muted)
-                    }
-                }
-                .padding(.top, 2)
 
                 if let errorMessage = store.errorMessage {
                     CompatUnavailable {
@@ -518,8 +483,8 @@ private struct DiscoverContentView: View {
     }
 
     private var recentContinueItems: [NoveliaCloudReadingHistoryItem] {
-        guard auth.username != nil else { return [] }
-        return Array(readingHistory.items.filter { !blocked.hides($0.novel.genres) }.prefix(5))
+        guard auth.username != nil, !searchFocused, query.isEmpty, filter == .standard else { return [] }
+        return Array(readingHistory.items.filter { !blocked.hides($0.novel.genres) }.prefix(1))
     }
 
     private func resumeOnline(_ item: NoveliaCloudReadingHistoryItem) {
@@ -593,17 +558,7 @@ private struct DiscoverContinueReadingStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if items.count == 1, let item = items.first {
-                bannerCard(item, fullWidth: true)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(items) { item in
-                            bannerCard(item, fullWidth: false)
-                        }
-                    }
-                }
-            }
+            if let item = items.first { bannerCard(item) }
             if let errorMessage {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -626,7 +581,7 @@ private struct DiscoverContinueReadingStrip: View {
         }
     }
 
-    private func bannerCard(_ item: NoveliaCloudReadingHistoryItem, fullWidth: Bool) -> some View {
+    private func bannerCard(_ item: NoveliaCloudReadingHistoryItem) -> some View {
         let isResuming = resumingItemID == item.id
         return Button {
             onResume(item)
@@ -667,7 +622,7 @@ private struct DiscoverContinueReadingStrip: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .frame(maxWidth: fullWidth ? .infinity : 272, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .noveliaCard(cornerRadius: NoveliaStyle.radiusMedium)
             .contentShape(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous))
         }
@@ -685,36 +640,36 @@ private struct DiscoverContinueReadingStrip: View {
     }
 }
 
-/// 筛选菜单的收起状态标签：紧凑视觉高度，非默认选项用柔和品牌色底强调。
-private struct DiscoverFilterChip: View {
-    let category: String
-    let value: String
-    let isDefault: Bool
+/// 在面板内暂存选择，避免逐项修改引发多次网络请求。
+private struct DiscoverFilterSheet: View {
+    @State var draft: NovelCatalogFilter
+    let apply: (NovelCatalogFilter) -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(category)
-                .foregroundStyle(isDefault ? NoveliaStyle.muted : NoveliaStyle.brandGreen.opacity(0.8))
-            Text(value)
-                .foregroundStyle(isDefault ? NoveliaStyle.ink : NoveliaStyle.brandGreen)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(isDefault ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
+        CompatNavigationStack {
+            Form {
+                Picker("类型", selection: $draft.kind) {
+                    ForEach(NovelCatalogFilter.Kind.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("分级", selection: $draft.rating) {
+                    ForEach(NovelCatalogFilter.Rating.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("排序", selection: $draft.sort) {
+                    ForEach(NovelCatalogFilter.Sort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if draft.rating != .general {
+                    Text("“全部”和“R18”分级需要已登录且具备 R18 权限的账号。").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("重置筛选") { draft = .standard }
+            }
+            .navigationTitle("筛选").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("应用") { apply(draft); dismiss() } }
+            }
         }
-        .font(.system(size: 12, weight: .semibold))
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(isDefault ? NoveliaStyle.card : NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
-        .overlay(
-            Capsule().stroke(
-                isDefault ? NoveliaStyle.hairline : NoveliaStyle.brandGreen.opacity(0.35),
-                lineWidth: 0.75
-            )
-        )
-        .contentShape(Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(category)：\(value)")
-        .accessibilityAddTraits(.isButton)
+        .compatPresentationDetents(.medium, .large)
     }
 }
 

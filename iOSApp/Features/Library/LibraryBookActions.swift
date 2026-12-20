@@ -5,6 +5,28 @@ import SwiftUI
 /// 书籍操作触发的确认框与提示。由页面持有并只挂载一次，避免每一行各自附带弹窗修饰符而拖慢滚动。
 @MainActor
 final class LibraryBookActions: ObservableObject {
+    /// 面板和详情完全收起后再呈现下一弹窗，避免与系统的关闭动画争用展示层。
+    @Published var panelBook: LibraryBook?
+    private var pendingAction: (() -> Void)?
+
+    func perform(_ action: @escaping () -> Void) {
+        if panelBook != nil {
+            pendingAction = action
+            panelBook = nil
+        } else { action() }
+    }
+
+    func readFromDetail(_ book: LibraryBook, open: @escaping (LibraryBook) -> Void) {
+        pendingAction = { open(book) }
+        detailBook = nil
+    }
+
+    func finishPresentation() {
+        let next = pendingAction
+        pendingAction = nil
+        next?()
+    }
+
     /// 等待确认删除的书；单本删除与多选批量删除共用。
     @Published var pendingDelete: [LibraryBook] = [] {
         didSet { isShowingDeleteConfirmation = !pendingDelete.isEmpty }
@@ -350,6 +372,7 @@ private enum LibraryBookActiveSheet: Identifiable {
 
 /// 在页面层级挂载书籍操作的确认框与提示。
 struct LibraryBookActionDialogs: ViewModifier {
+    let open: (LibraryBook) -> Void
     @EnvironmentObject private var state: LibraryStateStore
     @ObservedObject var actions: LibraryBookActions
     @EnvironmentObject private var webDownloads: WebNovelDownloadStore
@@ -357,6 +380,13 @@ struct LibraryBookActionDialogs: ViewModifier {
     @EnvironmentObject private var syncStore: WebDAVSyncStore
     @EnvironmentObject private var readerSettings: ReaderSettings
     @EnvironmentObject private var libraryDeps: LibraryDependencies
+
+    // 三个主操作固定，云端占位书不显示文件菜单，只有远端网络小说有更新入口。
+    private func panelHeight(for book: LibraryBook) -> CGFloat {
+        if book.isCloudOnly { return 338 }
+        if case .webNovel(let record) = book.origin, record.novel.isRemote { return 440 }
+        return 389
+    }
 
     private var activeSheet: Binding<LibraryBookActiveSheet?> {
         Binding(
@@ -408,7 +438,7 @@ struct LibraryBookActionDialogs: ViewModifier {
                 LibraryWenkuAssociationEditor(book: book, record: record)
             }
         case .detail(let book):
-            LibraryBookDetailView(book: book)
+            LibraryBookDetailView(book: book, onRead: { actions.readFromDetail($0, open: open) })
         case .epubToolbox(let book):
             CompatNavigationStack {
                 EPUBToolboxView(initialBook: book)
@@ -434,7 +464,11 @@ struct LibraryBookActionDialogs: ViewModifier {
             .compatNavigationDestination(item: $actions.characterBook) { book in
                 characterEntry(for: book)
             }
-            .sheet(item: activeSheet) { sheet in
+            .sheet(item: $actions.panelBook, onDismiss: actions.finishPresentation) { book in
+                LibraryBookMenuItems(book: book, actions: actions, open: open, panel: true)
+                    .compatPresentationDetents(.height(panelHeight(for: book)), .large)
+            }
+            .sheet(item: activeSheet, onDismiss: actions.finishPresentation) { sheet in
                 sheetContent(for: sheet)
             }
             .alert("《\(actions.missingCloudBook?.title ?? "")》的云端文件缺失",

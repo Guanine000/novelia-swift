@@ -29,8 +29,35 @@ struct LibraryReaderDestination: View {
 
 /// 书库列表只保留书名、作者、格式与字数；来源、系列、文库分卷、阅读状态和文件信息集中在这里。
 struct LibraryBookDetailView: View {
-    let book: LibraryBook
-    var embedded = false
+    private let initialBook: LibraryBook
+    let embedded: Bool
+    let onRead: ((LibraryBook) -> Void)?
+    @State private var editing = false
+    @State private var expanded = false
+
+    init(book: LibraryBook, embedded: Bool = false, onRead: ((LibraryBook) -> Void)? = nil) {
+        initialBook = book
+        self.embedded = embedded
+        self.onRead = onRead
+    }
+
+    // 编辑后只按本地记录 ID 刷新，不从在线作品或出版物猜测本卷信息。
+    private var book: LibraryBook {
+        guard !initialBook.isCloudOnly, case .wenku(let original) = initialBook.origin,
+              let current = wenkuDownloads.books.first(where: { $0.id == original.id }) else { return initialBook }
+        return LibraryBook(origin: .wenku(current), fileURL: initialBook.fileURL, coverURL: wenkuDownloads.coverURL(for: current))
+    }
+
+    private var canExpand: Bool { introduction.count > 60 || introduction.contains("\n") }
+
+    private var introduction: String {
+        let value: String
+        switch book.origin {
+        case .webNovel(let record): value = record.novel.summary
+        case .wenku(let record): value = record.bookDescription ?? ""
+        }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var state: LibraryStateStore
@@ -64,6 +91,19 @@ struct LibraryBookDetailView: View {
                     bookHeroCard(status: status, bookStatus: bookStatus)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                         .listRowBackground(Color.clear)
+                }
+                Section("内容简介") {
+                    if introduction.isEmpty {
+                        Text("暂无简介").foregroundStyle(.secondary)
+                    } else {
+                        Text(introduction).font(.body).lineSpacing(5).lineLimit(expanded || !canExpand ? nil : 4)
+                        if canExpand {
+                            Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                        }
+                    }
+                    if book.isWenku && !book.isCloudOnly {
+                        Button(introduction.isEmpty ? "补充简介" : "编辑信息") { editing = true }
+                    }
                 }
                 Section("书籍") {
                     CompatLabeledContent("来源", value: book.categoryTitle)
@@ -136,10 +176,33 @@ struct LibraryBookDetailView: View {
                         }
                     }
                 }
-                Section("文件") {
-                    CompatLabeledContent("导入时间", value: Self.dateFormatter.string(from: book.importedAt))
-                    CompatLabeledContent("本机文件", value: localFileText)
-                    CompatLabeledContent("云端", value: cloudStateText)
+                Section {
+                    DisclosureGroup("文件信息") {
+                        CompatLabeledContent("导入时间", value: Self.dateFormatter.string(from: book.importedAt))
+                        CompatLabeledContent("本机文件", value: localFileText)
+                        CompatLabeledContent("云端", value: cloudStateText)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Group {
+                    if let onRead {
+                        Button { onRead(book) } label: { readLabel(status) }
+                    } else if embedded {
+                        BrowseReadingLink(destination: .library(book)) { readLabel(status) }
+                            .disabled(book.isCloudOnly)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("library-detail-read")
+                .padding(.horizontal, 20).padding(.vertical, 10).background(.regularMaterial)
+            }
+            .sheet(isPresented: $editing) {
+                if case .wenku(let record) = book.origin {
+                    LibraryBookInfoEditor(record: record, coverURL: book.coverURL) { title, author, description, cover in
+                        try await wenkuDownloads.updateMetadata(id: record.id, title: title, author: author,
+                                                                description: description, cover: cover)
+                    }
                 }
             }
             .compatScrollContentBackgroundHidden()
@@ -167,6 +230,13 @@ struct LibraryBookDetailView: View {
                     )
                 }
             }
+    }
+
+    private func readLabel(_ status: LibraryReadingStatus) -> some View {
+        Label(book.isCloudOnly ? "下载" : (status.isUnread ? "开始阅读" : "继续阅读"),
+              systemImage: book.isCloudOnly ? "icloud.and.arrow.down" : "book.fill")
+            .font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 48)
+            .background(NoveliaStyle.brandGreen, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
     }
 
     private func bookHeroCard(status: LibraryReadingStatus, bookStatus: LibraryBookStatus) -> some View {
@@ -228,24 +298,7 @@ struct LibraryBookDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if embedded {
-                BrowseReadingLink(destination: .library(book)) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "book.fill")
-                        Text(status.isUnread ? "开始阅读" : "继续阅读")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(
-                        (book.isCloudOnly ? NoveliaStyle.muted.opacity(0.45) : NoveliaStyle.brandGreen),
-                        in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library-detail-read")
-                .disabled(book.isCloudOnly)
-            }
+
         }
         .padding(16)
         .background {

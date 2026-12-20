@@ -344,7 +344,7 @@ struct LibraryView: View {
                 importer.attach(wenkuDownloads)
                 return importer.handleDroppedProviders(providers, contentTypes: importContentTypes)
             }
-            .modifier(LibraryBookActionDialogs(actions: bookActions))
+            .modifier(LibraryBookActionDialogs(open: open, actions: bookActions))
             .onValueChange(of: bookActions.downloadedBookKey) { _, key in
                 guard let key else { return }
                 bookActions.downloadedBookKey = nil
@@ -1076,7 +1076,7 @@ struct LibrarySeriesDetailView: View {
         .sheet(isPresented: $isAddingBooks) {
             LibraryAddToSeriesSheet(seriesID: seriesID, books: allBooks)
         }
-        .modifier(LibraryBookActionDialogs(actions: bookActions))
+        .modifier(LibraryBookActionDialogs(open: open, actions: bookActions))
         .onValueChange(of: bookActions.downloadedBookKey) { _, key in
             guard let key else { return }
             bookActions.downloadedBookKey = nil
