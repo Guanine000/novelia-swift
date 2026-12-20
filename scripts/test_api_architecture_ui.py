@@ -1839,7 +1839,15 @@ final class TapTests: XCTestCase {
   app.tabBars.buttons["\u{793e}\u{533a}"].tap()
   XCTAssertTrue(app.staticTexts["\u{67b6}\u{6784}\u{9a8c}\u{8bc1}\u{5e16}\u{5b50}"].firstMatch.waitForExistence(timeout: 15))
   let searchButton = app.buttons["\u{641c}\u{7d22}\u{5e16}\u{5b50}"].firstMatch
-  XCTAssertTrue(searchButton.waitForExistence(timeout: 5)); searchButton.tap()
+  XCTAssertTrue(searchButton.waitForExistence(timeout: 5))
+  let bar = app.navigationBars["社区"].firstMatch
+  let title = bar.staticTexts["社区"].firstMatch
+  let sort = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "排序")).firstMatch
+  XCTAssertTrue(title.exists && sort.exists && bar.buttons["发布新帖"].exists)
+  // 检查标题到两侧实际按钮热区的空隙，避免窄屏再次挤在一起。
+  XCTAssertGreaterThanOrEqual(title.frame.minX - searchButton.frame.maxX, 16)
+  XCTAssertGreaterThanOrEqual(sort.frame.minX - title.frame.maxX, 16)
+  searchButton.tap()
   let field = app.textFields["\u{641c}\u{7d22}\u{8bba}\u{575b}\u{5e16}\u{5b50}"].firstMatch
   XCTAssertTrue(field.waitForExistence(timeout: 5))
   field.typeText("\u{4e0d}\u{5b58}\u{5728}\u{7684}\u{5173}\u{952e}\u{8bcd}\n")

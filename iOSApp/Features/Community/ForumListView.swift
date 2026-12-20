@@ -198,7 +198,8 @@ private struct ForumContentView: View {
             // 搜索时切换大标题会让导航栏保留原触控高度，遮住搜索框和清除按钮。
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .compatTopBarLeading) {
+                // 两侧各放两个操作，给窄屏的内联标题留出对称间距。
+                ToolbarItemGroup(placement: .compatTopBarLeading) {
                     Menu {
                         Button("全部帖子", systemImage: "text.bubble") { Task { await store.selectSource(.all) } }
                         Button("浏览记录", systemImage: "clock.arrow.circlepath") {
@@ -227,15 +228,15 @@ private struct ForumContentView: View {
                         Label(auth.username ?? "我的", systemImage: "person.crop.circle")
                             .labelStyle(.iconOnly)
                     }
-                }
-                ToolbarItemGroup(placement: .compatTopBarTrailing) {
+
                     Button {
                         if isSearching { closeSearch(using: proxy) } else { openSearch() }
                     } label: {
                         Image(systemName: "magnifyingglass")
                     }
                     .accessibilityLabel("搜索帖子")
-
+                }
+                ToolbarItemGroup(placement: .compatTopBarTrailing) {
                     Menu {
                         ForEach(ForumSort.allCases) { option in
                             Button {

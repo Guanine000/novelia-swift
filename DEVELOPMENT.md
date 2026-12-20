@@ -145,7 +145,7 @@ Root 随账号切换调用 `ReadingHistoryStore.syncAccount`。历史列表按�
 手动同步 / 自动同步触发 → WebDAVSyncStore → 计划与引擎 → 远端接口 + 本地状态接口
 ```
 
-社区使用 `ForumStore` 持有列表/分类/查询状态，帖子、评论和编辑页面消费 `ForumService`。社区本地浏览记录由 `LocalAppServices` 持有的 `ForumBrowseHistoryStore`（注入 `UserDefaults`，键 `SettingsKey.communityBrowseHistory`）管理，Core 的 `ForumBrowseHistoryCodec` 负责最多 200 条的去重置顶与编解码；`ForumPostDetailView` 加载或更新帖子后自动写入，仅存本机，不参与 WebDAV 同步。Core 的 `ForumMarkdown.swift` 提供 Markdown 相关处理、图片分段与链接路由，`ReplyPaging.swift` 提供论坛评论与小说书评共用的“加载更多回复”分页，界面层负责渲染、展开剧透，并按分段结果加载 http/https 图片。图片直接请求 Markdown 里的地址（相对路径相对论坛来源），不经过 `ForumService`。修改富文本或链接时保留配置来源检查、相对链接处理与内部导航，不在渲染组件中建立另一套论坛 API 请求。
+社区列表使用固定内联标题，账号与搜索放左侧，排序与发帖放右侧，避免窄屏标题贴近按钮。社区使用 `ForumStore` 持有列表/分类/查询状态，帖子、评论和编辑页面消费 `ForumService`。社区本地浏览记录由 `LocalAppServices` 持有的 `ForumBrowseHistoryStore`（注入 `UserDefaults`，键 `SettingsKey.communityBrowseHistory`）管理，Core 的 `ForumBrowseHistoryCodec` 负责最多 200 条的去重置顶与编解码；`ForumPostDetailView` 加载或更新帖子后自动写入，仅存本机，不参与 WebDAV 同步。Core 的 `ForumMarkdown.swift` 提供 Markdown 相关处理、图片分段与链接路由，`ReplyPaging.swift` 提供论坛评论与小说书评共用的“加载更多回复”分页，界面层负责渲染、展开剧透，并按分段结果加载 http/https 图片。图片直接请求 Markdown 里的地址（相对路径相对论坛来源），不经过 `ForumService`。修改富文本或链接时保留配置来源检查、相对链接处理与内部导航，不在渲染组件中建立另一套论坛 API 请求。
 
 「我的」页采用纸面卡片与大标题布局：顶部展示账号与阅读概览看板（今日阅读、连续阅读、书库藏书，点按进入阅读统计），下方提供常用功能快捷瓷砖（阅读统计、WebDAV 同步、EPUB 工具箱、AI 阅读辅助），随后按阅读偏好、外观与界面、数据与连接、关于与高级分组；低频阅读与书库开关（TXT 分章规则、入库体检、自动阅读状态与分页引擎）收进「更多阅读与书库设置」，更新偏好、开源许可、目录诊断开关与日志导出收进「关于、许可与诊断」。分组与层级调整只改变展示，沿用已有绑定与存储键。封面网格按列宽与固定宽高比布局，书名预留两行；各系统版本统一使用带主操作且无预览的 Menu，单击打开书籍或切换选择，长按只展开操作菜单，避免封面抬起和 List 整行网格快照。书库菜单复用既有导入、系列、多选、排序及书籍操作处理，分页阅读设置的字号加减只更新 `draftStyle`，由原有“应用”入口保存与重排。
 
