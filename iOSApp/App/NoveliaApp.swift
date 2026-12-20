@@ -588,6 +588,8 @@ struct RootView: View {
             .environmentObject(services.local.recording)
             .environmentObject(services.local.blockedTags)
             .environmentObject(services.local.backgrounds)
+            // 全屏呈现不继承 TabView 上的 tint；不补主题色时验证用直达阅读器的强调色会退回系统蓝。
+            .tint(AppThemeColor.color(for: appThemeColorRaw, customHex: appThemeCustomHex))
         }
     }
 

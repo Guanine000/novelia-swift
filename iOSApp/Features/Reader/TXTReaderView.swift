@@ -39,6 +39,7 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var chapterAtTop = false
     @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
+    @State private var tocReturnID: UUID?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
     @State private var endFrames: [TXTScrollEndFrames.Part: CGRect] = [:]
@@ -47,6 +48,9 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var returnAnchor: String?
     @State private var preferenceID: String?
     @State private var isShowingContents = false
+    @State private var tocTab = ReaderTOCTab.contents
+    @State private var tocExpanded = Set<Int>()
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
     @State private var errorMessage: String?
     /// 目录字数的来源（已解析的书），打开目录时才统计。
     @State private var parsedBook: TXTParsedBook?
@@ -64,6 +68,15 @@ struct DownloadedWebNovelTXTReader: View {
 
     private var engine: ReaderEnginePolicy.Engine {
         ReaderEnginePolicy.current.engine(for: .txt, paged: settings.pagedTextReading, prefersReadium: prefersReadium)
+    }
+
+    private func returnToReading() {
+        guard let point = readingReturnPoint else { return }
+        tocReturnID = nil
+        selectedSearchHit = nil
+        returnAnchor = point.anchor
+        chapterIndex = point.chapter
+        readingReturnPoint = nil
     }
 
     var body: some View {
@@ -170,15 +183,21 @@ struct DownloadedWebNovelTXTReader: View {
                     .modifier(ReaderPullBookmark(key: preferenceID,
                         page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
                         snippet: { String(chapter.body.prefix(120)) }))
+                    .overlay(alignment: .bottomLeading) {
+                        if readingReturnPoint != nil {
+                            ReaderTOCReturnButton(jumpID: $tocReturnID, action: returnToReading)
+                        }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        ReaderActionBar(contents: { isShowingContents = true },
-                            bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                        ReaderActionBar(contents: { tocTab = .contents; isShowingContents = true },
+                            bookmarks: { tocTab = .bookmarks; isShowingContents = true },
                             speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
                             .padding(.vertical, 4).background(.regularMaterial)
                     }
                     .background(endFrame(.viewport))
                     .onValueChange(of: chapterIndex) { _, _ in
                         endSwipeStartedAtBottom = nil
+                        guard returnAnchor == nil else { return }
                         withAnimation(.easeInOut(duration: 0.2)) {
                             proxy.scrollTo("txt-reader-top", anchor: .top)
                         }
@@ -204,13 +223,13 @@ struct DownloadedWebNovelTXTReader: View {
                     }
                     .pageKeyboardActions(enabled: !isShowingSearch && !isShowingContents && !isShowingSpeech
                         && !isShowingAdjustment && !isShowingKeyboardSettings,
-                        readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { isShowingContents = true },
+                        readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { tocTab = .contents; isShowingContents = true },
                             settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
                         + PageKeyAction.scrollPages(onManualScroll: { speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
                         + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in goToPreviousChapter() }),
                            .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in goToNextChapter() })]
                         + readerExtendedKeyboardActions(
-                            bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                            bookmarks: { tocTab = .bookmarks; isShowingContents = true },
                             speech: { isShowingSpeech = true },
                             previousChapter: { goToPreviousChapter() },
                             nextChapter: { goToNextChapter() },
@@ -326,9 +345,19 @@ struct DownloadedWebNovelTXTReader: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
-                Button("书内搜索") { searchTab = .search; isShowingSearch = true }
-                if let point = readingReturnPoint {
-                    Button("回到刚才阅读处") { selectedSearchHit = nil; chapterIndex = point.chapter; returnAnchor = point.anchor; readingReturnPoint = nil }
+                Button {
+                    searchTab = .search; isShowingSearch = true
+                } label: {
+                    Label("书内搜索", systemImage: "magnifyingglass")
+                }
+                .accessibilityLabel("书内搜索")
+                if readingReturnPoint != nil {
+                    Button {
+                        returnToReading()
+                    } label: {
+                        Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
+                    }
+                    .accessibilityLabel("回到刚才阅读处")
                 }
                 ReaderRecapMenu(store: settings.recaps)
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -347,47 +376,73 @@ struct DownloadedWebNovelTXTReader: View {
         }
         .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings() }
         .onValueChange(of: settings.projectionRevision) { _, _ in speech.stop() }
-        .sheet(isPresented: $isShowingContents) {
-            CompatNavigationStack {
-                ScrollViewReader { proxy in
-                    List {
-                        if let tocWordCounts {
-                            ReaderTOCWordCountHeader(total: tocWordCounts.total)
-                        }
-                        if let chapters {
-                            ForEach(chapters.indices, id: \.self) { index in
-                                ReaderTOCRow(title: chapters[index].title, level: 0,
-                                             subtitle: ReaderTOCRow.subtitle(wordCount: tocWordCounts?.entry(index),
-                                                                             detail: chapters[index].volumeTitle),
-                                             isCurrent: index == chapterIndex,
-                                             showsDisclosureColumn: false) {
-                                    chapterIndex = index
-                                    isShowingContents = false
-                                }
-                                .id(index)
-                                .accessibilityAddTraits(index == chapterIndex ? .isSelected : [])
-                            }
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        Button("定位当前章") { proxy.scrollTo(chapterIndex, anchor: .center) }
-                            .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
-                    }
-                    .onAppear { proxy.scrollTo(chapterIndex, anchor: .center) }
-                }
-                .navigationTitle("章节目录")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .compatTopBarTrailing) {
-                        Button("完成") { isShowingContents = false }
-                    }
-                }
-                .task {
-                    if tocWordCounts == nil, let parsedBook { tocWordCounts = await BookWordCounter.txtTOCCounts(parsedBook) }
-                }
+        .readerSideDrawer(isPresented: $isShowingContents, isDark: appearance.isDark(system: systemColorScheme)) {
+            let palette = ReaderPaperPalette(isDark: appearance.isDark(system: systemColorScheme))
+            let list = chapters ?? []
+            let levels = [Int](repeating: 0, count: list.count)
+            let drawerItems: [ReaderTOCDrawerItem] = list.indices.map { index in
+                ReaderTOCDrawerItem(
+                    id: index,
+                    originalIndex: index,
+                    title: list[index].title,
+                    level: 0,
+                    subtitle: list[index].volumeTitle,
+                    trailingText: tocWordCounts?.entry(index),
+                    isCurrent: index == chapterIndex
+                )
             }
-            .keyboardDismissible()
-            .compatPresentationDetents(.medium, .large)
+            let bookmarkKey = preferenceID ?? "txt:unknown"
+            let bookmarkCount = settings.bookmarks.bookmarks(for: bookmarkKey).count
+            ReaderUnifiedDrawer(
+                bookTitle: title,
+                tabs: [.contents, .bookmarks],
+                selection: $tocTab,
+                tabCounts: [.bookmarks: bookmarkCount],
+                palette: palette,
+                onClose: { isShowingContents = false },
+                contents: {
+                    ReaderTOCPane(
+                        items: drawerItems,
+                        levels: levels,
+                        totalChapterCount: list.count,
+                        totalWords: tocWordCounts?.total,
+                        currentScrollID: list.indices.contains(chapterIndex) ? AnyHashable(chapterIndex) : nil,
+                        currentEntryIndex: list.indices.contains(chapterIndex) ? chapterIndex : nil,
+                        palette: palette,
+                        emptyTitle: "没有目录",
+                        emptyDescription: "当前 TXT 暂无章节目录。",
+                        expanded: $tocExpanded,
+                        onSelect: { index in
+                            if index != chapterIndex {
+                                readingReturnPoint = .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
+                                tocReturnID = UUID()
+                            }
+                            chapterIndex = index
+                            isShowingContents = false
+                        }
+                    ) {
+                        EmptyView()
+                    }
+                    .task {
+                        if tocWordCounts == nil, let parsedBook {
+                            tocWordCounts = await BookWordCounter.txtTOCCounts(parsedBook)
+                        }
+                    }
+                },
+                bookmarks: {
+                    ReaderBookmarksDrawerPane(
+                        store: settings.bookmarks,
+                        bookKey: bookmarkKey,
+                        chapterTitle: { list.indices.contains($0) ? list[$0].title : nil },
+                        palette: palette
+                    ) { index, _ in
+                        chapterIndex = index
+                        isShowingContents = false
+                    }
+                },
+                annotations: { EmptyView() },
+                images: { EmptyView() }
+            )
         }
         .task(id: "\(url.path)|\(adjustmentRevision)") {
             do {

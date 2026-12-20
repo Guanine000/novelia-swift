@@ -76,10 +76,18 @@ extension EPUBReaderModel {
         isAnimating = animating
     }
 
-    func jump(to entry: EPUBTOCEntry) {
-        rememberReadingPoint()
+    func jump(to entry: EPUBTOCEntry, onJump: () -> Void = {}) {
         guard !isAnimating, !isLayingOut, let spineIndex = entry.spineIndex else { return }
+        if spineIndex == location.spineIndex, location.pageIndex == 0,
+           EPUBTOCHighlight.normalizedFragment(entry.fragment) == nil { return }
+        // 目录误触要能撤销最近一次跳转，不能沿用更早的搜索或切章位置。
+        // 比例转回字符偏移时向下取整，往页内移半个字符以免浮点误差落到上一页。
+        let start = currentPageRange?.range.lowerBound ?? 0
+        let length = pageBook?.sourceLength(spineIndex: location.spineIndex) ?? 0
+        let position = start > 0 && length > 0 ? min(1, start + 0.5 / Double(length)) : start
+        readingReturnPoint = (location.spineIndex, position)
         navigate(toSpine: spineIndex, fragment: entry.fragment)
+        onJump()
     }
 
     /// 书内链接跳转：href 相对当前章节目录解析并映射到 spine。

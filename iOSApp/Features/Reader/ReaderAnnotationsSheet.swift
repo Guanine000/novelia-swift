@@ -129,3 +129,137 @@ struct ReaderAnnotationsSheet: View {
         return lines.joined(separator: "\n")
     }
 }
+
+/// 统一阅读抽屉内的摘录与笔记页：纸面卡片样式，支持柔光高亮底色、Markdown 导出与左滑删除。
+struct ReaderAnnotationsDrawerPane: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    let bookKey: String
+    let bookTitle: String
+    let chapterTitle: (Int) -> String?
+    let palette: ReaderPaperPalette
+    let onJump: (ReaderAnnotation) -> Void
+    @State private var pendingDelete: ReaderAnnotation?
+
+    private var annotations: [ReaderAnnotation] {
+        store.annotations(for: bookKey)
+    }
+
+    var body: some View {
+        List {
+            if annotations.isEmpty {
+                CompatUnavailable {
+                    Label("还没有摘录", systemImage: "highlighter")
+                } description: {
+                    Text("在分页阅读中选中文字，点「高亮」或「添加笔记」。")
+                } actions: {
+                    EmptyView()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            } else {
+                HStack {
+                    Text("共 \(annotations.count) 条高亮与笔记")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(palette.muted)
+                    Spacer()
+                    CompatShareTextLink(text: markdown) {
+                        Text("导出 Markdown")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.brandGreen)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+                ForEach(annotations) { annotation in
+                    cardRow(annotation)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 5)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .compatScrollContentBackgroundHidden()
+        .background(palette.paper)
+        .confirmationDialog("删除这条摘录？", isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let annotation = pendingDelete { try? store.remove(annotation.id) }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    private func cardRow(_ annotation: ReaderAnnotation) -> some View {
+        Button {
+            onJump(annotation)
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text(chapterTitle(annotation.chapterIndex) ?? "第 \(annotation.chapterIndex + 1) 章")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(annotation.createdAt.formatted(date: .numeric, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                }
+                Text(annotation.quote)
+                    .font(.callout)
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(annotation.color.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.18),
+                                in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall))
+                if !annotation.note.isEmpty {
+                    Text("笔记：\(annotation.note)")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+            .overlay(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium).strokeBorder(palette.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) { pendingDelete = annotation } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private var markdown: String {
+        var lines = ["# \(bookTitle)", ""]
+        for annotation in annotations {
+            lines.append("## \(chapterTitle(annotation.chapterIndex) ?? "第 \(annotation.chapterIndex + 1) 章")")
+            lines.append("")
+            lines.append("> \(annotation.quote.replacingOccurrences(of: "\n", with: "\n> "))")
+            lines.append("")
+            if !annotation.note.isEmpty {
+                lines.append(annotation.note)
+                lines.append("")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}

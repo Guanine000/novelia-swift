@@ -526,8 +526,13 @@ private struct LibraryBookGridCell: View {
         .overlay(alignment: .bottomTrailing) {
             if !isSelecting {
                 Button { actions.panelBook = book } label: {
-                    Image(systemName: "ellipsis").font(.subheadline.bold())
-                        .frame(width: 36, height: 44).contentShape(Rectangle())
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .rotationEffect(.degrees(90))
+                        .frame(width: 28, height: 44)
+                        .contentShape(Rectangle())
+                        .offset(x: 4)
                 }
                 .accessibilityLabel("更多操作：\(book.title)")
                 .buttonStyle(.plain)
@@ -597,12 +602,12 @@ private struct LibraryBookGridCell: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(height: 34, alignment: .topLeading)
-                .padding(.trailing, isSelecting ? 0 : 32)
+                .padding(.trailing, isSelecting ? 0 : 20)
             Text(status.detail)
                 .font(NoveliaStyle.fontMicro)
                 .foregroundStyle(status.isUnread ? NoveliaStyle.muted : NoveliaStyle.brandGreen)
                 .lineLimit(1)
-                .padding(.trailing, isSelecting ? 0 : 32)
+                .padding(.trailing, isSelecting ? 0 : 20)
         }
     }
 }

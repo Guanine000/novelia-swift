@@ -486,7 +486,7 @@ struct SettingsView: View {
                 }
                 HStack(spacing: 10) {
                     ForEach(AppPaperStyle.allCases) { option in
-                        let isSelected = paperStyleRaw == option.rawValue
+                        let isSelected = AppPaperStyle.from(storedValue: paperStyleRaw) == option
                         Button {
                             NoveliaHaptics.selection()
                             paperStyleRaw = option.rawValue

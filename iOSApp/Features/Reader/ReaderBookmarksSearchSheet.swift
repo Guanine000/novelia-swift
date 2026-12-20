@@ -194,33 +194,205 @@ struct OnlineBookmarkList: View {
     let novel: Novel
     let jump: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        CompatNavigationStack {
+            OnlineBookmarksDrawerPane(novel: novel, palette: ReaderPaperPalette(isDark: false)) { index in
+                jump(index)
+                dismiss()
+            }
+            .navigationTitle("书签").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+}
+
+/// 统一阅读抽屉内的在线章节书签页：纸面卡片样式，沿用原有章节 ID 存储。
+struct OnlineBookmarksDrawerPane: View {
+    let novel: Novel
+    let palette: ReaderPaperPalette
+    let onJump: (Int) -> Void
     @AppStorage private var json: String
 
-    init(novel: Novel, jump: @escaping (Int) -> Void) {
+    init(novel: Novel, palette: ReaderPaperPalette, onJump: @escaping (Int) -> Void) {
         self.novel = novel
-        self.jump = jump
+        self.palette = palette
+        self.onJump = onJump
         _json = AppStorage(wrappedValue: "[]", SettingsKey.bookmarks(novelID: novel.id))
     }
 
     var body: some View {
         let ids = (try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []
         let indices = novel.chapters.indices.filter { ids.contains(novel.chapters[$0].id) }
-        CompatNavigationStack {
-            List {
-                if indices.isEmpty { Text("还没有书签。分页时下拉正文，滚动时在章首下拉即可添加。").foregroundStyle(.secondary) }
+        List {
+            if indices.isEmpty {
+                CompatUnavailable("还没有书签", systemImage: "bookmark",
+                                  description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else {
+                Text("下拉正文或章首即可新增书签 · 左滑删除")
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
                 ForEach(indices, id: \.self) { index in
-                    Button(novel.chapters[index].title) { jump(index); dismiss() }
-                }
-                .onDelete { offsets in
-                    let removed = offsets.map { novel.chapters[indices[$0]].id }
-                    if let data = try? JSONEncoder().encode(ids.subtracting(removed).sorted()) {
-                        json = String(decoding: data, as: UTF8.self)
+                    let chapter = novel.chapters[index]
+                    Button {
+                        onJump(index)
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(chapter.title)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(palette.brandGreen)
+                                    .multilineTextAlignment(.leading)
+                                if let date = chapter.formattedUpdateDate {
+                                    Text(date)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(palette.muted)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                        .overlay(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium).strokeBorder(palette.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 5)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            if let data = try? JSONEncoder().encode(ids.subtracting([chapter.id]).sorted()) {
+                                json = String(decoding: data, as: UTF8.self)
+                            }
+                        }
                     }
                 }
             }
-            .navigationTitle("书签").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("关闭") { dismiss() } } }
         }
+        .listStyle(.plain)
+        .compatScrollContentBackgroundHidden()
+        .background(palette.paper)
+    }
+}
+
+/// 统一阅读抽屉内的本地书签页：纸面卡片样式，复用同一个 `ReaderBookmarkStore`。
+struct ReaderBookmarksDrawerPane: View {
+    @ObservedObject var store: ReaderBookmarkStore
+    let bookKey: String
+    let chapterTitle: (Int) -> String?
+    let palette: ReaderPaperPalette
+    var legacyBookKey: String? = nil
+    var chapterIDAtIndex: (Int) -> String? = { _ in nil }
+    var resolveChapter: ((ReaderBookmark) -> Int?)? = nil
+    let onJump: (Int, Double) -> Void
+    @State private var saveError: String?
+
+    var body: some View {
+        let legacy = legacyBookKey.map { store.bookmarks(for: $0).filter { chapterIDAtIndex($0.chapterIndex) == nil } } ?? []
+        let bookmarks = (store.bookmarks(for: bookKey) + legacy).sorted {
+            let lhs = resolveChapter?($0) ?? ($0.chapterID == nil ? $0.chapterIndex : Int.max)
+            let rhs = resolveChapter?($1) ?? ($1.chapterID == nil ? $1.chapterIndex : Int.max)
+            return (lhs, $0.chapterProgression) < (rhs, $1.chapterProgression)
+        }
+        return List {
+            if bookmarks.isEmpty {
+                CompatUnavailable("还没有书签", systemImage: "bookmark",
+                                  description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else {
+                Text("下拉正文或章首即可新增书签 · 左滑删除")
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                ForEach(bookmarks) { bookmark in
+                    let resolvedIndex = resolveChapter?(bookmark) ?? (bookmark.chapterID == nil ? bookmark.chapterIndex : nil)
+                    Button {
+                        if let index = resolvedIndex {
+                            onJump(index, bookmark.chapterProgression)
+                        } else {
+                            saveError = "本机尚未包含或核对这个章节，请在章节同步与更新中核对或更新 EPUB。"
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(bookmark.chapterTitle ?? chapterTitle(bookmark.chapterIndex) ?? "第 \(bookmark.chapterIndex + 1) 章")
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(palette.brandGreen)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(FractionText.percent(bookmark.chapterProgression))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.muted)
+                            }
+                            if bookmark.chapterID != nil, resolvedIndex == nil {
+                                Text("本机章节未下载或未核对")
+                                    .font(.footnote)
+                                    .foregroundStyle(NoveliaStyle.warning)
+                            }
+                            if !bookmark.snippet.isEmpty {
+                                Text(bookmark.snippet)
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.ink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Text(bookmark.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                        .overlay(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium).strokeBorder(palette.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 5)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            do { try store.remove(bookmark.id) } catch { saveError = "未能保存删除操作，请重试。" }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .compatScrollContentBackgroundHidden()
+        .background(palette.paper)
+        .alert("书签保存失败", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("好", role: .cancel) { saveError = nil }
+        } message: { Text(saveError ?? "") }
     }
 }
 
@@ -299,13 +471,25 @@ struct ReaderIssueMarkSection: View {
     @State private var isShowingConfirmation = false
 
     var body: some View {
-        Section {
-            Button("标记问题", systemImage: "exclamationmark.bubble") {
-                mark()
-                isShowingConfirmation = true
+        VStack(alignment: .leading, spacing: 10) {
+            MeCardSection(title: "问题排查") {
+                Button {
+                    NoveliaHaptics.light()
+                    mark()
+                    isShowingConfirmation = true
+                } label: {
+                    MeNavigationRow(
+                        title: "标记问题",
+                        subtitle: "记录此刻的阅读位置到诊断日志",
+                        systemImage: "exclamationmark.bubble",
+                        iconTint: NoveliaStyle.warning,
+                        showsChevron: false
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("标记问题")
             }
-        } footer: {
-            Text("遇到跳页、漏字等问题时点一下，会在诊断日志中记录此刻的阅读位置；之后可在“我的 → 导出应用日志”中分享。")
+            MeSectionFooter(text: "遇到跳页、漏字等问题时点一下，会在诊断日志中记录此刻的阅读位置；之后可在“我的 → 导出应用日志”中分享。")
         }
         .alert("已标记", isPresented: $isShowingConfirmation) {
             Button("好", role: .cancel) {}

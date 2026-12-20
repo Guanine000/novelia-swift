@@ -820,11 +820,16 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         Task { _ = await navigator?.goBackward(options: .animated) }
     }
 
-    func jump(to item: ReadiumTOCItem) {
-        if afterCurlRestores({ [weak self] in self?.jump(to: item) }) { return }
-        rememberReadingPoint()
+    func jump(to item: ReadiumTOCItem, onJump: @escaping () -> Void = {}) {
+        if afterCurlRestores({ [weak self] in self?.jump(to: item, onJump: onJump) }) { return }
+        guard let navigator else { return }
+        let origin = navigator.currentLocation ?? locator
         markNavigation("navigate")
-        Task { _ = await navigator?.go(to: item.link) }
+        Task {
+            guard await navigator.go(to: item.link), self.navigator === navigator, let origin else { return }
+            readingReturnPoint = origin
+            onJump()
+        }
     }
 
     /// 宿主在尺寸过渡前保留已提交位置；Readium 重排中的临时章首回报不参与进度保存。

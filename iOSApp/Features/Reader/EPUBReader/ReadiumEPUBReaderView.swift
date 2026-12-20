@@ -36,6 +36,7 @@ private struct ReadiumEPUBReaderViewContent: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showChrome = true
     @State private var isShowingTOC = false
+    @State private var tocReturnID: UUID?
     /// 目录诊断说明默认隐藏，在设置里打开调试选项后才显示。
     @AppStorage(ReaderDebugOptions.showsTOCDiagnosticsKey) private var showsTOCDiagnostics = false
     /// 目录中已展开的分组（条目序号）；每次打开目录时重置为只展开当前章节所在分组。
@@ -45,12 +46,12 @@ private struct ReadiumEPUBReaderViewContent: View {
     @State private var isShowingStyle = false
     @State private var isShowingSpeech = false
     @State private var isShowingBookmarks = false
-    @State private var isShowingAnnotations = false
-    @State private var bookmarksTab = ReaderBookmarksSearchSheet.Tab.bookmarks
+    @State private var bookmarksTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var draftStyle = EPUBReaderStyle()
     @AppStorage(SettingsKey.readerBookBackgroundFollow) private var bookBackgroundFollow = ReaderBookBackgroundFollow.default.rawValue
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
     @State private var batteryLevel: Float = -1
     @State private var wasBatteryMonitoringEnabled = false
     let bookURL: URL?
@@ -123,6 +124,12 @@ private struct ReadiumEPUBReaderViewContent: View {
                         }
                         .background(.regularMaterial)
                     }
+                    if model.readingReturnPoint != nil {
+                        ReaderTOCReturnButton(jumpID: $tocReturnID) {
+                            model.returnToReading()
+                        }
+                        .environment(\.colorScheme, settings.appearance.preferredColorScheme ?? colorScheme)
+                    }
                     bottomBar
                 }
             }
@@ -186,7 +193,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.speech.isActive && !isShowingTOC && !isShowingStyle
-                && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech && model.activeNote == nil,
+                && !isShowingBookmarks && !isShowingSpeech && model.activeNote == nil,
             libraryBookKey: statisticsBook?.id))
         .onAppear {
             if speechHandoff?.openRequest == nil { speechHandoff?.release() }
@@ -230,20 +237,10 @@ private struct ReadiumEPUBReaderViewContent: View {
             Button("好") { model.curlError = nil }
         } message: { Text(model.curlError ?? "") }
         .onValueChange(of: settings.fontSize) { _, _ in model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
-        .sheet(isPresented: $isShowingAnnotations) {
-            if let key = model.bookmarkKey ?? settings.activeBookID {
-                ReaderAnnotationsSheet(store: settings.annotations, bookKey: key,
-                                       bookTitle: model.bookTitle.isEmpty ? "阅读" : model.bookTitle,
-                                       chapterTitle: { model.chapterTitle($0) },
-                                       onJump: { annotation in
-                                           isShowingAnnotations = false
-                                           model.jump(to: annotation)
-                                       })
-            }
-        }
         .onValueChange(of: settings.projectionRevision) { _, _ in model.reloadBookPreferences(url: bookURL) }
         .onValueChange(of: settings.appearanceRaw) { _, _ in model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
         .onValueChange(of: backgrounds.revision) { _, _ in model.refreshBackground() }
+        .onValueChange(of: appPaperStyleRaw) { _, _ in model.refreshBackground() }
         .onValueChange(of: bookBackgroundFollow) { _, _ in model.refreshPageBackgroundRule() }
         .onAppear { ReaderKeepScreenOn.activate() }
         .onDisappear { ReaderKeepScreenOn.deactivate() }
@@ -261,11 +258,11 @@ private struct ReadiumEPUBReaderViewContent: View {
             }
         }
         // 全书资源诊断只在用户实际查看诊断目录时运行，不能与首屏 WebKit 排版竞争。
-        .task(id: model.status == .ready && showsTOCDiagnostics && isShowingTOC) {
-            guard model.status == .ready, showsTOCDiagnostics, isShowingTOC else { return }
+        .task(id: model.status == .ready && showsTOCDiagnostics && isShowingTOC && tocTab == .contents) {
+            guard model.status == .ready, showsTOCDiagnostics, isShowingTOC, tocTab == .contents else { return }
             await model.scanBookDiagnostics()
         }
-        .sheet(isPresented: $isShowingTOC) { tocSheet.keyboardDismissible() }
+        .readerSideDrawer(isPresented: $isShowingTOC, isDark: model.isDarkMode) { tocSheet }
         .modifier(ReaderImagePresenter(library: model.imageLibrary, chapterTitle: { model.imageChapterTitle($0) },
                                        onJump: { model.jump(toImage: $0) }))
         .sheet(item: $model.remoteIllustration) { presentation in
@@ -328,19 +325,19 @@ private struct ReadiumEPUBReaderViewContent: View {
     // MARK: 顶栏
 
     private var keyboardEnabled: Bool {
-        !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations
+        !isShowingTOC && !isShowingStyle && !isShowingBookmarks
             && !isShowingSpeech && model.activeNote == nil && model.activeAnnotation == nil
     }
     private var keyboardActions: [PageKeyAction] {
         var actions = readerKeyboardActions(search: { bookmarksTab = .search; isShowingBookmarks = true },
-            contents: { isShowingTOC = true }, settings: { draftStyle = model.style; isShowingStyle = true },
+            contents: { model.isTOCDiagnosticsExpanded = false; tocTab = .contents; isShowingTOC = true }, settings: { draftStyle = model.style; isShowingStyle = true },
             close: { if let readerCloseAction { readerCloseAction() } else { dismiss() } })
         if model.status == .ready {
             actions += PageKeyAction.pages(previous: { model.speech.suspendFollow(true); model.goBackward() }, next: { model.speech.suspendFollow(true); model.goForward() })
             let currentChapter = model.currentPageRange?.chapter ?? 0
             actions += readerExtendedKeyboardActions(
-                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
-                annotations: model.bookmarkKey != nil ? { isShowingAnnotations = true } : nil,
+                bookmarks: { tocTab = .bookmarks; isShowingTOC = true },
+                annotations: model.bookmarkKey != nil ? { tocTab = .annotations; isShowingTOC = true } : nil,
                 speech: { isShowingSpeech = true },
                 previousChapter: model.chapterCount > 1 ? { model.speech.suspendFollow(true); model.jump(toChapter: max(0, currentChapter - 1), progression: 0) } : nil,
                 nextChapter: model.chapterCount > 1 ? { model.speech.suspendFollow(true); model.jump(toChapter: min(model.chapterCount - 1, currentChapter + 1), progression: 0) } : nil,
@@ -377,10 +374,16 @@ private struct ReadiumEPUBReaderViewContent: View {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
                 if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
-                Button("书内搜索") { bookmarksTab = .search; isShowingBookmarks = true }
+                Button {
+                    bookmarksTab = .search; isShowingBookmarks = true
+                } label: {
+                    Label("书内搜索", systemImage: "magnifyingglass")
+                }
+                .accessibilityLabel("书内搜索")
                 if model.bookmarkKey != nil {
                     Button {
-                        isShowingAnnotations = true
+                        tocTab = .annotations
+                        isShowingTOC = true
                     } label: {
                         Label("摘录与笔记", systemImage: "highlighter")
                     }
@@ -398,7 +401,13 @@ private struct ReadiumEPUBReaderViewContent: View {
                     .disabled(model.status != .ready)
                 }
                 if model.readingReturnPoint != nil {
-                    Button("回到刚才阅读处") { model.returnToReading() }
+                    Button {
+                        tocReturnID = nil
+                        model.returnToReading()
+                    } label: {
+                        Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
+                    }
+                    .accessibilityLabel("回到刚才阅读处")
                 }
             }
         )
@@ -415,17 +424,6 @@ private struct ReadiumEPUBReaderViewContent: View {
 
     // MARK: 底栏
 
-    private func locateCurrentChapter(_ proxy: ScrollViewProxy) {
-        if let current = model.currentTOCIndex,
-           let index = model.toc.firstIndex(where: { $0.id == current }) {
-            tocExpanded = Set(TOCOutline.ancestors(of: index, levels: model.toc.map(\.level)))
-            // 等展开后的行进入列表再定位。
-            DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
-        } else {
-            tocExpanded = []
-        }
-    }
-
     private var bottomBar: some View {
         ReaderBottomBarShell(
             showChrome: showChrome,
@@ -434,7 +432,7 @@ private struct ReadiumEPUBReaderViewContent: View {
             readingTime: AnyView(ReaderRemainingTimeView(store: settings.remainingTime,
                 source: model.localTimeSource, point: model.readingTimePoint, mode: "paged|" + settings.projection.identity,
                 active: model.status == .ready && model.viewportRestoration == nil && !isScrubbing && !model.speech.isActive
-                    && !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingAnnotations && !isShowingSpeech
+                    && !isShowingTOC && !isShowingStyle && !isShowingBookmarks && !isShowingSpeech
                     && model.activeNote == nil, isListening: model.speech.isActive))
         ) {
             let index = model.currentPageRange?.chapter ?? 0
@@ -444,7 +442,7 @@ private struct ReadiumEPUBReaderViewContent: View {
                 chapterButton(index + 1, forward: true)
             }
             ReaderActionBar(contents: { model.isTOCDiagnosticsExpanded = false; tocTab = .contents; isShowingTOC = true },
-                bookmarks: { bookmarksTab = .bookmarks; isShowingBookmarks = true },
+                bookmarks: { tocTab = .bookmarks; isShowingTOC = true },
                 speech: { model.prepareSpeech(); isShowingSpeech = true },
                 settings: { draftStyle = model.style; isShowingStyle = true })
                 .disabled(model.status != .ready)
@@ -500,105 +498,181 @@ private struct ReadiumEPUBReaderViewContent: View {
         "全书 \(FractionText.percent(isScrubbing ? scrubProgress : model.overallProgress))"
     }
 
-    // MARK: 目录
+    // MARK: 统一阅读抽屉（方案 B）
 
-    private var tocSheet: some View {
-        CompatNavigationStack {
-            Group {
-                if tocTab == .images, model.imageLibrary.isAvailable {
-                    ReaderImageGallery(library: model.imageLibrary, chapterTitle: { model.imageChapterTitle($0) }) { entry in
-                        isShowingTOC = false
-                        model.jump(toImage: entry)
-                    }
-                } else {
-                    tocList
-                }
-            }
-            .navigationTitle("目录")
-            .navigationBarTitleDisplayMode(.inline)
-            .modifier(ReaderTOCNavigationToolbar(
-                showsImageTabs: model.imageLibrary.isAvailable,
-                levels: model.toc.map(\.level),
-                tocTab: $tocTab,
-                expanded: $tocExpanded,
-                onClose: { isShowingTOC = false }
-            ))
-        }
-        .compatPresentationDetents(.medium, .large)
-
+    private var drawerTabs: [ReaderTOCTab] {
+        var tabs: [ReaderTOCTab] = [.contents, .bookmarks]
+        if model.bookmarkKey != nil { tabs.append(.annotations) }
+        if model.imageLibrary.isAvailable { tabs.append(.images) }
+        return tabs
     }
 
-    private var tocList: some View {
-        ScrollViewReader { proxy in
-            List {
+    private var drawerTabCounts: [ReaderTOCTab: Int] {
+        var counts: [ReaderTOCTab: Int] = [:]
+        if let novel = textBook?.onlineNovel {
+            let json = settings.defaults.string(forKey: SettingsKey.bookmarks(novelID: novel.id)) ?? "[]"
+            if let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) {
+                counts[.bookmarks] = ids.count
+            }
+        } else if let key = model.bookmarkKey ?? settings.activeBookID {
+            let legacy = model.legacyBookmarkKey.map { settings.bookmarks.bookmarks(for: $0).filter { model.webChapterID($0.chapterIndex) == nil } } ?? []
+            counts[.bookmarks] = settings.bookmarks.bookmarks(for: key).count + legacy.count
+        }
+        if let key = model.bookmarkKey ?? settings.activeBookID {
+            counts[.annotations] = settings.annotations.annotations(for: key).count
+        }
+        if let images = model.imageLibrary.images {
+            counts[.images] = images.count
+        }
+        return counts
+    }
+
+    private var tocSheet: some View {
+        let palette = ReaderPaperPalette(isDark: model.isDarkMode)
+        let tocEntries = model.toc
+        let levels = tocEntries.map(\.level)
+        let hasChildrenFlags = TOCOutline.hasChildren(levels: levels)
+        let leafCounts = TOCOutline.leafDescendantCounts(levels: levels)
+        let totalChapterCount = max(tocEntries.indices.filter { !hasChildrenFlags[$0] }.count, tocEntries.isEmpty ? 0 : 1)
+        let currentItemID = model.currentTOCIndex
+        let currentEntryPos = currentItemID.flatMap { current in tocEntries.firstIndex(where: { $0.id == current }) }
+        let drawerItems: [ReaderTOCDrawerItem] = tocEntries.indices.map { index in
+            let item = tocEntries[index]
+            let isGroup = hasChildrenFlags[index]
+            let wordText = tocWordCounts?.entry(index)
+            let groupParts = [leafCounts[index] > 0 ? "\(leafCounts[index])章" : nil, wordText].compactMap { $0 }
+            let trailing: String? = isGroup
+                ? (groupParts.isEmpty ? nil : groupParts.joined(separator: " · "))
+                : wordText
+            return ReaderTOCDrawerItem(
+                id: item.id,
+                originalIndex: index,
+                title: item.title,
+                level: item.level,
+                trailingText: trailing,
+                isCurrent: currentItemID == item.id,
+                hasChildren: isGroup
+            )
+        }
+
+        return ReaderUnifiedDrawer(
+            bookTitle: model.bookTitle,
+            tabs: drawerTabs,
+            selection: $tocTab,
+            tabCounts: drawerTabCounts,
+            palette: palette,
+            onClose: { isShowingTOC = false },
+            contents: {
+                ReaderTOCPane(
+                    items: drawerItems,
+                    levels: levels,
+                    totalChapterCount: totalChapterCount,
+                    totalWords: tocWordCounts?.total,
+                    currentScrollID: currentItemID.map { AnyHashable($0) },
+                    currentEntryIndex: currentEntryPos,
+                    palette: palette,
+                    emptyTitle: "没有目录",
+                    emptyDescription: model.tocNotice ?? "本书未提供目录。",
+                    expanded: $tocExpanded,
+                    onSelect: { index in
+                        guard tocEntries.indices.contains(index) else { return }
+                        isShowingTOC = false
+                        model.jump(to: tocEntries[index]) {
+                            tocReturnID = UUID()
+                        }
+                    }
+                ) {
+                    VStack(spacing: 0) {
 #if DEBUG
-                if model.validatesPagination {
-                    Text(model.diagnosticsComplete ? "done" : (model.isScanningDiagnostics ? "scanning" : "idle"))
-                        .accessibilityIdentifier("readium-validation-toc-diagnostics")
-                        .font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
-                }
+                        if model.validatesPagination {
+                            Text(model.diagnosticsComplete ? "done" : (model.isScanningDiagnostics ? "scanning" : "idle"))
+                                .accessibilityIdentifier("readium-validation-toc-diagnostics")
+                                .font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
+                        }
 #endif
-                if showsTOCDiagnostics, !model.tocDiagnosticMessages.isEmpty {
-                Section {
-                    DisclosureGroup(isExpanded: $model.isTOCDiagnosticsExpanded) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(Array(model.tocDiagnosticMessages.enumerated()), id: \.offset) { _, message in
-                                Text(message)
+                        if showsTOCDiagnostics, !model.tocDiagnosticMessages.isEmpty {
+                            DisclosureGroup(isExpanded: $model.isTOCDiagnosticsExpanded) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(Array(model.tocDiagnosticMessages.enumerated()), id: \.offset) { _, message in
+                                        Text(message)
+                                            .font(.footnote)
+                                            .foregroundStyle(palette.muted)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                .padding(.top, 6)
+                            } label: {
+                                Label("目录诊断说明（\(model.tocDiagnosticMessages.count)）", systemImage: "info.circle")
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
+                                    .foregroundStyle(palette.muted)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(palette.paper)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(palette.hairline).frame(height: 0.5)
                             }
                         }
-                        .padding(.vertical, 4)
-                    } label: {
-                        Label("目录诊断说明（\(model.tocDiagnosticMessages.count)）", systemImage: "info.circle")
-                            .font(.footnote)
                     }
                 }
+                .task {
+                    if tocWordCounts == nil { tocWordCounts = await model.tocWordCounts() }
                 }
-                if let tocWordCounts, !model.toc.isEmpty {
-                    ReaderTOCWordCountHeader(total: tocWordCounts.total)
-                }
-                if model.toc.isEmpty {
-                    CompatUnavailable("没有目录", systemImage: "list.bullet.rectangle",
-                                           description: Text(model.tocNotice ?? "本书未提供目录。"))
-                }
-                let levels = model.toc.map(\.level)
-                let hasChildren = TOCOutline.hasChildren(levels: levels)
-                ForEach(TOCOutline.visibleIndices(levels: levels, expanded: tocExpanded), id: \.self) { index in
-                    let item = model.toc[index]
-                    ReaderTOCRow(title: item.title, level: item.level,
-                                 subtitle: tocWordCounts?.entry(index),
-                                 isCurrent: model.currentTOCIndex == item.id,
-                                 hasChildren: hasChildren[index],
-                                 isExpanded: tocExpanded.contains(index),
-                                 showsDisclosureColumn: hasChildren.contains(true),
-                                 toggle: {
-                                     withAnimation(.easeInOut(duration: 0.2)) {
-                                         if tocExpanded.contains(index) { tocExpanded.remove(index) } else { tocExpanded.insert(index) }
-                                     }
-                                 }) {
+            },
+            bookmarks: {
+                if let novel = textBook?.onlineNovel {
+                    OnlineBookmarksDrawerPane(novel: novel, palette: palette) { index in
                         isShowingTOC = false
-                        model.jump(to: item)
+                        model.jump(toChapter: index, progression: 0)
                     }
-                    .id(item.id)
+                } else if let key = model.bookmarkKey ?? settings.activeBookID {
+                    ReaderBookmarksDrawerPane(
+                        store: settings.bookmarks,
+                        bookKey: key,
+                        chapterTitle: { model.chapterTitle($0) },
+                        palette: palette,
+                        legacyBookKey: model.legacyBookmarkKey,
+                        chapterIDAtIndex: { model.webChapterID($0) },
+                        resolveChapter: { model.bookmarkIndex($0) }
+                    ) { chapter, progression in
+                        isShowingTOC = false
+                        model.jump(toChapter: chapter, progression: progression)
+                    }
                 }
+            },
+            annotations: {
+                if let key = model.bookmarkKey ?? settings.activeBookID {
+                    ReaderAnnotationsDrawerPane(
+                        store: settings.annotations,
+                        bookKey: key,
+                        bookTitle: model.bookTitle.isEmpty ? "阅读" : model.bookTitle,
+                        chapterTitle: { model.chapterTitle($0) },
+                        palette: palette
+                    ) { annotation in
+                        isShowingTOC = false
+                        model.jump(to: annotation)
+                    }
+                }
+            },
+            images: {
+                ReaderImageGallery(
+                    library: model.imageLibrary,
+                    chapterTitle: { model.imageChapterTitle($0) },
+                    onJump: { entry in
+                        isShowingTOC = false
+                        model.jump(toImage: entry)
+                    },
+                    palette: palette
+                )
             }
-            .task {
-                if tocWordCounts == nil { tocWordCounts = await model.tocWordCounts() }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button("定位当前章") { locateCurrentChapter(proxy) }
-                    .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
-            }
-            .onAppear { locateCurrentChapter(proxy) }
-        }
+        )
     }
 
     // MARK: 阅读设置
 
     private var styleSheet: some View {
         ReaderStyleSheet(draftStyle: $draftStyle,
+                         appliedStyle: model.style,
                          canApply: model.status == .ready && !model.curlBusy,
                          onApply: {
                              model.applyStyle(draftStyle)

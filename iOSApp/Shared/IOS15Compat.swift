@@ -105,6 +105,18 @@ extension View {
         }
     }
 
+    /// iOS 16 起为导航栏设置与纸面一致的可见背景色，iOS 15 保持默认外观。
+    @ViewBuilder
+    func compatNavigationBarPaperBackground(_ color: Color) -> some View {
+        if #available(iOS 16, *) {
+            self
+                .toolbarBackground(color, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder
     func compatScrollContentBackgroundHidden() -> some View {
         if #available(iOS 16, *) {

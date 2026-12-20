@@ -33,7 +33,9 @@ enum ReaderAppearance: String, CaseIterable, Identifiable {
     }
 
     func background(system scheme: ColorScheme) -> Color {
-        isDark(system: scheme) ? Color(red: 0.08, green: 0.08, blue: 0.09) : NoveliaStyle.paper
+        isDark(system: scheme)
+            ? Color(red: 0.08, green: 0.08, blue: 0.09)
+            : AppPaperStyle.from(storedValue: UserDefaults.standard.string(forKey: SettingsKey.appPaperStyle)).swatchColor
     }
 
     func card(system scheme: ColorScheme) -> Color {
@@ -65,6 +67,7 @@ struct ReaderView: View {
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
     @State private var illustrationViewer: IllustrationViewerPresentation?
     @AppStorage private var savedChapterIndex: Int
     @State private var loadedChapters: [String: NovelChapter] = [:]
@@ -73,12 +76,14 @@ struct ReaderView: View {
     @State private var retry = OnlineChapterRetry()
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
-    /// 章节目录改为半屏卡片，便于边看正文边跳章。
+    /// 章节目录与书签统一为半屏纸面抽屉，便于边看正文边跳章。
     @State private var isShowingChapterDirectory = false
+    @State private var drawerTab = ReaderTOCTab.contents
     @State private var isShowingSearch = false
     @State private var chapterAtTop = false
     @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
+    @State private var tocReturnID: UUID?
     @State private var readingReturnPoint: ScrollReadingReturnPoint?
     @State private var visibleAnchor: String?
     @State private var manualScrollKey: String?
@@ -128,6 +133,15 @@ struct ReaderView: View {
             foldIllustrations: foldIllustrations,
             projectionRevision: settings.projectionRevision
         )
+    }
+
+    private func returnToReading() {
+        guard let point = readingReturnPoint else { return }
+        tocReturnID = nil
+        selectedSearchHit = nil
+        returnAnchor = point.anchor
+        chapterIndex = point.chapter
+        readingReturnPoint = nil
     }
 
     var body: some View {
@@ -258,9 +272,14 @@ struct ReaderView: View {
             .modifier(ReaderPullBookmark(online: novel, key: nil,
                 page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
                 snippet: { "" }))
+            .overlay(alignment: .bottomLeading) {
+                if readingReturnPoint != nil {
+                    ReaderTOCReturnButton(jumpID: $tocReturnID, action: returnToReading)
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ReaderActionBar(contents: { isShowingChapterDirectory = true },
-                    bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                ReaderActionBar(contents: { drawerTab = .contents; isShowingChapterDirectory = true },
+                    bookmarks: { drawerTab = .bookmarks; isShowingChapterDirectory = true },
                     speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
                     .padding(.vertical, 4).background(.regularMaterial)
             }
@@ -268,13 +287,13 @@ struct ReaderView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in beginManualScroll() })
             .pageKeyboardActions(enabled: !isShowingSearch && !isShowingChapterDirectory && !isShowingSpeech
                 && !isShowingKeyboardSettings,
-                readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { isShowingChapterDirectory = true },
+                readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { drawerTab = .contents; isShowingChapterDirectory = true },
                     settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
                 + PageKeyAction.scrollPages(onManualScroll: { beginManualScroll() })
                 + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in changeChapter(by: -1) }),
                    .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in changeChapter(by: 1) })]
                 + readerExtendedKeyboardActions(
-                    bookmarks: { searchTab = .bookmarks; isShowingSearch = true },
+                    bookmarks: { drawerTab = .bookmarks; isShowingChapterDirectory = true },
                     speech: { isShowingSpeech = true },
                     previousChapter: { changeChapter(by: -1) },
                     nextChapter: { changeChapter(by: 1) },
@@ -319,6 +338,7 @@ struct ReaderView: View {
                 onlineSession.handleScrollChapterChanged(chapter: target) {
                     settings.recordWebPosition(id: novel.id, chapterIndex: newIndex)
                 }
+                guard returnAnchor == nil else { return }
                 withAnimation(.easeInOut(duration: 0.2)) {
                     proxy.scrollTo(novel.chapters[newIndex].id, anchor: .top)
                 }
@@ -355,18 +375,30 @@ struct ReaderView: View {
         .toolbar {
                 ToolbarItem(placement: .compatTopBarTrailing) {
                     Menu {
-                    Button("书内搜索") { searchTab = .search; isShowingSearch = true }
-                    if let point = readingReturnPoint {
-                        Button("回到刚才阅读处") {
-                            selectedSearchHit = nil; chapterIndex = point.chapter; returnAnchor = point.anchor; readingReturnPoint = nil
+                    Button {
+                        searchTab = .search; isShowingSearch = true
+                    } label: {
+                        Label("书内搜索", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityLabel("书内搜索")
+                    if readingReturnPoint != nil {
+                        Button {
+                            returnToReading()
+                        } label: {
+                            Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
                         }
+                        .accessibilityLabel("回到刚才阅读处")
                     }
                     NavigationLink {
                         NovelDetailView(novel: novel)
                     } label: {
                         Label("书籍主页", systemImage: "book.closed")
                     }
-                    NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) }
+                    NavigationLink {
+                        OfflineChapterManagementView(novel: novel)
+                    } label: {
+                        Label("离线章节", systemImage: "arrow.down.circle")
+                    }
 
                     } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("阅读菜单")
@@ -435,12 +467,15 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings(online: true) }
-        .sheet(isPresented: $isShowingChapterDirectory) {
+        .readerSideDrawer(isPresented: $isShowingChapterDirectory, isDark: appearance.isDark(system: systemColorScheme)) {
             ChapterDirectoryView(novel: novel, selectedIndex: Binding(get: { chapterIndex }, set: { index in
-                if index != chapterIndex, readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
+                guard index != chapterIndex else { return }
+                if drawerTab == .contents || readingReturnPoint == nil {
+                    readingReturnPoint = .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
+                }
+                if drawerTab == .contents { tocReturnID = UUID() }
                 chapterIndex = index
-            }), appearance: appearance)
-                .keyboardDismissible()
+            }), initialTab: $drawerTab, appearance: appearance, onClose: { isShowingChapterDirectory = false })
         }
         .sheet(item: $illustrationViewer) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
@@ -706,75 +741,76 @@ private struct ChapterDirectoryView: View {
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var auth: AccountAuthStore
     @State private var cachedIDs = Set<String>()
-    @State private var query = ""
-    @State private var isReversed = false
-    @Environment(\.dismiss) private var dismiss
+    @State private var expanded = Set<Int>()
     @Environment(\.colorScheme) private var systemColorScheme
     let novel: Novel
     @Binding var selectedIndex: Int
+    @Binding var initialTab: ReaderTOCTab
     let appearance: ReaderAppearance
+    // 通过外层绑定收起抽屉，直接 dismiss 会让下一次打开时绑定仍为 true。
+    let onClose: () -> Void
 
-    /// 搜索过滤后的章节；倒序只影响显示顺序，跳转仍用原始序号。
-    private var rows: [(index: Int, chapter: NovelChapter)] {
-        let all = novel.chapters.enumerated().map { (index: $0.offset, chapter: $0.element) }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = trimmed.isEmpty ? all : all.filter { $0.chapter.title.localizedCaseInsensitiveContains(trimmed) }
-        return isReversed ? Array(filtered.reversed()) : filtered
+    private var bookmarkCount: Int {
+        let json = settings.defaults.string(forKey: SettingsKey.bookmarks(novelID: novel.id)) ?? "[]"
+        return ((try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []).count
     }
 
     var body: some View {
-        let rows = self.rows
-        CompatNavigationStack {
-            ScrollViewReader { proxy in
-                List(rows, id: \.chapter.id) { row in
-                    let chapter = row.chapter
-                    let tocSubtitle = [
-                        chapter.formattedUpdateDate,
-                        cachedIDs.contains(chapter.id) ? "已缓存，可离线阅读" : nil
-                    ].compactMap { $0 }.joined(separator: " · ")
-                    ReaderTOCRow(title: chapter.title, level: 0,
-                                 subtitle: tocSubtitle.isEmpty ? nil : tocSubtitle,
-                                 isCurrent: row.index == selectedIndex,
-                                 showsDisclosureColumn: false,
-                                 titleColor: appearance.primaryText(system: systemColorScheme)) {
-                        selectedIndex = row.index
-                        dismiss()
-                    }
-                    .listRowBackground(appearance.card(system: systemColorScheme))
-                }
-                .compatScrollContentBackgroundHidden()
-                .background(appearance.background(system: systemColorScheme).ignoresSafeArea())
-                .task(id: selectedIndex) {
-                    guard novel.chapters.indices.contains(selectedIndex) else { return }
-                    let chapterID = novel.chapters[selectedIndex].id
-                    // 等待新打开的 List 完成首次布局，再定位惰性加载的行。
-                    do { try await Task.sleep(nanoseconds: 100_000_000) }
-                    catch { return }
-                    guard !Task.isCancelled else { return }
-                    proxy.scrollTo(chapterID, anchor: .center)
-                }
-                .task { cachedIDs = await settings.offlineChapters.cachedChapterIDs(bookID: novel.id, account: auth.offlineAccountScope) }
-                .navigationTitle("章节目录")
-                .navigationBarTitleDisplayMode(.inline)
-                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节标题")
-                .toolbar {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("定位当前章") {
-                            query = ""
-                            guard novel.chapters.indices.contains(selectedIndex) else { return }
-                            DispatchQueue.main.async { proxy.scrollTo(novel.chapters[selectedIndex].id, anchor: .center) }
-                        }
-                    }
-                    ToolbarItem(placement: .compatTopBarLeading) {
-                        Button(isReversed ? "正序" : "倒序") { isReversed.toggle() }
-                            .accessibilityLabel(isReversed ? "切换为从第一章开始" : "切换为从最后一章开始")
-                    }
-                    ToolbarItem(placement: .compatTopBarTrailing) {
-                        Button("完成") { dismiss() }
-                    }
-                }
-            }
+        let palette = ReaderPaperPalette(isDark: appearance.isDark(system: systemColorScheme))
+        let levels = [Int](repeating: 0, count: novel.chapters.count)
+        let drawerItems: [ReaderTOCDrawerItem] = novel.chapters.indices.map { index in
+            let chapter = novel.chapters[index]
+            let isCached = cachedIDs.contains(chapter.id)
+            return ReaderTOCDrawerItem(
+                id: chapter.id,
+                originalIndex: index,
+                title: chapter.title,
+                level: 0,
+                subtitle: chapter.formattedUpdateDate,
+                isCached: isCached,
+                isCurrent: index == selectedIndex
+            )
         }
+        let currentID: AnyHashable? = novel.chapters.indices.contains(selectedIndex) ? AnyHashable(novel.chapters[selectedIndex].id) : nil
+        return ReaderUnifiedDrawer(
+            bookTitle: novel.title,
+            tabs: [.contents, .bookmarks],
+            selection: $initialTab,
+            tabCounts: [.bookmarks: bookmarkCount],
+            palette: palette,
+            onClose: onClose,
+            contents: {
+                ReaderTOCPane(
+                    items: drawerItems,
+                    levels: levels,
+                    totalChapterCount: novel.chapters.count,
+                    cachedCount: cachedIDs.count,
+                    currentScrollID: currentID,
+                    currentEntryIndex: novel.chapters.indices.contains(selectedIndex) ? selectedIndex : nil,
+                    palette: palette,
+                    emptyTitle: "没有目录",
+                    emptyDescription: "当前作品暂无可阅读的章节。",
+                    expanded: $expanded,
+                    onSelect: { index in
+                        selectedIndex = index
+                        onClose()
+                    }
+                ) {
+                    EmptyView()
+                }
+                .task {
+                    cachedIDs = await settings.offlineChapters.cachedChapterIDs(bookID: novel.id, account: auth.offlineAccountScope)
+                }
+            },
+            bookmarks: {
+                OnlineBookmarksDrawerPane(novel: novel, palette: palette) { index in
+                    selectedIndex = index
+                    onClose()
+                }
+            },
+            annotations: { EmptyView() },
+            images: { EmptyView() }
+        )
     }
 }
 
@@ -1117,6 +1153,7 @@ private struct OnlinePagedReader: View {
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var foldIllustrations = false
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
     @AppStorage private var savedChapterIndex: Int
 
     init(

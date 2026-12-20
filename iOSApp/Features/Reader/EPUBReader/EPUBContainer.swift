@@ -154,6 +154,85 @@ enum TOCOutline {
         }
         return result
     }
+
+    /// 统计每个分组包含的叶子章节数；无子项条目返回 0。
+    static func leafDescendantCounts(levels: [Int]) -> [Int] {
+        let childrenFlags = hasChildren(levels: levels)
+        return levels.indices.map { index in
+            guard childrenFlags[index] else { return 0 }
+            var count = 0
+            var cursor = index + 1
+            while cursor < levels.count && levels[cursor] > levels[index] {
+                if !childrenFlags[cursor] { count += 1 }
+                cursor += 1
+            }
+            return count
+        }
+    }
+
+    /// 计算目录当前应展示的条目下标：支持搜索保留祖先/展开命中分组，以及按树节点递归倒序。
+    static func displayIndices(titles: [String], levels: [Int], expanded: Set<Int>, query: String, reversed: Bool) -> [Int] {
+        let count = min(titles.count, levels.count)
+        guard count > 0 else { return [] }
+        let scopedLevels = Array(levels.prefix(count))
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let included: Set<Int>
+        if trimmed.isEmpty {
+            included = Set(visibleIndices(levels: scopedLevels, expanded: expanded))
+        } else {
+            let parentList = parents(levels: scopedLevels)
+            let childrenFlags = hasChildren(levels: scopedLevels)
+            var matched = Set<Int>()
+            for index in 0..<count where titles[index].localizedCaseInsensitiveContains(trimmed) {
+                matched.insert(index)
+                var current = parentList[index]
+                while let parent = current {
+                    matched.insert(parent)
+                    current = parentList[parent]
+                }
+                if childrenFlags[index] {
+                    var cursor = index + 1
+                    while cursor < count && scopedLevels[cursor] > scopedLevels[index] {
+                        matched.insert(cursor)
+                        cursor += 1
+                    }
+                }
+            }
+            included = matched
+        }
+
+        if !reversed {
+            return (0..<count).filter { included.contains($0) }
+        }
+
+        let parentList = parents(levels: scopedLevels)
+        var roots: [Int] = []
+        var childrenMap: [Int: [Int]] = [:]
+        for index in 0..<count {
+            if let parent = parentList[index] {
+                childrenMap[parent, default: []].append(index)
+            } else {
+                roots.append(index)
+            }
+        }
+
+        var ordered: [Int] = []
+        ordered.reserveCapacity(included.count)
+        func appendReversed(node: Int) {
+            guard included.contains(node) else { return }
+            ordered.append(node)
+            if let kids = childrenMap[node] {
+                for child in kids.reversed() {
+                    appendReversed(node: child)
+                }
+            }
+        }
+        for root in roots.reversed() {
+            appendReversed(node: root)
+        }
+        return ordered
+    }
 }
 
 struct EPUBSpineItem: Equatable {

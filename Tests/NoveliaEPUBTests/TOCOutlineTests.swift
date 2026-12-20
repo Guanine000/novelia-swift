@@ -64,4 +64,47 @@ final class TOCOutlineTests: XCTestCase {
         XCTAssertEqual(TOCOutline.ancestors(of: 4, levels: levels), [3, 1])
         XCTAssertEqual(TOCOutline.ancestors(of: 5, levels: levels), [])
     }
+
+    func testLeafDescendantCountsOnlyCountLeafChapters() {
+        // [封面, 第一卷, 第一章, 第二章, 第一节, 第二卷, 第三章]
+        let levels = [0, 0, 1, 1, 2, 0, 1]
+        XCTAssertEqual(TOCOutline.leafDescendantCounts(levels: levels), [0, 2, 0, 1, 0, 1, 0])
+    }
+
+    func testDisplayIndicesSearchKeepsAncestorsAndExpandsMatchedGroup() {
+        let titles = ["封面", "第一卷 雾港", "第一章 怀表", "第二章 灯塔", "第二卷 灰塔", "第三章 星盘"]
+        let levels = [0, 0, 1, 1, 0, 1]
+
+        // 无关键词按展开态过滤
+        XCTAssertEqual(
+            TOCOutline.displayIndices(titles: titles, levels: levels, expanded: [4], query: "   ", reversed: false),
+            [0, 1, 4, 5]
+        )
+        // 搜索子章保留所属卷头，忽略折叠状态
+        XCTAssertEqual(
+            TOCOutline.displayIndices(titles: titles, levels: levels, expanded: [], query: "灯塔", reversed: false),
+            [1, 3]
+        )
+        // 搜索卷名展开该卷全部后代
+        XCTAssertEqual(
+            TOCOutline.displayIndices(titles: titles, levels: levels, expanded: [], query: "第一卷", reversed: false),
+            [1, 2, 3]
+        )
+    }
+
+    func testDisplayIndicesReversedPreservesHierarchyAndReversesFlatList() {
+        let titles = ["封面", "第一卷", "第一章", "第二章", "第二卷", "第三章", "第四章"]
+        let levels = [0, 0, 1, 1, 0, 1, 1]
+        XCTAssertEqual(
+            TOCOutline.displayIndices(titles: titles, levels: levels, expanded: [1, 4], query: "", reversed: true),
+            [4, 6, 5, 1, 3, 2, 0]
+        )
+        // 扁平目录严格全表倒序
+        let flatTitles = ["A", "B", "C"]
+        let flatLevels = [0, 0, 0]
+        XCTAssertEqual(
+            TOCOutline.displayIndices(titles: flatTitles, levels: flatLevels, expanded: [], query: "", reversed: true),
+            [2, 1, 0]
+        )
+    }
 }

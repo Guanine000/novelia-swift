@@ -438,33 +438,64 @@ struct EPUBFontPicker: View {
                 EPUBImportedFontsView(selection: $selection,
                                            onDeleteImportedFamily: onDeleteImportedFamily)
             } label: {
-                Label("管理导入的字体", systemImage: "square.and.arrow.down")
+                HStack(spacing: 12) {
+                    MeIconBadge(systemImage: "square.and.arrow.down", tint: NoveliaStyle.brandGreen)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("管理导入的字体")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        Text("导入 TTF / OTF / TTC 自定义字体")
+                            .font(NoveliaStyle.fontCaption)
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                }
             }
+            .listRowBackground(NoveliaStyle.card)
             Button {
                 selection = nil
                 dismiss()
             } label: {
                 HStack {
                     Text("书籍默认")
+                        .foregroundStyle(NoveliaStyle.ink)
                     Spacer()
-                    if selection == nil { Image(systemName: "checkmark") }
+                    if selection == nil {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                    }
                 }
             }
+            .listRowBackground(NoveliaStyle.card)
             ForEach(families, id: \.self) { family in
+                let fontName = UIFont.fontNames(forFamilyName: family).first ?? family
                 Button {
                     selection = family
                     dismiss()
                 } label: {
-                    HStack {
+                    HStack(spacing: 10) {
                         Text(family)
-                            .font(.custom(UIFont.fontNames(forFamilyName: family).first ?? family, size: 17))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if selection == family { Image(systemName: "checkmark") }
+                            .font(.custom(fontName, size: 16))
+                            .foregroundStyle(NoveliaStyle.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text("永和九年 Aa")
+                            .font(.custom(fontName, size: 13))
+                            .foregroundStyle(NoveliaStyle.muted)
+                            .lineLimit(1)
+                        if selection == family {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(NoveliaStyle.brandGreen)
+                        }
                     }
                 }
+                .listRowBackground(NoveliaStyle.card)
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .compatNavigationBarPaperBackground(NoveliaStyle.paper)
         .navigationTitle("本机字体")
         .searchable(text: $query, prompt: "搜索字体")
     }
@@ -484,16 +515,24 @@ private struct EPUBImportedFontsView: View {
             Button {
                 isImportingFont = true
             } label: {
-                Label("从“文件”导入字体", systemImage: "plus")
+                HStack(spacing: 12) {
+                    MeIconBadge(systemImage: "plus", tint: NoveliaStyle.brandGreen)
+                    Text("从“文件”导入字体")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.ink)
+                }
             }
+            .listRowBackground(NoveliaStyle.card)
             if let importedFamily {
                 Text("已导入并选中：\(importedFamily)。返回阅读设置后点击“应用”生效。")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .listRowBackground(NoveliaStyle.card)
             }
             if fonts.isEmpty {
                 CompatUnavailable("尚未导入字体", systemImage: "textformat",
                                        description: Text("支持从“文件”导入 TTF、OTF、TTC 字体。"))
+                    .listRowBackground(NoveliaStyle.card)
             } else {
                 ForEach(fonts) { font in
                     HStack {
@@ -503,10 +542,18 @@ private struct EPUBImportedFontsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(font.family)
-                                    Text(font.format).font(.caption).foregroundStyle(.secondary)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(NoveliaStyle.ink)
+                                    Text(font.format)
+                                        .font(NoveliaStyle.fontCaption)
+                                        .foregroundStyle(NoveliaStyle.muted)
                                 }
                                 Spacer()
-                                if selection == font.family { Image(systemName: "checkmark") }
+                                if selection == font.family {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(NoveliaStyle.brandGreen)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
@@ -514,16 +561,21 @@ private struct EPUBImportedFontsView: View {
                             fontToDelete = font
                         } label: {
                             Image(systemName: "trash")
+                                .foregroundStyle(NoveliaStyle.danger)
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("删除 \(font.family)")
                     }
+                    .listRowBackground(NoveliaStyle.card)
                     .swipeActions {
                         Button("删除", role: .destructive) { fontToDelete = font }
                     }
                 }
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .compatNavigationBarPaperBackground(NoveliaStyle.paper)
         .navigationTitle("导入的字体")
         .onAppear { reload() }
         .sheet(isPresented: $isImportingFont) {
@@ -685,89 +737,6 @@ struct EPUBReaderHost: View {
                     #endif
                 }
             }
-        }
-    }
-}
-
-
-// MARK: - 可折叠目录（YueduCoreText 与 Readium 阅读器共用）
-
-/// 目录顶部的全书字数（口径见 `BookWordCount`）。
-struct ReaderTOCWordCountHeader: View {
-    let total: Int
-
-    var body: some View {
-        Text("全书 \(BookWordCount.format(total))")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("全书字数 \(BookWordCount.format(total))")
-    }
-}
-
-/// 目录面板的导航栏按钮。iOS 16 及以上按条件插入项目；
-/// iOS 15 的 `ToolbarContentBuilder` 不能生成 `Optional`，改成确定的按钮组合。
-struct ReaderTOCNavigationToolbar: ViewModifier {
-    let showsImageTabs: Bool
-    let levels: [Int]
-    @Binding var tocTab: ReaderTOCTab
-    @Binding var expanded: Set<Int>
-    let onClose: () -> Void
-
-    private var showsExpand: Bool {
-        (tocTab == .contents || !showsImageTabs) && levels.contains { $0 > 0 }
-    }
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 16, *) {
-            content.toolbar {
-                ToolbarItem(placement: .compatTopBarLeading) { Button("关闭", action: onClose) }
-                if showsImageTabs {
-                    ToolbarItem(placement: .principal) { ReaderTOCTabPicker(selection: $tocTab) }
-                }
-                if showsExpand {
-                    ToolbarItem(placement: .compatTopBarTrailing) {
-                        ReaderTOCExpandAllButton(levels: levels, expanded: $expanded)
-                    }
-                }
-            }
-        } else if showsImageTabs && showsExpand {
-            content.toolbar { closeButton; imageTabs; expandButton }
-        } else if showsImageTabs {
-            content.toolbar { closeButton; imageTabs }
-        } else if showsExpand {
-            content.toolbar { closeButton; expandButton }
-        } else {
-            content.toolbar { closeButton }
-        }
-    }
-
-    private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .compatTopBarLeading) { Button("关闭", action: onClose) }
-    }
-
-    private var imageTabs: some ToolbarContent {
-        ToolbarItem(placement: .principal) { ReaderTOCTabPicker(selection: $tocTab) }
-    }
-
-    private var expandButton: some ToolbarContent {
-        ToolbarItem(placement: .compatTopBarTrailing) {
-            ReaderTOCExpandAllButton(levels: levels, expanded: $expanded)
-        }
-    }
-}
-
-/// 目录右上角的「全部展开／全部折叠」。
-struct ReaderTOCExpandAllButton: View {
-    let levels: [Int]
-    @Binding var expanded: Set<Int>
-
-    var body: some View {
-        let flags = TOCOutline.hasChildren(levels: levels)
-        let groups = Set(levels.indices.filter { flags[$0] })
-        let allExpanded = !groups.isEmpty && groups.isSubset(of: expanded)
-        Button(allExpanded ? "全部折叠" : "全部展开") {
-            withAnimation(.easeInOut(duration: 0.2)) { expanded = allExpanded ? [] : groups }
         }
     }
 }

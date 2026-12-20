@@ -345,21 +345,30 @@ private struct ReaderActivityView: UIViewControllerRepresentable {
 
 // MARK: - 目录页“图片”网格
 
-/// 目录面板顶部的切换：章节目录或全书图片。
-enum ReaderTOCTab: Hashable {
-    case contents, images
-}
+/// 统一阅读抽屉顶部的标签：目录、书签、摘录与笔记、全书插图。
+enum ReaderTOCTab: Hashable, Identifiable {
+    case contents, bookmarks, annotations, images
 
-struct ReaderTOCTabPicker: View {
-    @Binding var selection: ReaderTOCTab
+    var id: Self { self }
 
-    var body: some View {
-        Picker("目录内容", selection: $selection) {
-            Text("目录").tag(ReaderTOCTab.contents)
-            Text("图片").tag(ReaderTOCTab.images)
+    /// 抽屉顶栏的紧凑标签名，避免窄屏标题挤压换行。
+    var tabTitle: String {
+        switch self {
+        case .contents: "目录"
+        case .bookmarks: "书签"
+        case .annotations: "摘录"
+        case .images: "插图"
         }
-        .pickerStyle(.segmented)
-        .frame(width: 160)
+    }
+
+    /// 导航栏标题，保持与原有书签/摘录页及 UI 回归断言一致。
+    var navigationTitle: String {
+        switch self {
+        case .contents: "目录"
+        case .bookmarks: "书签"
+        case .annotations: "摘录与笔记"
+        case .images: "插图"
+        }
     }
 }
 
@@ -369,6 +378,7 @@ struct ReaderImageGallery: View {
     let chapterTitle: (Int) -> String?
     /// 跳到图片位置：由目录面板关闭自身后执行。
     let onJump: (EPUBImageEntry) -> Void
+    var palette: ReaderPaperPalette? = nil
     @State private var presentation: ReaderImageLibrary.Presentation?
     @State private var usesLargeGrid = false
     @State private var fitsFullImage = false
@@ -389,7 +399,7 @@ struct ReaderImageGallery: View {
                         HStack(spacing: 10) {
                             Text("共 \(images.count) 张插图")
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette?.muted ?? .secondary)
                             Spacer()
                             Button {
                                 withAnimation(.easeInOut(duration: 0.15)) { fitsFullImage.toggle() }
@@ -397,9 +407,10 @@ struct ReaderImageGallery: View {
                                 Label(fitsFullImage ? "完整显示" : "裁切填满",
                                       systemImage: fitsFullImage ? "rectangle.arrowtriangle.2.inward" : "crop")
                                     .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette?.ink ?? .primary)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 5)
-                                    .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                                    .background(palette?.chipFill ?? Color(uiColor: .secondarySystemFill), in: Capsule())
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -407,8 +418,9 @@ struct ReaderImageGallery: View {
                             } label: {
                                 Image(systemName: usesLargeGrid ? "square.grid.3x3" : "square.grid.2x2")
                                     .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette?.ink ?? .primary)
                                     .frame(width: 28, height: 28)
-                                    .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                                    .background(palette?.chipFill ?? Color(uiColor: .secondarySystemFill), in: Circle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(usesLargeGrid ? "切换为三列缩略图" : "切换为两列大图")
@@ -441,6 +453,7 @@ struct ReaderImageGallery: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .background((palette?.paper ?? Color.clear).ignoresSafeArea())
         .task { await library.loadIfNeeded() }
         .fullScreenCover(item: $presentation) { presentation in
             ReaderImageViewer(library: library, presentation: presentation, chapterTitle: chapterTitle) { entry in

@@ -633,7 +633,7 @@ final class TapTests: XCTestCase {
   let list = app.buttons["摘录与笔记"].firstMatch
   XCTAssertTrue(list.waitForExistence(timeout: 5)); list.tap()
   XCTAssertTrue(app.navigationBars["摘录与笔记"].waitForExistence(timeout: 10))
-  app.buttons["完成"].firstMatch.tap()
+  app.buttons["关闭"].firstMatch.tap()
   let count = app.staticTexts["native-annotation-count"].firstMatch
   XCTAssertTrue(count.waitForExistence(timeout: 5))
   XCTAssertNotEqual(count.label, "0", "Highlight must render after returning from the list")
@@ -664,7 +664,7 @@ final class TapTests: XCTestCase {
   let list = app.buttons["摘录与笔记"].firstMatch
   XCTAssertTrue(list.waitForExistence(timeout: 5)); list.tap()
   XCTAssertTrue(app.navigationBars["摘录与笔记"].waitForExistence(timeout: 10))
-  app.buttons["完成"].firstMatch.tap()
+  app.buttons["关闭"].firstMatch.tap()
   let count = app.staticTexts["readium-annotation-count"].firstMatch
   XCTAssertTrue(count.waitForExistence(timeout: 10))
   XCTAssertNotEqual(count.label, "0", "Decoration must be applied after returning from the list")
@@ -1146,7 +1146,9 @@ final class TapTests: XCTestCase {
   app.buttons["应用"].firstMatch.tap()
   readerAction(app, "设置").tap()
   reveal(app.buttons["本书文字处理"].firstMatch, app: app); app.buttons["本书文字处理"].firstMatch.tap()
-  XCTAssertFalse(app.switches["本书使用独立样式"].exists)
+  XCTAssertTrue(app.navigationBars["本书文字处理"].waitForExistence(timeout: 10))
+  // SwiftUI 弹层背后的阅读设置仍可能出现在无障碍树中，需验证开关不能被操作。
+  XCTAssertFalse(scope.isHittable, "Underlying book style switch must not be actionable")
   let original = app.textFields["原词，例如人名"]; reveal(original, app: app); original.tap(); original.typeText("替代服务\n")
   app.textFields["替换为（可留空）"].typeText("本书替换\n")
   app.buttons["添加或更新"].tap(); app.buttons["应用"].firstMatch.tap()
@@ -1979,6 +1981,57 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(body.waitForExistence(timeout: 30))
   zeroExternalRequests(app)
  }
+ func checkTOCUndo(_ engine: String) {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
+  if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
+  if engine == "readium" { app.launchArguments.append("-architectureReadium") }
+  if engine == "txt" { app.launchArguments.append("-architectureTXT") }
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  if engine == "txt" {
+   app.buttons["书库"].firstMatch.tap()
+   let more = app.buttons["更多操作：架构验证TXT"].firstMatch
+   XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+   app.buttons["开始阅读"].firstMatch.tap()
+  } else {
+   openNovel(app)
+   let read = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "继续阅读")).firstMatch
+   XCTAssertTrue(read.waitForExistence(timeout: 12)); read.tap()
+  }
+  XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
+  let paged = engine == "native" || engine == "readium"
+  let position = app.buttons["reader-position-label"].firstMatch
+  if paged {
+   XCTAssertTrue(position.waitForExistence(timeout: 15))
+   sleep(2)
+   app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+  } else { app.swipeUp() }
+  sleep(2)
+  let before = paged ? position.label : ""
+  readerAction(app, "目录").tap()
+  let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第二章")).firstMatch
+  XCTAssertTrue(second.waitForExistence(timeout: 10)); second.tap()
+  let undo = app.buttons["回到原位"].firstMatch
+  XCTAssertTrue(undo.waitForExistence(timeout: 10))
+  sleep(1)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "return-" + engine; shot.lifetime = .keepAlways; add(shot)
+  undo.tap()
+  sleep(2)
+  XCTAssertFalse(undo.exists)
+  if paged { XCTAssertEqual(position.label, before) }
+  readerAction(app, "目录").tap()
+  let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第一章")).firstMatch
+  XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(first.isSelected)
+  zeroExternalRequests(app)
+ }
+ func testTOCUndoNative() { checkTOCUndo("native") }
+ func testTOCUndoReadium() { checkTOCUndo("readium") }
+ func testTOCUndoOnline() { checkTOCUndo("scroll") }
+ func testTOCUndoTXT() { checkTOCUndo("txt") }
  func testBookPanelAndReaderActions() {
   let app = start(txt: true); defer { app.terminate() }
   app.buttons["书库"].firstMatch.tap()
@@ -2010,8 +2063,9 @@ final class TapTests: XCTestCase {
   }
   XCTAssertFalse(app.buttons["添加书签"].exists)
   app.buttons["目录"].firstMatch.tap()
-  XCTAssertTrue(app.buttons["定位当前章"].waitForExistence(timeout: 5))
-  app.buttons["定位当前章"].tap(); app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(app.textFields["toc-search-field"].waitForExistence(timeout: 5))
+  XCTAssertFalse(app.buttons["定位当前章"].exists)
+  app.buttons["关闭"].firstMatch.tap()
   app.buttons["设置"].firstMatch.tap()
   XCTAssertTrue(app.navigationBars["阅读设置"].waitForExistence(timeout: 5))
   for title in ["深色", "浅色", "跟随系统"] {

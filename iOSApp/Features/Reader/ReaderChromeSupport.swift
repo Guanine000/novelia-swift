@@ -402,19 +402,122 @@ struct ReaderKeepScreenOnMenuItem: View {
     }
 }
 
-/// 目录中的一行：EPUB、TXT、在线小说共用。按层级缩进；当前章左侧显示竖条与「当前」标签；
-/// 有子项的分组左侧显示展开/折叠按钮，点标题仍跳到该章。
+/// 阅读抽屉统一使用的纸面配色（浅色跟随 `AppPaperStyle` 四种界面底色预设：浅灰／米白／羊皮纸／淡豆沙绿，深色随 OLED 偏好切换）。
+struct ReaderPaperPalette {
+    let isDark: Bool
+    let paper: Color
+    let card: Color
+    let ink: Color
+    let muted: Color
+    let hairline: Color
+    let chipFill: Color
+    let searchFill: Color
+    let fabFill: Color
+    let brandGreen: Color
+    let brandGreenBorder: Color
+    /// 目录专用语义色：目录和四个分类共用同一纸面，只有当前章使用品牌色填充与文字。
+    /// 浅/深色值按目录阅读层级取定，不从系统 secondary 继承（系统次级色在浅色纸面上过淡）。
+    let tocTitleInk: Color
+    let tocChapterInk: Color
+    let tocSecondaryInk: Color
+    let tocCurrentInk: Color
+    let tocCurrentFill: Color
+    let tocSeparator: Color
+
+    // 直接读取与 App 相同的主题配置。accentColor 在视图树外解析会退回系统蓝。
+    // 在实际选中底色上校验文字对比度，极浅/极深的自选色沿原色向黑或白收敛。
+    private static func readableAccent(_ accent: Color, paper: Color, dark: Bool) -> Color {
+        func rgb(_ color: Color) -> [Double] {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return [Double(r), Double(g), Double(b)]
+        }
+        func luminance(_ channels: [Double]) -> Double {
+            let linear = channels.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        let base = rgb(accent)
+        let opacity = dark ? 0.16 : 0.08
+        let background = luminance(zip(rgb(paper), base).map { $0 * (1 - opacity) + $1 * opacity })
+        for step in 0...20 {
+            let amount = Double(step) / 20
+            let channels = base.map { $0 * (1 - amount) + (dark ? amount : 0) }
+            let ink = luminance(channels)
+            let contrast = (max(ink, background) + 0.05) / (min(ink, background) + 0.05)
+            if contrast >= 4.6 {
+                return Color(.sRGB, red: channels[0], green: channels[1], blue: channels[2])
+            }
+        }
+        return dark ? .white : .black
+    }
+
+    init(isDark: Bool) {
+        self.isDark = isDark
+        let accent = AppThemeColor.color(
+            for: UserDefaults.standard.string(forKey: SettingsKey.appThemeColor) ?? "novelia",
+            customHex: UserDefaults.standard.string(forKey: SettingsKey.appThemeCustomHex) ?? "559775")
+        if isDark {
+            let isOLED = UserDefaults.standard.bool(forKey: SettingsKey.appDarkOLED)
+            let resolvedPaper = isOLED ? Color.black : Color(red: 0.098, green: 0.098, blue: 0.110)
+            paper = resolvedPaper
+            card = isOLED ? Color(red: 0.09, green: 0.09, blue: 0.10) : Color(red: 0.149, green: 0.149, blue: 0.161)
+            ink = Color(white: 0.92)
+            muted = Color(red: 0.627, green: 0.627, blue: 0.651)
+            hairline = Color.white.opacity(0.09)
+            chipFill = Color.white.opacity(0.06)
+            searchFill = Color.white.opacity(0.055)
+            fabFill = resolvedPaper
+            brandGreenBorder = accent.opacity(0.28)
+            tocTitleInk = Color(red: 0.918, green: 0.922, blue: 0.929)
+            tocChapterInk = Color(red: 0.784, green: 0.796, blue: 0.820)
+            tocSecondaryInk = Color(red: 0.565, green: 0.584, blue: 0.620)
+            tocCurrentInk = Self.readableAccent(accent, paper: resolvedPaper, dark: isDark)
+            brandGreen = tocCurrentInk
+            tocCurrentFill = accent.opacity(0.16)
+            tocSeparator = Color.white.opacity(0.08)
+        } else {
+            let preset = AppPaperStyle.from(storedValue: UserDefaults.standard.string(forKey: SettingsKey.appPaperStyle))
+            let resolvedPaper = preset.swatchColor
+            paper = resolvedPaper
+            card = .white
+            ink = Color(red: 0.149, green: 0.169, blue: 0.200)
+            muted = Color(red: 0.478, green: 0.490, blue: 0.522)
+            hairline = Color.black.opacity(0.06)
+            chipFill = Color.black.opacity(0.03)
+            searchFill = Color.black.opacity(0.03)
+            fabFill = resolvedPaper
+            brandGreenBorder = accent.opacity(0.22)
+            tocTitleInk = Color(red: 0.145, green: 0.165, blue: 0.196)
+            tocChapterInk = Color(red: 0.267, green: 0.290, blue: 0.329)
+            tocSecondaryInk = Color(red: 0.388, green: 0.412, blue: 0.451)
+            tocCurrentInk = Self.readableAccent(accent, paper: resolvedPaper, dark: isDark)
+            brandGreen = tocCurrentInk
+            tocCurrentFill = accent.opacity(0.08)
+            tocSeparator = Color.black.opacity(0.06)
+        }
+    }
+}
+
+/// 目录中的一行：EPUB、TXT、在线小说共用。
+/// 分卷只靠字重和细线建立层级；普通章节用主可读墨色，字数与辅助信息更轻。
+/// 当前章是唯一有明显强调背景的行：淡品牌色底 + 绿色文字 + 3pt 竖条，不再叠圆点。
 struct ReaderTOCRow: View {
     let title: String
     let level: Int
     var subtitle: String? = nil
+    /// 右对齐或换行的元数据（例如单章字数 `"3.4k 字"` 或分组统计 `"6章 · 2.4 万字"`）。
+    var trailingText: String? = nil
+    /// 在线章节是否已离线缓存。
+    var isCached = false
     let isCurrent: Bool
     var hasChildren = false
     var isExpanded = false
-    /// 目录没有任何分组时不留出展开按钮的位置（TXT、在线小说等扁平目录）。
-    var showsDisclosureColumn = true
-    /// 自定义标题颜色；在线小说目录使用阅读器主题文字色。
-    var titleColor: Color? = nil
+    var filtering = false
+    var availableWidth: CGFloat = 360
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var palette: ReaderPaperPalette = ReaderPaperPalette(isDark: false)
+    /// 分卷标题上方的低对比分隔线；列表第一项不再与顶部细线重复。
+    var showsTopDivider = true
     var toggle: () -> Void = {}
     let select: () -> Void
 
@@ -425,63 +528,820 @@ struct ReaderTOCRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Group {
-                if hasChildren {
-                    Button(action: toggle) {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
+        if hasChildren {
+            groupRow
+        } else {
+            chapterRow
+        }
+    }
+
+    private var indent: CGFloat {
+        let depth = CGFloat(min(max(level, 0), 4))
+        if level == 0 && !hasChildren { return 16 }
+        return min(76, 44 + depth * (typeSize.isAccessibilitySize ? 6 : 10))
+    }
+
+    /// 标题优先。窄屏、深层长标题和大字号将统计信息换到下一行。
+    private var stackMetadata: Bool {
+        guard let trailingText else { return false }
+        if typeSize >= .xxLarge { return true }
+        let remaining = availableWidth - indent - 40 - CGFloat(trailingText.count) * 11
+        return remaining < 120 || CGFloat(title.prefix(32).count) * 16 > remaining * 2
+    }
+
+    private var disclosure: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(palette.tocSecondaryInk)
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var metadata: some View {
+        if let trailingText {
+            Text(trailingText)
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(palette.tocSecondaryInk)
+                .lineLimit(stackMetadata ? nil : 1)
+                .fixedSize(horizontal: !stackMetadata, vertical: true)
+        }
+    }
+
+    private var groupRow: some View {
+        return HStack(spacing: 0) {
+            if filtering {
+                // 搜索强制显示匹配项和祖先，不允许改动正常浏览时的折叠状态。
+                disclosure.accessibilityHidden(true)
+            } else {
+                Button(action: toggle) { disclosure }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(isExpanded ? "折叠\(title)" : "展开\(title)")
-                } else if showsDisclosureColumn {
-                    Color.clear.frame(width: 28, height: 1)
-                }
             }
-            .padding(.leading, CGFloat(min(level, 6)) * 14)
             Button(action: select) {
                 HStack(spacing: 8) {
-                    if isCurrent {
-                        Capsule().fill(NoveliaStyle.brandGreen).frame(width: 3, height: 20)
-                    }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title)
-                            .fontWeight(isCurrent ? .semibold : .regular)
-                            .foregroundStyle(isCurrent ? NoveliaStyle.brandGreen : (titleColor ?? .primary))
-                            .lineLimit(2)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(resolvedTitleColor)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             .multilineTextAlignment(.leading)
-                        if let subtitle {
-                            Text(subtitle).font(.caption2).foregroundStyle(.secondary)
-                        }
+                        if stackMetadata { metadata }
                     }
-                    Spacer(minLength: 4)
-                    if isCurrent {
-                        Text("当前")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(NoveliaStyle.brandGreen)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !stackMetadata { metadata }
                 }
-                .frame(minHeight: 40, alignment: .leading)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .tint(.primary)
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            .accessibilityValue(isCurrent ? "当前章节" : "")
+        }
+        .padding(.leading, indent - 44)
+        .padding(.trailing, 16)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .background(isCurrent ? palette.tocCurrentFill : Color.clear)
+        .overlay(alignment: .leading) {
+            if isCurrent {
+                Capsule()
+                    .fill(palette.brandGreen)
+                    .frame(width: 3, height: 22)
+                    .padding(.leading, 5)
+            }
+        }
+        .overlay(alignment: .top) {
+            if showsTopDivider {
+                Rectangle().fill(palette.tocSeparator).frame(height: 0.5)
+            }
+        }
+    }
+
+    /// 所有层级和阅读历史共用标题颜色，只有当前阅读位置使用强调色。
+    private var resolvedTitleColor: Color { isCurrent ? palette.tocCurrentInk : palette.tocTitleInk }
+
+    private var chapterRow: some View {
+        return Button(action: select) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.callout.weight(isCurrent ? .medium : .regular))
+                        .foregroundStyle(resolvedTitleColor)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(palette.tocSecondaryInk)
+                            .lineLimit(1)
+                    }
+                    if stackMetadata { metadata }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if isCached {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.brandGreen)
+                        .accessibilityLabel("已离线缓存")
+                }
+                if !stackMetadata { metadata }
+            }
+            .padding(.leading, indent)
+            .padding(.trailing, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(isCurrent ? palette.tocCurrentFill : Color.clear)
+            .overlay(alignment: .leading) {
+                if isCurrent {
+                    Capsule()
+                        .fill(palette.brandGreen)
+                        .frame(width: 3, height: 22)
+                        .padding(.leading, 5)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityValue(isCurrent ? "当前章节" : "")
+    }
+}
+
+/// 统一目录面板的一行数据（EPUB / Readium / TXT / 在线小说共用）。
+struct ReaderTOCDrawerItem: Identifiable {
+    let id: AnyHashable
+    let originalIndex: Int
+    let title: String
+    let level: Int
+    var subtitle: String? = nil
+    var trailingText: String? = nil
+    var isCached = false
+    var isCurrent = false
+    var hasChildren = false
+}
+
+/// 只观察当前章对应的 UIKit 行。List 会预加载并复用屏外单元格，出现事件不能代表整行可见。
+/// 折叠或倒序后，旧行的移除通知不能覆盖新行的测量结果。
+private final class TOCVisibility: ObservableObject {
+    @Published private(set) var fullyVisible = false
+    weak var active: UIView?
+
+    func update(_ view: UIView, visible: Bool?) {
+        if let visible {
+            active = view
+            if fullyVisible != visible { fullyVisible = visible }
+        } else if active === view {
+            active = nil
+            if fullyVisible { fullyVisible = false }
+        }
+    }
+}
+
+private struct TOCCurrentRowProbe: UIViewRepresentable {
+    let visibility: TOCVisibility
+
+    final class Probe: UIView {
+        weak var state: TOCVisibility?
+        private weak var scroll: UIScrollView?
+        private var observations: [NSKeyValueObservation] = []
+        private var scheduled = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            observations.removeAll()
+            scroll = nil
+            if window != nil {
+                var parent = superview
+                while let view = parent {
+                    if let list = view as? UIScrollView {
+                        scroll = list
+                        observations = [
+                            list.observe(\.bounds) { [weak self] _, _ in self?.measureSoon() },
+                            list.observe(\.contentSize) { [weak self] _, _ in self?.measureSoon() }
+                        ]
+                        break
+                    }
+                    parent = view.superview
+                }
+            }
+            measureSoon()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            measureSoon()
+        }
+
+        func measureSoon() {
+            guard !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [self] in
+                scheduled = false
+                guard let scroll, window != nil, !bounds.isEmpty else {
+                    state?.update(self, visible: nil)
+                    return
+                }
+                let frame = convert(bounds, to: scroll)
+                let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
+                state?.update(self, visible: frame.minY >= viewport.minY - 0.5 && frame.maxY <= viewport.maxY + 0.5)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.state = visibility
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) { view.measureSoon() }
+
+    static func dismantleUIView(_ view: Probe, coordinator: ()) {
+        // List 可能释放视图而不再发送可见性变化。延迟到本轮更新完成，并检查是否已有新行接管。
+        DispatchQueue.main.async { view.state?.update(view, visible: nil) }
+    }
+}
+
+/// 统一纸面目录页：顶部紧凑概览 + 正倒序/一键展开折叠 + 内联筛选框 + 无框纸面列表 + 右下角悬浮定位胶囊。
+/// 列表保持 List 的惰性回收与可靠的 ScrollViewReader 定位，同时归零默认最小行高避免空行留白。
+struct ReaderTOCPane<Header: View>: View {
+    let items: [ReaderTOCDrawerItem]
+    let levels: [Int]
+    let totalChapterCount: Int
+    var totalWords: Int? = nil
+    var cachedCount = 0
+    let currentScrollID: AnyHashable?
+    let currentEntryIndex: Int?
+    let palette: ReaderPaperPalette
+    var emptyTitle = "没有目录"
+    var emptyDescription = "本书未提供目录。"
+    @Binding var expanded: Set<Int>
+    let onSelect: (Int) -> Void
+    @ViewBuilder var headerContent: () -> Header
+
+    @State private var query = ""
+    @State private var isReversed = false
+    @State private var didLocateOnOpen = false
+    private var hasGroups: Bool { levels.contains { $0 > 0 } }
+    private var groupIndices: Set<Int> {
+        let flags = TOCOutline.hasChildren(levels: levels)
+        return Set(levels.indices.filter { flags[$0] })
+    }
+    private var allGroupsExpanded: Bool {
+        let groups = groupIndices
+        return !groups.isEmpty && groups.isSubset(of: expanded)
+    }
+
+    private var summaryText: String {
+        var parts = ["共 \(totalChapterCount) 章"]
+        if let totalWords { parts.append("全书 \(BookWordCount.format(totalWords))") }
+        if cachedCount > 0 { parts.append("已缓存 \(cachedCount)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var displayedIndices: [Int] {
+        let titles = items.map(\.title)
+        return TOCOutline.displayIndices(titles: titles, levels: levels, expanded: expanded, query: query, reversed: isReversed)
+    }
+
+    @StateObject private var visibility = TOCVisibility()
+
+    var body: some View {
+        // 折叠和筛选会让 List 暂时缓存离场行；数据中已经隐藏时不依赖旧行的位置。
+        let visible = displayedIndices
+        let included = currentEntryIndex.map { visible.contains($0) } ?? false
+        let showsLocateButton = currentScrollID != nil && (!included || !visibility.fullyVisible)
+        VStack(spacing: 0) {
+            if !items.isEmpty {
+                filterHeader
+            }
+            GeometryReader { viewport in
+                ScrollViewReader { proxy in
+                    List {
+                        headerContent()
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+
+                        if items.isEmpty {
+                            CompatUnavailable(emptyTitle, systemImage: "list.bullet.rectangle", description: Text(emptyDescription))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 32)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        } else {
+                            let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            if visible.isEmpty {
+                                Text("没有匹配“\(query.trimmingCharacters(in: .whitespacesAndNewlines))”的章节")
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.tocSecondaryInk)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 36)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+                            } else {
+                                ForEach(visible, id: \.self) { index in
+                                    let item = items[index]
+                                    ReaderTOCRow(
+                                        title: item.title,
+                                        level: item.level,
+                                        subtitle: item.subtitle,
+                                        trailingText: item.trailingText,
+                                        isCached: item.isCached,
+                                        isCurrent: item.isCurrent,
+                                        hasChildren: item.hasChildren,
+                                        isExpanded: filtering || expanded.contains(index),
+                                        filtering: filtering,
+                                        availableWidth: viewport.size.width,
+                                        palette: palette,
+                                        showsTopDivider: index != visible.first,
+                                        toggle: {
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                if expanded.contains(index) { expanded.remove(index) } else { expanded.insert(index) }
+                                            }
+                                        },
+                                        select: { onSelect(item.originalIndex) }
+                                    )
+                                    .background {
+                                        if item.id == currentScrollID {
+                                            TOCCurrentRowProbe(visibility: visibility)
+                                        }
+                                    }
+                                    .id(item.id)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+                                }
+                            }
+                        }
+
+                        // 末尾为悬浮定位按钮留出滚动余量，最后一条目录也能滚到按钮上方。
+                        Color.clear
+                            .frame(height: 72)
+                            .allowsHitTesting(false)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                    // 倒序时从新顺序的第一行开始，避免 List 在原地移动多级变高行时短暂重叠。
+                    .id(isReversed)
+                    .listStyle(.plain)
+                    // 空诊断头或 List 的默认最小行高不应在搜索框下制造一行留白；行自身的 minHeight 负责触控高度。
+                    .environment(\.defaultMinListRowHeight, 0)
+                    .compatScrollContentBackgroundHidden()
+                    .background(palette.paper)
+                    .compatScrollDismissesKeyboardInteractively()
+                    .overlay(alignment: .bottomTrailing) {
+                        if showsLocateButton {
+                            Button {
+                                locateCurrent(proxy, animated: true)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "scope")
+                                        .font(.system(size: 12, weight: .medium))
+                                    Text("当前章")
+                                        .font(.footnote.weight(.medium))
+                                }
+                                .foregroundStyle(palette.brandGreen)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(palette.fabFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.brandGreenBorder, lineWidth: 0.75))
+                                .shadow(color: Color.black.opacity(palette.isDark ? 0.20 : 0.06), radius: 4, y: 1.5)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("定位当前章")
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 6)
+                            .transition(.opacity)
+                        }
+                    }
+                    .onAppear {
+                        guard !didLocateOnOpen else { return }
+                        didLocateOnOpen = true
+                        locateCurrent(proxy, animated: false)
+                    }
+                }
+            }
+        }
+        .background(palette.paper.ignoresSafeArea())
+    }
+
+    private var filterHeader: some View {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(summaryText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(palette.tocSecondaryInk)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    isReversed.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isReversed ? "倒序" : "正序")
+                            .font(.footnote.weight(.medium))
+                    }
+                    .foregroundStyle(palette.tocChapterInk)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(palette.chipFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isReversed ? "切换为正序" : "切换为倒序")
+
+                if hasGroups && trimmed.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expanded = allGroupsExpanded ? [] : groupIndices
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(allGroupsExpanded ? "折叠" : "展开")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .foregroundStyle(palette.tocChapterInk)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background(palette.chipFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(allGroupsExpanded ? "全部折叠" : "全部展开")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.tocSecondaryInk)
+                TextField("筛选章节或卷名…", text: $query)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.tocChapterInk)
+                    .textInputAutocapitalization(.never)
+                    .compatAutocorrectionDisabled()
+                    .accessibilityIdentifier("toc-search-field")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(palette.tocSecondaryInk)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除筛选")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 38)
+            .background(palette.searchFill, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 9)
+        .background(palette.paper)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.tocSeparator).frame(height: 0.5)
+        }
+    }
+
+    private func locateCurrent(_ proxy: ScrollViewProxy, animated: Bool) {
+        if !query.isEmpty { query = "" }
+        if let currentEntryIndex {
+            expanded.formUnion(TOCOutline.ancestors(of: currentEntryIndex, levels: levels))
+        }
+        guard let target = currentScrollID else { return }
+        scrollToCurrent(proxy, target: target, animated: animated)
+    }
+
+    /// List 在展开分组后的首轮布局里还没有当前行；下一轮再对齐一次，避免首次打开或搜索后定位失效。
+    private func scrollToCurrent(_ proxy: ScrollViewProxy, target: AnyHashable, animated: Bool) {
+        let apply = {
+            if animated {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            } else {
+                proxy.scrollTo(target, anchor: .center)
+            }
+        }
+        DispatchQueue.main.async {
+            apply()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: apply)
+        }
+    }
+
+}
+
+/// 阅读器统一纸面抽屉：微信读书式左侧全高滑出面板；顶部显示书名与关闭按钮，
+/// 下方全宽绿下划线标签条整合目录、书签、摘录与插图，右侧露出压暗正文区供点按收起。
+struct ReaderUnifiedDrawer<Contents: View, Bookmarks: View, Annotations: View, Images: View>: View {
+    var bookTitle: String = ""
+    let tabs: [ReaderTOCTab]
+    @Binding var selection: ReaderTOCTab
+    var tabCounts: [ReaderTOCTab: Int] = [:]
+    let palette: ReaderPaperPalette
+    let onClose: () -> Void
+    @ViewBuilder var contents: () -> Contents
+    @ViewBuilder var bookmarks: () -> Bookmarks
+    @ViewBuilder var annotations: () -> Annotations
+    @ViewBuilder var images: () -> Images
+
+    private var activeTab: ReaderTOCTab {
+        tabs.contains(selection) ? selection : (tabs.first ?? .contents)
+    }
+
+    private var headerTitle: String {
+        let trimmed = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? activeTab.navigationTitle : trimmed
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            VStack(spacing: 0) {
+                tabBar
+                Group {
+                    switch activeTab {
+                    case .contents:
+                        contents()
+                    case .bookmarks:
+                        bookmarks()
+                    case .annotations:
+                        annotations()
+                    case .images:
+                        images()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(palette.paper.ignoresSafeArea())
+            .navigationTitle(activeTab.navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .compatNavigationBarPaperBackground(palette.paper)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(headerTitle)
+                        .font(.headline)
+                        .foregroundStyle(palette.tocTitleInk)
+                        .lineLimit(1)
+                }
+                ToolbarItem(placement: .compatTopBarTrailing) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.tocChapterInk)
+                            .frame(width: 30, height: 30)
+                            .background(palette.chipFill, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                }
+            }
+        }
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .keyboardClose(onClose)
+        .onAppear {
+            if !tabs.contains(selection), let first = tabs.first {
+                selection = first
+            }
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs) { tab in
+                let isSelected = activeTab == tab
+                let count = tabCounts[tab] ?? 0
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { selection = tab }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tab.tabTitle)
+                            .font(.callout.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? palette.tocTitleInk : palette.tocChapterInk)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        if count > 0 && tab != .contents {
+                            Text("\(count)")
+                                .font(.footnote.weight(.medium).monospacedDigit())
+                                .foregroundStyle(isSelected ? palette.brandGreen : palette.tocSecondaryInk)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .bottom) {
+                        if isSelected {
+                            Capsule()
+                                .fill(palette.brandGreen)
+                                .frame(width: 24, height: 3)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.tabTitle)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 8)
+        .background(palette.paper)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.tocSeparator).frame(height: 0.5)
+        }
+    }
+}
+
+extension View {
+    /// 以微信读书式左侧全高滑出抽屉呈现目录/书签/摘录/插图，保留右侧压暗正文区供点按收起。
+    func readerSideDrawer<DrawerContent: View>(
+        isPresented: Binding<Bool>,
+        isDark: Bool,
+        @ViewBuilder content: @escaping () -> DrawerContent
+    ) -> some View {
+        modifier(ReaderSideDrawerModifier(isPresented: isPresented, isDark: isDark, drawerContent: content))
+    }
+}
+
+/// 通过透明全屏层承载左侧全高抽屉，完整保留外层全部 `@EnvironmentObject` 与 SwiftUI 环境值，
+/// 同时允许内部继续弹出全屏插图查看器、删除确认框与系统提示。
+private struct ReaderSideDrawerModifier<DrawerContent: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let isDark: Bool
+    let drawerContent: () -> DrawerContent
+
+    @State private var coverPresented = false
+    @State private var drawerVisible = false
+    @State private var dragOffset: CGFloat = 0
+    @State private var dismissWorkItem: DispatchWorkItem?
+
+    func body(content: Content) -> some View {
+        content
+            .onValueChange(of: isPresented, initial: true) { _, presented in
+                if presented {
+                    openDrawer()
+                } else if coverPresented {
+                    closeDrawer()
+                }
+            }
+            .fullScreenCover(isPresented: $coverPresented) {
+                GeometryReader { proxy in
+                    let totalWidth = proxy.size.width
+                    let drawerWidth = totalWidth >= 600
+                        ? min(round(totalWidth * 0.46), 420)
+                        : min(round(totalWidth * 0.85), 390)
+                    let baseOffset = drawerVisible ? 0 : -drawerWidth
+                    let clampedDrag = min(0, dragOffset)
+                    ZStack(alignment: .leading) {
+                        Color.black
+                            .opacity(drawerVisible ? (isDark ? 0.50 : 0.34) : 0)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { requestClose() }
+                            .gesture(
+                                DragGesture(minimumDistance: 16)
+                                    .onChanged { value in
+                                        guard value.translation.width < 0,
+                                              abs(value.translation.width) > abs(value.translation.height) else { return }
+                                        dragOffset = value.translation.width
+                                    }
+                                    .onEnded { value in
+                                        let shouldClose = value.translation.width < -60 || value.predictedEndTranslation.width < -140
+                                        if shouldClose {
+                                            requestClose()
+                                        } else {
+                                            withAnimation(.easeOut(duration: 0.16)) { dragOffset = 0 }
+                                        }
+                                    }
+                            )
+                            .accessibilityLabel("关闭目录")
+                            .accessibilityAddTraits(.isButton)
+
+                        drawerContent()
+                            .frame(width: drawerWidth)
+                            .frame(maxHeight: .infinity)
+                            .overlay(alignment: .trailing) {
+                                Rectangle()
+                                    .fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+                                    .frame(width: 0.5)
+                                    .ignoresSafeArea()
+                            }
+                            .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.18), radius: 16, x: 4, y: 0)
+                            .offset(x: baseOffset + clampedDrag)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .background(ReaderTransparentCoverBackground())
+                    .accessibilityAddTraits(.isModal)
+                }
+                .compatPresentationBackground(.clear)
+                .onAppear {
+                    dragOffset = 0
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        drawerVisible = true
+                    }
+                }
+            }
+    }
+
+    private func openDrawer() {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+        dragOffset = 0
+        if !coverPresented {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                coverPresented = true
+            }
+        } else if !drawerVisible {
+            withAnimation(.easeOut(duration: 0.24)) {
+                drawerVisible = true
+            }
+        }
+    }
+
+    private func requestClose() {
+        if isPresented {
+            isPresented = false
+        } else {
+            closeDrawer()
+        }
+    }
+
+    private func closeDrawer() {
+        dismissWorkItem?.cancel()
+        withAnimation(.easeIn(duration: 0.18)) {
+            drawerVisible = false
+            dragOffset = 0
+        }
+        let item = DispatchWorkItem {
+            guard !isPresented else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                coverPresented = false
+            }
+        }
+        dismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19, execute: item)
+    }
+}
+
+/// iOS 15–16.3 下清理 `fullScreenCover` 宿主视图的不透明背景；iOS 16.4+ 同时配合 `.presentationBackground(.clear)`。
+private struct ReaderTransparentCoverBackground: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = TransparentHostProbeView()
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        (uiView as? TransparentHostProbeView)?.clearAncestors()
+    }
+
+    private final class TransparentHostProbeView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            clearAncestors()
+        }
+
+        func clearAncestors() {
+            var cursor: UIView? = superview
+            var depth = 0
+            while let current = cursor, depth < 4 {
+                current.backgroundColor = .clear
+                cursor = current.superview
+                depth += 1
+            }
         }
     }
 }
 
 /// 两种分页引擎共用的阅读设置面板：草稿样式由调用方持有，点击「应用」时回传到当前引擎。
-/// 面板本身不访问任何排版模型，只负责展示与草稿编辑；主题与背景仍然即时生效。
+/// 面板本身不访问任何排版模型，只负责展示与草稿编辑；主题、亮度与背景仍然即时生效。
 struct ReaderStyleSheet: View {
     @EnvironmentObject private var settings: ReaderSettings
+    @Environment(\.colorScheme) private var systemColorScheme
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
+    @AppStorage(SettingsKey.appDarkOLED) private var appDarkOLED = false
     @Binding var draftStyle: EPUBReaderStyle
+    /// 当前已生效的排版样式；传入后可在实时预览栏提示草稿是否有待应用修改。
+    var appliedStyle: EPUBReaderStyle? = nil
     /// 当前引擎能否立即重排：排版进行中禁用「应用」，避免并发触发两套布局。
     let canApply: Bool
     let onApply: () -> Void
@@ -500,187 +1360,65 @@ struct ReaderStyleSheet: View {
     @AppStorage(SettingsKey.readerFooterShowsTime) private var footerShowsTime = true
     @AppStorage(SettingsKey.readerFooterShowsProgress) private var footerShowsProgress = true
 
+    private var effectiveColorScheme: ColorScheme {
+        settings.appearance.preferredColorScheme ?? systemColorScheme
+    }
+
+    private var effectiveIsDark: Bool {
+        effectiveColorScheme == .dark
+    }
+
+    private var currentTapZoneMode: ReaderTapZoneMode {
+        ReaderTapZoneMode(rawValue: tapZoneModeRaw) ?? .standard
+    }
+
+    private var currentWritingDirection: EPUBWritingDirectionOption {
+        draftStyle.writingDirection ?? .bookDefault
+    }
+
+    private var currentTextAlignment: EPUBTextAlignmentOption {
+        draftStyle.textAlignment ?? .bookDefault
+    }
+
+    private var currentFirstLineIndent: Int {
+        Int(draftStyle.firstLineIndentEm ?? -1)
+    }
+
+    private var firstLineIndentLabel: String {
+        switch currentFirstLineIndent {
+        case ..<0: "沿用书籍"
+        case 0: "无"
+        default: "\(currentFirstLineIndent) 字宽"
+        }
+    }
+
+    private var marginSummary: String {
+        "\(Int(draftStyle.topMargin)) · \(Int(draftStyle.bottomMargin)) · \(Int(draftStyle.leftMargin)) · \(Int(draftStyle.rightMargin))"
+    }
+
     var body: some View {
         CompatNavigationStack {
-            Form {
-                ReaderBookStyleScopeSection {
-                    draftStyle = settings.defaults.data(forKey: settings.styleStorageKey).flatMap { try? JSONDecoder().decode(EPUBReaderStyle.self, from: $0) } ?? EPUBReaderStyle()
-                    draftStyle.fontSize = CGFloat(settings.fontSize)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    themeCard
+                    ReaderBookStyleScopeSection {
+                        draftStyle = settings.defaults.data(forKey: settings.styleStorageKey).flatMap { try? JSONDecoder().decode(EPUBReaderStyle.self, from: $0) } ?? EPUBReaderStyle()
+                        draftStyle.fontSize = CGFloat(settings.fontSize)
+                    }
+                    typographyCard
+                    paragraphAndMarginCard
+                    paginationCard
+                    ReaderExtraSettings(online: online, localMetrics: hasLocalMetrics, supportsTextMode: supportsTextMode)
+                    ReaderIssueMarkSection { onMarkIssue() }
                 }
-
-                Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sun.min")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Slider(value: $screenBrightness, in: 0.05...1.0)
-                            .tint(NoveliaStyle.brandGreen)
-                            .onValueChange(of: screenBrightness) { _, value in
-                                UIScreen.main.brightness = CGFloat(value)
-                            }
-                            .accessibilityLabel("屏幕亮度")
-                            .accessibilityValue("\(Int((screenBrightness * 100).rounded()))%")
-                        Image(systemName: "sun.max.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.vertical, 2)
-                    NavigationLink("阅读背景") { ReaderBackgroundSettingsView() }
-                    HStack(spacing: 10) {
-                        ForEach(ReaderAppearance.allCases) { option in
-                            ReaderThemeSwatch(option: option,
-                                              isSelected: settings.appearanceRaw == option.rawValue) {
-                                NoveliaHaptics.selection()
-                                settings.appearanceRaw = option.rawValue
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } header: { Text("主题与背景") } footer: {
-                    Text("亮度、主题与背景即时生效；字体、字号和排版调整点击“应用”后保存。")
-                }
-                ReaderExtraSettings(online: online, localMetrics: hasLocalMetrics, supportsTextMode: supportsTextMode)
-                Section("分页") {
-                    if supportsNativePageTurn {
-                        Picker("翻页动画", selection: $settings.nativePageCurlEnabled) {
-                            Text("跟手平移").tag(false)
-                            Text("仿真翻页").tag(true)
-                        }
-                        .accessibilityIdentifier("reader-native-page-turn")
-                        Text("即时生效，仅用于原生分页。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Picker("排版方向", selection: Binding(
-                            get: { draftStyle.writingDirection ?? .bookDefault },
-                            set: { draftStyle.writingDirection = $0 == .bookDefault ? nil : $0 }
-                        )) {
-                            ForEach(EPUBWritingDirectionOption.allCases) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }
-                        .accessibilityIdentifier("reader-writing-direction")
-                        Text("「跟随书籍」按书籍原版式自动选择横竖排；仅用于原生分页，点击「应用」后生效。竖排暂不支持的章节将自动回退为横排。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if (draftStyle.writingDirection ?? .bookDefault) != .horizontal {
-                            Toggle("竖排标点与排版优化", isOn: Binding(
-                                get: { draftStyle.isVerticalTypographyOptimizationEnabled },
-                                set: { draftStyle.verticalTypographyOptimization = $0 ? true : nil }
-                            ))
-                            .accessibilityIdentifier("reader-vertical-typography-optimization")
-                            Text("仅在竖排时生效：弯引号转「」『』、叙述段缩进一格、对话段顶格、独立两位数字与双标点（!? / !!）纵中横；不修改原书与阅读进度。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if supportsReadiumPageTurn {
-                        Picker("翻页动画", selection: $settings.readiumPageCurlEnabled) {
-                            Text("跟手平移").tag(false)
-                            Text("仿真翻页").tag(true)
-                        }
-                        .accessibilityIdentifier("reader-readium-page-turn")
-                        Text("即时生效。朗读会话期间保持实时滑动，停止朗读后恢复仿真翻页。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else if !supportsNativePageTurn {
-                        // 仅 Readium 引擎且当前书不可用时提示（竖排书被 Readium 强制滚动，
-                        // 仿真翻页无法准备）。原生引擎本就不提供这个 Picker，不能显示这行说明。
-                        Text("本书为竖排排版，仿真翻页不可用，始终使用跟手平移。")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("reader-readium-page-turn-unavailable")
-                    }
-                    Toggle("双页模式", isOn: Binding(get: { draftStyle.doublePage == true }, set: { draftStyle.doublePage = $0 }))
-                    Text("每次显示两页；横屏或 iPad 上阅读更舒适。章节末尾不足两页时保留空白页。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Picker("点击翻页热区", selection: $tapZoneModeRaw) {
-                        ForEach(ReaderTapZoneMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
-                    }
-                    Toggle("隐藏顶栏时显示电量", isOn: $footerShowsBattery)
-                    Toggle("隐藏顶栏时显示时间", isOn: $footerShowsTime)
-                    Toggle("隐藏顶栏时显示阅读百分比", isOn: $footerShowsProgress)
-                }
-                Section("字体") {
-                    NavigationLink {
-                        EPUBFontPicker(selection: $draftStyle.fontFamily) { deletedFamily in
-                            onDeletedFont(deletedFamily)
-                        }
-                    } label: {
-                        HStack {
-                            Text("字体选择")
-                            Spacer()
-                            Text(draftStyle.fontFamily ?? "书籍默认")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    HStack {
-                        Text("字号")
-                        Spacer(minLength: 8)
-                        Button { draftStyle.fontSize = max(12, draftStyle.fontSize - 1) } label: {
-                            Text("A−").frame(minWidth: 44, minHeight: 44)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(draftStyle.fontSize <= 12)
-                        .accessibilityLabel("缩小字号")
-                        Text("\(Int(draftStyle.fontSize))")
-                            .monospacedDigit().frame(minWidth: 32)
-                            .accessibilityLabel("字号 \(Int(draftStyle.fontSize)) 点")
-                        Button { draftStyle.fontSize = min(36, draftStyle.fontSize + 1) } label: {
-                            Text("A+").frame(minWidth: 44, minHeight: 44)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(draftStyle.fontSize >= 36)
-                        .accessibilityLabel("放大字号")
-                    }
-                }
-                Section("段落") {
-                    Picker("对齐方式", selection: Binding(
-                        get: { draftStyle.textAlignment ?? .bookDefault },
-                        set: { draftStyle.textAlignment = $0 == .bookDefault ? nil : $0 }
-                    )) {
-                        ForEach(EPUBTextAlignmentOption.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    styleSlider("字间距", value: Binding(
-                        get: { draftStyle.letterSpacing ?? 0 },
-                        set: { draftStyle.letterSpacing = $0 > 0.05 ? $0 : nil }
-                    ), range: 0...4)
-                    styleSlider("行间距", value: $draftStyle.lineSpacing, range: 0...24)
-                    styleSlider("段落间距", value: $draftStyle.paragraphSpacing, range: 0...40)
-                    Picker("首行缩进", selection: Binding(
-                        get: { Int(draftStyle.firstLineIndentEm ?? -1) },
-                        set: { draftStyle.firstLineIndentEm = $0 < 0 ? nil : CGFloat($0) }
-                    )) {
-                        Text("沿用书籍").tag(-1)
-                        Text("无").tag(0)
-                        ForEach(1...4, id: \.self) { value in
-                            Text("\(value) 字宽").tag(value)
-                        }
-                    }
-                }
-                Section("页面边距") {
-                    styleSlider("上", value: $draftStyle.topMargin, range: 0...120)
-                    styleSlider("下", value: $draftStyle.bottomMargin, range: 0...120)
-                    styleSlider("左", value: $draftStyle.leftMargin, range: 0...80)
-                    styleSlider("右", value: $draftStyle.rightMargin, range: 0...80)
-                }
-                Section {
-                    Button("恢复默认样式", systemImage: "arrow.counterclockwise") {
-                        draftStyle = EPUBReaderStyle()
-                    }
-                    Text("恢复默认后点击“应用”才会重新排版并保存。行间距、段落间距和首行缩进设为非默认值时会覆盖书籍原有的段落样式；全部保持默认则沿用书籍排版。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section {
-                    Text("点击“应用”后重新分页，并按当前章节的页数比例恢复位置；文字位置可能略有变化。缩进选择“沿用书籍”可恢复原排版。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                ReaderIssueMarkSection { onMarkIssue() }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .background(NoveliaStyle.paper)
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .compatNavigationBarPaperBackground(NoveliaStyle.paper)
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -695,21 +1433,699 @@ struct ReaderStyleSheet: View {
                 }
             }
         }
+        .id("\(appPaperStyleRaw)-\(appDarkOLED)")
+        .preferredColorScheme(settings.appearance.preferredColorScheme)
         .compatPresentationDetents(.medium, .large)
+        .compatPresentationDragIndicatorVisible()
         // 不透明纸色底：半透明 sheet 在滚动时要持续重算背后内容的模糊，容易掉帧。
         .compatPresentationBackground(NoveliaStyle.paper)
     }
 
-    private func styleSlider(_ label: String, value: Binding<CGFloat>,
-                             range: ClosedRange<CGFloat>) -> some View {
-        HStack {
-            Text(label).frame(width: 68, alignment: .leading)
-            Slider(value: value, in: range, step: 1)
-                .accessibilityLabel(label)
-                .accessibilityValue("\(Int(value.wrappedValue))")
-            Text("\(Int(value.wrappedValue))")
-                .monospacedDigit().frame(width: 30, alignment: .trailing)
+    private var themeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MeCardSection(title: "主题与背景") {
+                ReaderBrightnessRow(screenBrightness: $screenBrightness)
+                MeRowDivider()
+                HStack(spacing: 10) {
+                    ForEach(ReaderAppearance.allCases) { option in
+                        ReaderThemeSwatch(option: option,
+                                          isSelected: settings.appearanceRaw == option.rawValue) {
+                            NoveliaHaptics.selection()
+                            settings.appearanceRaw = option.rawValue
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                MeRowDivider()
+                NavigationLink {
+                    ReaderBackgroundSettingsView()
+                } label: {
+                    MeNavigationRow(
+                        title: "阅读背景",
+                        subtitle: "自定义浅色／深色底色或背景图片",
+                        systemImage: "paintbrush",
+                        iconTint: .teal
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("阅读背景")
+            }
+            MeSectionFooter(text: "亮度、主题与背景即时生效；字体、字号和排版调整点击“应用”后保存。")
         }
+    }
+
+    private var typographyCard: some View {
+        MeCardSection(title: "字体与字号") {
+            ReaderDraftTypographyPreview(
+                draftStyle: draftStyle,
+                appliedStyle: appliedStyle,
+                isDark: effectiveIsDark,
+                effectiveColorScheme: effectiveColorScheme
+            )
+            .padding(12)
+
+            MeRowDivider()
+
+            HStack(spacing: 12) {
+                MeIconBadge(systemImage: "textformat.size", tint: NoveliaStyle.brandGreen)
+                Text("字号")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    Button {
+                        NoveliaHaptics.selection()
+                        draftStyle.fontSize = max(12, draftStyle.fontSize - 1)
+                    } label: {
+                        Text("A−")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(draftStyle.fontSize <= 12 ? NoveliaStyle.muted.opacity(0.45) : NoveliaStyle.ink)
+                            .frame(minWidth: 44, minHeight: 34)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(draftStyle.fontSize <= 12)
+                    .accessibilityLabel("缩小字号")
+
+                    Text("\(Int(draftStyle.fontSize)) pt")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .frame(minWidth: 48)
+                        .padding(.vertical, 6)
+                        .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
+                        .accessibilityLabel("字号 \(Int(draftStyle.fontSize)) 点")
+
+                    Button {
+                        NoveliaHaptics.selection()
+                        draftStyle.fontSize = min(36, draftStyle.fontSize + 1)
+                    } label: {
+                        Text("A+")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(draftStyle.fontSize >= 36 ? NoveliaStyle.muted.opacity(0.45) : NoveliaStyle.ink)
+                            .frame(minWidth: 44, minHeight: 34)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(draftStyle.fontSize >= 36)
+                    .accessibilityLabel("放大字号")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            MeRowDivider()
+
+            NavigationLink {
+                EPUBFontPicker(selection: $draftStyle.fontFamily) { deletedFamily in
+                    onDeletedFont(deletedFamily)
+                }
+            } label: {
+                MeNavigationRow(
+                    title: "字体选择",
+                    value: draftStyle.fontFamily ?? "书籍默认",
+                    valueHighlighted: draftStyle.fontFamily != nil,
+                    systemImage: "character",
+                    iconTint: .indigo
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("字体选择")
+        }
+    }
+
+    private var paragraphAndMarginCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MeCardSection(title: "段落与边距") {
+                ReaderSettingMenuRow(
+                    title: "对齐方式",
+                    valueText: currentTextAlignment.title,
+                    valueHighlighted: currentTextAlignment != .bookDefault,
+                    systemImage: "text.alignleft",
+                    iconTint: .blue
+                ) {
+                    Picker("对齐方式", selection: Binding(
+                        get: { currentTextAlignment },
+                        set: { draftStyle.textAlignment = $0 == .bookDefault ? nil : $0 }
+                    )) {
+                        ForEach(EPUBTextAlignmentOption.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                }
+
+                MeRowDivider()
+
+                ReaderSettingMenuRow(
+                    title: "首行缩进",
+                    valueText: firstLineIndentLabel,
+                    valueHighlighted: currentFirstLineIndent >= 0,
+                    systemImage: "increase.indent",
+                    iconTint: .indigo
+                ) {
+                    Picker("首行缩进", selection: Binding(
+                        get: { currentFirstLineIndent },
+                        set: { draftStyle.firstLineIndentEm = $0 < 0 ? nil : CGFloat($0) }
+                    )) {
+                        Text("沿用书籍").tag(-1)
+                        Text("无").tag(0)
+                        ForEach(1...4, id: \.self) { value in
+                            Text("\(value) 字宽").tag(value)
+                        }
+                    }
+                }
+
+                MeRowDivider()
+
+                VStack(spacing: 10) {
+                    ReaderSettingSliderRow(label: "字间距", icon: "character.textbox", value: Binding(
+                        get: { draftStyle.letterSpacing ?? 0 },
+                        set: { draftStyle.letterSpacing = $0 > 0.05 ? $0 : nil }
+                    ), range: 0...4)
+                    ReaderSettingSliderRow(label: "行间距", icon: "arrow.up.and.down.text.horizontal", value: $draftStyle.lineSpacing, range: 0...24)
+                    ReaderSettingSliderRow(label: "段落间距", icon: "rectangle.split.1x2", value: $draftStyle.paragraphSpacing, range: 0...40)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                MeRowDivider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("页面边距")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(NoveliaStyle.muted)
+                        Spacer()
+                        Text(marginSummary)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                    ReaderSettingSliderRow(label: "上", icon: "arrow.up.to.line", value: $draftStyle.topMargin, range: 0...120)
+                    ReaderSettingSliderRow(label: "下", icon: "arrow.down.to.line", value: $draftStyle.bottomMargin, range: 0...120)
+                    ReaderSettingSliderRow(label: "左", icon: "arrow.left.to.line", value: $draftStyle.leftMargin, range: 0...80)
+                    ReaderSettingSliderRow(label: "右", icon: "arrow.right.to.line", value: $draftStyle.rightMargin, range: 0...80)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                MeRowDivider()
+
+                Button {
+                    NoveliaHaptics.light()
+                    draftStyle = EPUBReaderStyle()
+                } label: {
+                    HStack(spacing: 12) {
+                        MeIconBadge(systemImage: "arrow.counterclockwise", tint: NoveliaStyle.muted)
+                        Text("恢复默认样式")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            MeSectionFooter(text: "字体、字号、段落与边距点击右上角“应用”后重新分页并按当前章比例恢复位置；保持默认则沿用书籍原排版。")
+        }
+    }
+
+    private var paginationCard: some View {
+        MeCardSection(title: "分页") {
+            if supportsNativePageTurn {
+                ReaderSettingMenuRow(
+                    title: "翻页动画",
+                    subtitle: "即时生效，仅用于原生分页",
+                    valueText: settings.nativePageCurlEnabled ? "仿真翻页" : "跟手平移",
+                    valueHighlighted: settings.nativePageCurlEnabled,
+                    systemImage: "doc.on.doc",
+                    iconTint: NoveliaStyle.brandGreen,
+                    accessibilityID: "reader-native-page-turn"
+                ) {
+                    Picker("翻页动画", selection: $settings.nativePageCurlEnabled) {
+                        Text("跟手平移").tag(false)
+                        Text("仿真翻页").tag(true)
+                    }
+                }
+                MeRowDivider()
+                ReaderSettingMenuRow(
+                    title: "排版方向",
+                    subtitle: "「跟随书籍」按原版式选择横竖排，点击“应用”生效；不支持竖排的章节自动回退横排",
+                    valueText: currentWritingDirection.title,
+                    valueHighlighted: currentWritingDirection != .bookDefault,
+                    systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    iconTint: .purple,
+                    accessibilityID: "reader-writing-direction"
+                ) {
+                    Picker("排版方向", selection: Binding(
+                        get: { currentWritingDirection },
+                        set: { draftStyle.writingDirection = $0 == .bookDefault ? nil : $0 }
+                    )) {
+                        ForEach(EPUBWritingDirectionOption.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                }
+                if currentWritingDirection != .horizontal {
+                    MeRowDivider()
+                    ReaderSettingToggleRow(
+                        title: "竖排标点与排版优化",
+                        subtitle: "仅竖排生效：弯引号转「」『』、叙述缩进一格、对话顶格、两位数字与双标点纵中横；不改原书与进度",
+                        systemImage: "textformat.abc.dottedunderline",
+                        iconTint: .orange,
+                        isOn: Binding(
+                            get: { draftStyle.isVerticalTypographyOptimizationEnabled },
+                            set: { draftStyle.verticalTypographyOptimization = $0 ? true : nil }
+                        ),
+                        accessibilityID: "reader-vertical-typography-optimization"
+                    )
+                }
+                MeRowDivider()
+            } else if supportsReadiumPageTurn {
+                ReaderSettingMenuRow(
+                    title: "翻页动画",
+                    subtitle: "即时生效；朗读会话期间保持实时滑动",
+                    valueText: settings.readiumPageCurlEnabled ? "仿真翻页" : "跟手平移",
+                    valueHighlighted: settings.readiumPageCurlEnabled,
+                    systemImage: "doc.on.doc",
+                    iconTint: NoveliaStyle.brandGreen,
+                    accessibilityID: "reader-readium-page-turn"
+                ) {
+                    Picker("翻页动画", selection: $settings.readiumPageCurlEnabled) {
+                        Text("跟手平移").tag(false)
+                        Text("仿真翻页").tag(true)
+                    }
+                }
+                MeRowDivider()
+            } else {
+                // 仅 Readium 引擎且当前书不可用时提示（竖排书被 Readium 强制滚动，仿真翻页无法准备）。
+                HStack(spacing: 12) {
+                    MeIconBadge(systemImage: "info.circle", tint: NoveliaStyle.muted)
+                    Text("本书为竖排排版，仿真翻页不可用，始终使用跟手平移。")
+                        .font(NoveliaStyle.fontCaption)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .accessibilityIdentifier("reader-readium-page-turn-unavailable")
+                MeRowDivider()
+            }
+
+            ReaderSettingToggleRow(
+                title: "双页模式",
+                subtitle: "横屏或 iPad 上每次并排显示两页，点击“应用”生效；章末不足两页保留空白页",
+                systemImage: "book.pages",
+                iconTint: .blue,
+                isOn: Binding(get: { draftStyle.doublePage == true }, set: { draftStyle.doublePage = $0 })
+            )
+
+            MeRowDivider()
+
+            ReaderSettingMenuRow(
+                title: "点击翻页热区",
+                valueText: currentTapZoneMode.title,
+                valueHighlighted: currentTapZoneMode != .standard,
+                systemImage: "hand.tap",
+                iconTint: .teal
+            ) {
+                Picker("点击翻页热区", selection: $tapZoneModeRaw) {
+                    ForEach(ReaderTapZoneMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+            }
+
+            MeRowDivider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    MeIconBadge(systemImage: "menubar.dock.rectangle", tint: NoveliaStyle.muted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("沉浸底栏显示")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(NoveliaStyle.ink)
+                        Text("隐藏顶栏时在页底保留的状态信息")
+                            .font(NoveliaStyle.fontCaption)
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    ReaderFooterChipToggle(
+                        title: "电量",
+                        systemImage: "battery.75",
+                        accessibilityLabel: "隐藏顶栏时显示电量",
+                        isOn: $footerShowsBattery
+                    )
+                    ReaderFooterChipToggle(
+                        title: "时间",
+                        systemImage: "clock",
+                        accessibilityLabel: "隐藏顶栏时显示时间",
+                        isOn: $footerShowsTime
+                    )
+                    ReaderFooterChipToggle(
+                        title: "阅读进度",
+                        systemImage: "percent",
+                        accessibilityLabel: "隐藏顶栏时显示阅读百分比",
+                        isOn: $footerShowsProgress
+                    )
+                }
+                .padding(.leading, 40)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+/// 亮度调节行：分页与滚动阅读设置共用，保持在「主题与背景」卡片顶部。
+private struct ReaderBrightnessRow: View {
+    @Binding var screenBrightness: Double
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.min")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(NoveliaStyle.muted)
+                .accessibilityHidden(true)
+            Slider(value: $screenBrightness, in: 0.05...1.0)
+                .tint(NoveliaStyle.brandGreen)
+                .onValueChange(of: screenBrightness) { _, value in
+                    UIScreen.main.brightness = CGFloat(value)
+                }
+                .accessibilityLabel("屏幕亮度")
+                .accessibilityValue("\(Int((screenBrightness * 100).rounded()))%")
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(NoveliaStyle.muted)
+                .accessibilityHidden(true)
+            Text("\(Int((screenBrightness * 100).rounded()))%")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(NoveliaStyle.muted)
+                .frame(minWidth: 38)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+}
+
+/// 开关行：`subtitle` 独立放在 `Toggle` 外下方，确保 `app.switches[title]` 精确匹配标题且右侧坐标能命中开关滑块。
+struct ReaderSettingToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let systemImage: String
+    let iconTint: Color
+    @Binding var isOn: Bool
+    var accessibilityID: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                MeIconBadge(systemImage: systemImage, tint: iconTint)
+                if let accessibilityID {
+                    Toggle(title, isOn: $isOn)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .tint(NoveliaStyle.brandGreen)
+                        .accessibilityIdentifier(accessibilityID)
+                } else {
+                    Toggle(title, isOn: $isOn)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .tint(NoveliaStyle.brandGreen)
+                }
+            }
+            if let subtitle {
+                Text(subtitle)
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 40)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+}
+
+private struct ReaderMenuPillLabel: View {
+    let text: String
+    var highlighted: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(.system(size: 13, weight: highlighted ? .semibold : .medium))
+                .foregroundStyle(highlighted ? NoveliaStyle.brandGreen : NoveliaStyle.ink)
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(highlighted ? NoveliaStyle.brandGreen.opacity(0.85) : NoveliaStyle.muted.opacity(0.75))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            highlighted ? NoveliaStyle.brandGreen.opacity(0.12) : Color.primary.opacity(0.05),
+            in: Capsule()
+        )
+        .contentShape(Capsule())
+    }
+}
+
+/// 胶囊菜单选择器行：触发器无障碍标签含标题与当前值，避免与弹出菜单内的选项按钮同名冲突。
+private struct ReaderSettingMenuRow<MenuContent: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    let valueText: String
+    var valueHighlighted: Bool = false
+    let systemImage: String
+    let iconTint: Color
+    var accessibilityID: String? = nil
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    var body: some View {
+        HStack(spacing: 12) {
+            MeIconBadge(systemImage: systemImage, tint: iconTint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.ink)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(NoveliaStyle.fontCaption)
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            menuControl
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var menuControl: some View {
+        let control = Menu {
+            menuContent()
+        } label: {
+            ReaderMenuPillLabel(text: valueText, highlighted: valueHighlighted)
+        }
+        .accessibilityLabel("\(title)，\(valueText)")
+        if let accessibilityID {
+            control.accessibilityIdentifier(accessibilityID)
+        } else {
+            control
+        }
+    }
+}
+
+private struct ReaderSettingSliderRow: View {
+    let label: String
+    var icon: String? = nil
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.muted)
+                    .frame(width: 15)
+                    .accessibilityHidden(true)
+            }
+            Text(label)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(NoveliaStyle.ink)
+                .frame(width: icon == nil ? 58 : 56, alignment: .leading)
+            Slider(value: $value, in: range, step: 1)
+                .tint(NoveliaStyle.brandGreen)
+                .accessibilityLabel(label)
+                .accessibilityValue("\(Int(value))")
+            Text("\(Int(value))")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(NoveliaStyle.ink)
+                .frame(minWidth: 34)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+        }
+    }
+}
+
+private struct ReaderFooterChipToggle: View {
+    let title: String
+    let systemImage: String
+    let accessibilityLabel: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            NoveliaHaptics.selection()
+            isOn.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: isOn ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isOn ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(
+                isOn ? NoveliaStyle.brandGreen.opacity(0.13) : Color.primary.opacity(0.05),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isOn ? NoveliaStyle.brandGreen.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// 分页排版实时预览框：叠在真实阅读底色与背景图上，实时反映草稿字体、字号、间距与缩进。
+private struct ReaderDraftTypographyPreview: View {
+    @EnvironmentObject private var settings: ReaderSettings
+    let draftStyle: EPUBReaderStyle
+    let appliedStyle: EPUBReaderStyle?
+    let isDark: Bool
+    let effectiveColorScheme: ColorScheme
+
+    private var hasPendingChanges: Bool {
+        guard let appliedStyle else { return false }
+        return draftStyle != appliedStyle
+    }
+
+    private var previewFont: Font {
+        let size = min(max(draftStyle.fontSize, 12), 30)
+        if let family = draftStyle.fontFamily {
+            let fontName = UIFont.fontNames(forFamilyName: family).first ?? family
+            return .custom(fontName, size: size)
+        }
+        return .system(size: size, weight: .regular, design: .serif)
+    }
+
+    private var previewIndent: String {
+        String(repeating: "\u{3000}", count: max(0, Int(draftStyle.firstLineIndentEm ?? 2)))
+    }
+
+    private var summaryTags: [String] {
+        var tags: [String] = []
+        if (draftStyle.writingDirection ?? .bookDefault) == .verticalRTL {
+            tags.append("竖排")
+        }
+        if draftStyle.doublePage == true {
+            tags.append("双页")
+        }
+        if let alignment = draftStyle.textAlignment, alignment != .bookDefault {
+            tags.append(alignment.title)
+        }
+        return tags
+    }
+
+    private var previewTextColor: Color {
+        settings.appearance.primaryText(system: effectiveColorScheme)
+    }
+
+    var body: some View {
+        let lineSpacing = max(0, draftStyle.lineSpacing > 0 ? draftStyle.lineSpacing : draftStyle.fontSize * 0.35)
+        let paragraphSpacing = max(6, draftStyle.paragraphSpacing > 0 ? draftStyle.paragraphSpacing : 8)
+        let letterSpacing = draftStyle.letterSpacing ?? 0
+        let shape = RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("排版预览")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(previewTextColor.opacity(0.55))
+                ForEach(summaryTags, id: \.self) { tag in
+                    Text(tag)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(previewTextColor.opacity(0.70))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(previewTextColor.opacity(0.08), in: Capsule())
+                }
+                Spacer()
+                if hasPendingChanges {
+                    Text("待应用")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(NoveliaStyle.brandGreen.opacity(0.14), in: Capsule())
+                }
+            }
+
+            VStack(alignment: .leading, spacing: paragraphSpacing) {
+                Text("\(previewIndent)晨光穿过长廊，纸页间散发着淡淡的墨香。")
+                    .font(previewFont)
+                    .compatTracking(letterSpacing)
+                    .lineSpacing(lineSpacing)
+                    .foregroundStyle(previewTextColor)
+                    .lineLimit(2)
+                Text("\(previewIndent)风声掠过屋檐，远处传来轻缓的翻书声。")
+                    .font(previewFont)
+                    .compatTracking(letterSpacing)
+                    .lineSpacing(lineSpacing)
+                    .foregroundStyle(previewTextColor)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            ReaderBackgroundView(dark: isDark, fallback: settings.appearance.background(system: effectiveColorScheme))
+        )
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(NoveliaStyle.hairline, lineWidth: 0.75)
+        )
     }
 }
 
@@ -749,31 +2165,41 @@ private struct ReaderThemeSwatch: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall)
+                    RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
                         .fill(previewBackground)
-                    Text("A")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(previewText)
+                    VStack(spacing: 4) {
+                        Text("Aa")
+                            .font(.system(size: 17, weight: .semibold, design: .serif))
+                            .foregroundStyle(previewText)
+                        VStack(spacing: 2.5) {
+                            Capsule()
+                                .fill(previewText.opacity(0.24))
+                                .frame(width: 28, height: 2)
+                            Capsule()
+                                .fill(previewText.opacity(0.16))
+                                .frame(width: 18, height: 2)
+                        }
+                    }
                 }
-                .frame(height: 44)
+                .frame(height: 50)
                 .overlay {
-                    RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall)
-                        .strokeBorder(isSelected ? NoveliaStyle.brandGreen : Color.secondary.opacity(0.25),
+                    RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium, style: .continuous)
+                        .strokeBorder(isSelected ? NoveliaStyle.brandGreen : NoveliaStyle.hairline,
                                       lineWidth: isSelected ? 2 : 1)
                 }
                 .overlay(alignment: .topTrailing) {
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(NoveliaStyle.fontBody)
+                            .font(.system(size: 13))
                             .foregroundStyle(.white, NoveliaStyle.brandGreen)
                             .padding(4)
                     }
                 }
                 Text(option.title)
-                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? NoveliaStyle.brandGreen : .secondary)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -817,32 +2243,121 @@ struct ScrollReaderKeyboardSettings: View {
     var online = false
     @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.appPaperStyle) private var appPaperStyleRaw = AppPaperStyle.gray.rawValue
+    @AppStorage(SettingsKey.appDarkOLED) private var appDarkOLED = false
+    @State private var screenBrightness: Double = Double(UIScreen.main.brightness)
+
     var body: some View {
         CompatNavigationStack {
-            Form {
-                Toggle("本书使用独立样式", isOn: Binding(get: { settings.usesBookPreferences }, set: { settings.setBookPreferencesEnabled($0) }))
-                Section("文字") {
-                    HStack {
-                        Button { settings.fontSize = max(ReaderSettings.fontRange.lowerBound, settings.fontSize - 1) } label: { Image(systemName: "textformat.size.smaller") }
-                            .accessibilityLabel("缩小字号").buttonStyle(.borderless).hoverEffect(.highlight)
-                        Spacer()
-                        Text("字号 \(Int(settings.fontSize))").accessibilityIdentifier("scroll-reader-font-size")
-                        Spacer()
-                        Button { settings.fontSize = min(ReaderSettings.fontRange.upperBound, settings.fontSize + 1) } label: { Image(systemName: "textformat.size.larger") }
-                            .accessibilityLabel("增大字号").buttonStyle(.borderless).hoverEffect(.highlight)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    MeCardSection(title: "主题与背景") {
+                        ReaderBrightnessRow(screenBrightness: $screenBrightness)
+                        MeRowDivider()
+                        HStack(spacing: 10) {
+                            ForEach(ReaderAppearance.allCases) { option in
+                                ReaderThemeSwatch(option: option,
+                                                  isSelected: settings.appearanceRaw == option.rawValue) {
+                                    NoveliaHaptics.selection()
+                                    settings.appearanceRaw = option.rawValue
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        MeRowDivider()
+                        NavigationLink {
+                            ReaderBackgroundSettingsView()
+                        } label: {
+                            MeNavigationRow(
+                                title: "阅读背景",
+                                subtitle: "自定义浅色／深色底色或背景图片",
+                                systemImage: "paintbrush",
+                                iconTint: .teal
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("阅读背景")
                     }
-                    .frame(minHeight: 44)
+
+                    MeCardSection(title: "文字大小") {
+                        VStack(spacing: 10) {
+                            HStack(spacing: 12) {
+                                Button {
+                                    NoveliaHaptics.selection()
+                                    settings.fontSize = max(ReaderSettings.fontRange.lowerBound, settings.fontSize - 1)
+                                } label: {
+                                    Text("A−")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(settings.fontSize <= ReaderSettings.fontRange.lowerBound ? NoveliaStyle.muted.opacity(0.45) : NoveliaStyle.ink)
+                                        .frame(minWidth: 52, minHeight: 38)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(settings.fontSize <= ReaderSettings.fontRange.lowerBound)
+                                .accessibilityLabel("缩小字号")
+                                .hoverEffect(.highlight)
+
+                                Spacer()
+
+                                Text("字号 \(Int(settings.fontSize))")
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(NoveliaStyle.brandGreen)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(NoveliaStyle.brandGreen.opacity(0.12), in: Capsule())
+                                    .accessibilityIdentifier("scroll-reader-font-size")
+
+                                Spacer()
+
+                                Button {
+                                    NoveliaHaptics.selection()
+                                    settings.fontSize = min(ReaderSettings.fontRange.upperBound, settings.fontSize + 1)
+                                } label: {
+                                    Text("A+")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(settings.fontSize >= ReaderSettings.fontRange.upperBound ? NoveliaStyle.muted.opacity(0.45) : NoveliaStyle.ink)
+                                        .frame(minWidth: 52, minHeight: 38)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(settings.fontSize >= ReaderSettings.fontRange.upperBound)
+                                .accessibilityLabel("增大字号")
+                                .hoverEffect(.highlight)
+                            }
+                            Slider(value: $settings.fontSize, in: ReaderSettings.fontRange, step: 1)
+                                .tint(NoveliaStyle.brandGreen)
+                                .accessibilityLabel("正文字号")
+                                .accessibilityValue("\(Int(settings.fontSize)) 点")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    }
+
+                    ReaderBookStyleScopeSection()
+
+                    ReaderExtraSettings(online: online, localMetrics: !online)
                 }
-                Picker("阅读外观", selection: $settings.appearanceRaw) {
-                    ForEach(ReaderAppearance.allCases) { Text($0.title).tag($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                NavigationLink("阅读背景") { ReaderBackgroundSettingsView() }
-                ReaderExtraSettings(online: online, localMetrics: !online)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
-            .navigationTitle("阅读设置").navigationBarTitleDisplayMode(.inline)
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .compatNavigationBarPaperBackground(NoveliaStyle.paper)
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("完成") { dismiss() } } }
         }
+        .id("\(appPaperStyleRaw)-\(appDarkOLED)")
+        .preferredColorScheme(settings.appearance.preferredColorScheme)
+        .compatPresentationDetents(.medium, .large)
+        .compatPresentationDragIndicatorVisible()
+        .compatPresentationBackground(NoveliaStyle.paper)
         .keyboardDismissible()
     }
 }
@@ -855,6 +2370,47 @@ extension EnvironmentValues {
         set { self[ReaderCloseActionKey.self] = newValue }
     }
 }
+
+/// 显示时间只控制快捷入口，超时仍能从阅读菜单返回。跳转标识让连续选章重新计时。
+struct ReaderTOCReturnButton: View {
+    @Binding var jumpID: UUID?
+    let action: () -> Void
+
+    var body: some View {
+        if let jumpID {
+            HStack(spacing: 0) {
+                Button {
+                    self.jumpID = nil
+                    action()
+                } label: {
+                    Label("回到原位", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.leading, 16).padding(.trailing, 10)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                Divider().frame(height: 15)
+                Button { self.jumpID = nil } label: {
+                    Image(systemName: "xmark").font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("收起返回提示")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
+            .padding(.horizontal, 16).padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: jumpID) {
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+                if self.jumpID == jumpID { self.jumpID = nil }
+            }
+        }
+    }
+}
+
 
 /// 与键盘入口共用同一组动作。分页时整个底栏覆盖在正文上，显隐不触发重排。
 struct ReaderActionBar: View {
@@ -892,42 +2448,191 @@ private struct ReaderExtraSettings: View {
     let localMetrics: Bool
     var supportsTextMode = true
     @State private var editing = false
+    @AppStorage(SettingsKey.readerKeepScreenOn) private var keepScreenOn = false
     @AppStorage(SettingsKey.readerMode) private var mode = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var order = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var source = NovelTranslationSource.gpt.rawValue
     @AppStorage(SettingsKey.readerFoldIllustrations) private var fold = false
 
+    private var currentMode: ReaderMode { ReaderMode(rawValue: mode) ?? .bilingual }
+    private var currentOrder: ReaderBilingualOrder { ReaderBilingualOrder(rawValue: order) ?? .originalFirst }
+    private var currentSource: NovelTranslationSource { NovelTranslationSource(rawValue: source) ?? .gpt }
+
+    private var hasCustomProjection: Bool {
+        settings.projection.chinese != .original || (settings.projection.enabled && !settings.projection.replacements.isEmpty)
+    }
+
+    private var projectionBadge: String? {
+        var parts: [String] = []
+        if settings.projection.chinese != .original { parts.append(settings.projection.chinese.title) }
+        if settings.projection.enabled, !settings.projection.replacements.isEmpty {
+            parts.append("\(settings.projection.replacements.count) 条替换")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var recapPromptLabel: String {
+        let days = settings.recaps.promptAfterDays
+        return days == 0 ? "不自动询问" : "\(days) 天后"
+    }
+
     var body: some View {
-        Section("阅读偏好") {
-            Button("本书文字处理") { editing = true }
-                .sheet(isPresented: $editing) { ReaderBookPreferencesView() }
+        MeCardSection(title: "阅读偏好") {
+            Button {
+                editing = true
+            } label: {
+                MeNavigationRow(
+                    title: "本书文字处理",
+                    subtitle: "简繁转换与自定义词条替换",
+                    value: projectionBadge,
+                    valueHighlighted: hasCustomProjection,
+                    systemImage: "character.textbox",
+                    iconTint: .blue
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("本书文字处理")
+            .sheet(isPresented: $editing) { ReaderBookPreferencesView() }
+
             if supportsTextMode {
-                Toggle("分页阅读", isOn: $settings.pagedTextReading)
+                MeRowDivider()
+                ReaderSettingToggleRow(
+                    title: "分页阅读",
+                    systemImage: "book.pages",
+                    iconTint: .indigo,
+                    isOn: $settings.pagedTextReading
+                )
             }
-            ReaderKeepScreenOnMenuItem()
+
+            MeRowDivider()
+
+            ReaderSettingToggleRow(
+                title: "屏幕常亮",
+                subtitle: "阅读期间阻止自动锁屏",
+                systemImage: "sun.max",
+                iconTint: .orange,
+                isOn: Binding(
+                    get: { keepScreenOn },
+                    set: {
+                        keepScreenOn = $0
+                        ReaderKeepScreenOn.apply($0)
+                    }
+                )
+            )
+
             if localMetrics {
-                ReaderRemainingTimeMenu(store: settings.remainingTime)
-                Picker("久未阅读时询问回顾", selection: Binding(
-                    get: { settings.recaps.promptAfterDays }, set: { settings.recaps.promptAfterDays = $0 }
-                )) {
-                    Text("不自动询问").tag(0)
-                    ForEach([3, 7, 14, 30], id: \.self) { Text("\($0) 天后").tag($0) }
+                MeRowDivider()
+                remainingTimeRow
+                MeRowDivider()
+                ReaderSettingMenuRow(
+                    title: "久未阅读时询问回顾",
+                    valueText: recapPromptLabel,
+                    valueHighlighted: settings.recaps.promptAfterDays > 0,
+                    systemImage: "clock.arrow.circlepath",
+                    iconTint: .purple
+                ) {
+                    Picker("久未阅读时询问回顾", selection: Binding(
+                        get: { settings.recaps.promptAfterDays }, set: { settings.recaps.promptAfterDays = $0 }
+                    )) {
+                        Text("不自动询问").tag(0)
+                        ForEach([3, 7, 14, 30], id: \.self) { Text("\($0) 天后").tag($0) }
+                    }
                 }
             }
         }
+
         if online {
-            Section("在线内容") {
-                Picker("显示内容", selection: $mode) {
-                    ForEach(ReaderMode.allCases) { Text($0.title).tag($0.rawValue) }
+            MeCardSection(title: "在线内容") {
+                ReaderSettingMenuRow(
+                    title: "显示内容",
+                    valueText: currentMode.title,
+                    systemImage: "doc.text",
+                    iconTint: .blue
+                ) {
+                    Picker("显示内容", selection: $mode) {
+                        ForEach(ReaderMode.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
                 }
-                Picker("双语排列", selection: $order) {
-                    ForEach(ReaderBilingualOrder.allCases) { Text($0.title).tag($0.rawValue) }
+                MeRowDivider()
+                ReaderSettingMenuRow(
+                    title: "双语排列",
+                    valueText: currentOrder.title,
+                    systemImage: "arrow.up.arrow.down",
+                    iconTint: .teal
+                ) {
+                    Picker("双语排列", selection: $order) {
+                        ForEach(ReaderBilingualOrder.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
                 }
-                Picker("译文来源", selection: $source) {
-                    ForEach(NovelTranslationSource.allCases) { Text($0.title).tag($0.rawValue) }
+                MeRowDivider()
+                ReaderSettingMenuRow(
+                    title: "译文来源",
+                    valueText: currentSource.title,
+                    systemImage: "globe",
+                    iconTint: .indigo
+                ) {
+                    Picker("译文来源", selection: $source) {
+                        ForEach(NovelTranslationSource.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
                 }
-                Toggle("折叠插图", isOn: $fold)
+                MeRowDivider()
+                ReaderSettingToggleRow(
+                    title: "折叠插图",
+                    systemImage: "photo.on.rectangle.angled",
+                    iconTint: .orange,
+                    isOn: $fold
+                )
             }
         }
+    }
+
+    private var remainingTimeRow: some View {
+        let store = settings.remainingTime
+        return HStack(spacing: 12) {
+            MeIconBadge(systemImage: "hourglass", tint: .teal)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("剩余阅读时间")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(NoveliaStyle.ink)
+                Text("估算本章与本卷剩余阅读时长")
+                    .font(NoveliaStyle.fontCaption)
+                    .foregroundStyle(NoveliaStyle.muted)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                Toggle("显示剩余时间", isOn: Binding(
+                    get: { store.preferences.isEnabled },
+                    set: { store.preferences.isEnabled = $0 }
+                ))
+                Toggle("学习我的默读速度", isOn: Binding(
+                    get: { store.preferences.learnsSpeed },
+                    set: { store.preferences.learnsSpeed = $0 }
+                ))
+                Toggle("使用手动速度", isOn: Binding(
+                    get: { store.preferences.usesManualSpeed },
+                    set: { store.preferences.usesManualSpeed = $0 }
+                ))
+                Picker("阅读语言", selection: Binding(
+                    get: { store.preferences.language },
+                    set: { store.preferences.language = $0 }
+                )) {
+                    ForEach(ReadingSpeedLanguage.allCases) { Text($0.title).tag($0) }
+                }
+                Menu("手动速度：\(Int(store.preferences.manualSpeed)) 字/词每分钟") {
+                    ForEach([100, 200, 300, 400, 500, 600, 800, 1_000], id: \.self) { speed in
+                        Button("\(speed) 字/词每分钟") { store.preferences.manualSpeed = Double(speed) }
+                    }
+                }
+                Button("清除已学习的速度", role: .destructive) { store.clearLearning() }
+            } label: {
+                ReaderMenuPillLabel(
+                    text: store.preferences.isEnabled ? "已开启" : "已关闭",
+                    highlighted: store.preferences.isEnabled
+                )
+            }
+            .accessibilityLabel("剩余阅读时间，\(store.preferences.isEnabled ? "已开启" : "已关闭")")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }

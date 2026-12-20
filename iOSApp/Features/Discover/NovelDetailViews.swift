@@ -35,6 +35,12 @@ struct NovelDetailView: View {
     @State private var translations = false
     @State private var reversed = false
     @State private var compactTitle = false
+    @State private var isSearchingCatalog = false
+    @State private var catalogQuery = ""
+    @State private var selectedCatalogRange: Int?
+    @State private var didSelectCatalogRangeManually = false
+
+    private static let catalogRangeSize = 100
 
     private var informationCard: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -227,6 +233,9 @@ struct NovelDetailView: View {
             guard !Task.isCancelled, auth.sessionIdentity == identity else { return }
             displayNovel = detail.novel
             cloudLastReadChapterID = detail.lastReadChapterID
+            if !didSelectCatalogRangeManually {
+                selectedCatalogRange = defaultCatalogRangeStart
+            }
             isUsingOfflineCatalog = false
             favorites.updateStatus(from: detail.novel, account: account)
             try? await offlineStore.saveCatalog(detail.novel, account: offlineAccount)
@@ -257,25 +266,183 @@ struct NovelDetailView: View {
         favorites.contains(displayNovel) || favorites.folderID(for: displayNovel) != nil
     }
 
+    private var defaultCatalogRangeStart: Int {
+        guard hasPosition, displayNovel.chapters.count > 80 else { return 0 }
+        return (continueChapterIndex / Self.catalogRangeSize) * Self.catalogRangeSize
+    }
+
+    private var catalogRanges: [Int] {
+        let total = displayNovel.chapters.count
+        guard total > 80 else { return [] }
+        let starts = Array(stride(from: 0, to: total, by: Self.catalogRangeSize))
+        return reversed ? starts.reversed() : starts
+    }
+
+    private var activeCatalogRangeStart: Int {
+        let starts = catalogRanges
+        guard !starts.isEmpty else { return 0 }
+        if let selected = selectedCatalogRange, starts.contains(selected) {
+            return selected
+        }
+        return defaultCatalogRangeStart
+    }
+
+    private var visibleChapterEntries: [(index: Int, chapter: NovelChapter)] {
+        let all = Array(displayNovel.chapters.enumerated().map { (index: $0.offset, chapter: $0.element) })
+        let trimmed = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped: [(index: Int, chapter: NovelChapter)]
+        if !trimmed.isEmpty {
+            scoped = all.filter { $0.chapter.title.localizedCaseInsensitiveContains(trimmed) }
+        } else if all.count > 80 {
+            let start = activeCatalogRangeStart
+            let end = min(start + Self.catalogRangeSize, all.count)
+            scoped = Array(all[start..<end])
+        } else {
+            scoped = all
+        }
+        return reversed ? Array(scoped.reversed()) : scoped
+    }
+
     private func catalogHeader(_ proxy: ScrollViewProxy) -> some View {
-        HStack {
-            Text("目录").font(.title3.bold())
-            Text("\(displayNovel.chapters.count) 章").foregroundStyle(.secondary)
-            if !cachedChapterIDs.isEmpty { Text("已缓存 \(cachedChapterIDs.count)").foregroundStyle(NoveliaStyle.brandGreen) }
-            Spacer()
-            if hasPosition, !displayNovel.chapters.isEmpty {
-                Button { locate(proxy) } label: { Image(systemName: "scope").frame(width: 44, height: 44) }
-                    .accessibilityLabel("定位上次阅读")
+        let total = displayNovel.chapters.count
+        let trimmed = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 10) {
+            // 标题栏严格保持无框留白单行，避免窄屏下字块套框挤压换行。
+            HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("目录")
+                        .font(.title3.bold())
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .fixedSize()
+                    Text("\(total) 章")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(NoveliaStyle.muted)
+                        .fixedSize()
+                    if !cachedChapterIDs.isEmpty {
+                        Text("已缓存 \(cachedChapterIDs.count)")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                            .fixedSize()
+                    }
+                }
+                Spacer(minLength: 6)
+                if total > 0 {
+                    HStack(spacing: 14) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                isSearchingCatalog.toggle()
+                                if !isSearchingCatalog { catalogQuery = "" }
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(isSearchingCatalog ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
+                                .frame(minWidth: 28, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isSearchingCatalog ? "收起章节搜索" : "搜索章节")
+
+                        if hasPosition {
+                            Button { locate(proxy) } label: {
+                                Image(systemName: "scope")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(NoveliaStyle.ink)
+                                    .frame(minWidth: 28, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("定位上次阅读")
+                        }
+
+                        Button(reversed ? "倒序 ↓" : "正序 ↑") { reversed.toggle() }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                            .fixedSize()
+                            .frame(minHeight: 44)
+                    }
+                }
             }
-            Button(reversed ? "倒序 ↓" : "正序 ↑") { reversed.toggle() }
-                .frame(minHeight: 44)
-        }.font(.footnote).padding(.top, 10)
+
+            if isSearchingCatalog {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14))
+                        .foregroundStyle(NoveliaStyle.muted)
+                    TextField("搜索全部 \(total) 章…", text: $catalogQuery)
+                        .font(.subheadline)
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .textInputAutocapitalization(.never)
+                        .compatAutocorrectionDisabled()
+                    if !catalogQuery.isEmpty {
+                        Button { catalogQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清除章节搜索")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 2)
+            } else if total > 80 && trimmed.isEmpty {
+                let starts = catalogRanges
+                let activeStart = activeCatalogRangeStart
+                let currentIndex = hasPosition ? continueChapterIndex : -1
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(starts, id: \.self) { start in
+                            let end = min(start + Self.catalogRangeSize, total)
+                            let isSelected = start == activeStart
+                            let containsCurrent = currentIndex >= start && currentIndex < end
+                            Button {
+                                didSelectCatalogRangeManually = true
+                                withAnimation(.easeInOut(duration: 0.16)) { selectedCatalogRange = start }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text("\(start + 1)–\(end)")
+                                        .font(.footnote.weight(.medium).monospacedDigit())
+                                    if containsCurrent {
+                                        Circle()
+                                            .fill(isSelected ? Color.white : NoveliaStyle.brandGreen)
+                                            .frame(width: 5, height: 5)
+                                    }
+                                }
+                                .foregroundStyle(isSelected ? Color.white : NoveliaStyle.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(isSelected ? NoveliaStyle.brandGreen : NoveliaStyle.card, in: Capsule())
+                                .overlay(Capsule().strokeBorder(isSelected ? NoveliaStyle.brandGreen : NoveliaStyle.hairline, lineWidth: 0.75))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(NoveliaStyle.hairline).frame(height: 0.5)
+        }
     }
 
     private func locate(_ proxy: ScrollViewProxy) {
         let index = continueChapterIndex
         guard displayNovel.chapters.indices.contains(index) else { return }
-        withAnimation { proxy.scrollTo(displayNovel.chapters[index].id, anchor: .center) }
+        if !catalogQuery.isEmpty { catalogQuery = "" }
+        if displayNovel.chapters.count > 80 {
+            selectedCatalogRange = (index / Self.catalogRangeSize) * Self.catalogRangeSize
+        }
+        let targetID = displayNovel.chapters[index].id
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(targetID, anchor: .center) }
+        }
     }
 
     @ViewBuilder private var catalogStatus: some View {
@@ -320,40 +487,111 @@ struct NovelDetailView: View {
     }
 
     @ViewBuilder private var chapterList: some View {
-        // 倒序只改变展示顺序，阅读器始终接收原始目录下标。
-        let items = Array(displayNovel.chapters.enumerated())
+        // 倒序与百章分段只改变展示顺序和范围，阅读器始终接收原始目录下标。
+        let entries = visibleChapterEntries
         let current = hasPosition ? continueChapterIndex : -1
-        ForEach(reversed ? Array(items.reversed()) : items, id: \.element.id) { index, chapter in
-            let cached = cachedChapterIDs.contains(chapter.id)
-            let active = index == current
-            BrowseReadingLink(destination: .online(displayNovel, index)) {
-                HStack(spacing: 12) {
-                    Text(String(format: "%02d", index + 1)).font(.system(.subheadline, design: .serif).italic())
-                        .foregroundStyle(active ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
-                        .frame(minWidth: 26)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(chapter.title).font(.body.weight(active ? .semibold : .regular))
-                            .foregroundStyle(active ? NoveliaStyle.brandGreen : NoveliaStyle.ink)
-                        HStack {
-                            if active { Text("上次读到").foregroundStyle(NoveliaStyle.brandGreen) }
-                            if let date = chapter.formattedUpdateDate { Text(date).foregroundStyle(.secondary) }
-                        }.font(.caption)
-                    }
-                    Spacer()
-                    if cached {
-                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(NoveliaStyle.brandGreen)
-                            .accessibilityLabel("已离线缓存")
-                    } else {
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 11).frame(minHeight: 56).contentShape(Rectangle())
-                    // HStack 内的 Divider 会继承水平方向，显式限定为横向细线。
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(NoveliaStyle.hairline).frame(height: 0.5)
-                    }
+        let trimmed = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if entries.isEmpty && !trimmed.isEmpty {
+            Text("没有匹配“\(trimmed)”的章节")
+                .font(.footnote)
+                .foregroundStyle(NoveliaStyle.muted)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 28)
+        } else {
+            ForEach(entries, id: \.chapter.id) { index, chapter in
+                let cached = cachedChapterIDs.contains(chapter.id)
+                let active = index == current
+                BrowseReadingLink(destination: .online(displayNovel, index)) {
+                    chapterRowLabel(chapter: chapter, active: active, cached: cached)
+                }
+                .buttonStyle(.plain)
+                .id(chapter.id)
+                .disabled(isUsingOfflineCatalog && !cached)
             }
-            .buttonStyle(.plain).id(chapter.id)
-            .disabled(isUsingOfflineCatalog && !cached)
+        }
+    }
+
+    @ViewBuilder
+    private func chapterRowLabel(chapter: NovelChapter, active: Bool, cached: Bool) -> some View {
+        if active {
+            let anchor = OnlineChapterAnchor.read(readerSettings.defaults, book: displayNovel.id,
+                                                  account: auth.offlineAccountScope, chapter: chapter.id)
+            let badgeText = anchor.map { "上次读到 · \($0.label)" } ?? "上次读到"
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(chapter.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 8) {
+                        Text(badgeText)
+                            .font(.footnote.weight(.medium).monospacedDigit())
+                            .foregroundStyle(NoveliaStyle.brandGreen)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 5))
+                        if let date = chapter.formattedUpdateDate {
+                            Text(date)
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(NoveliaStyle.muted)
+                        }
+                    }
+                }
+                Spacer(minLength: 6)
+                if cached {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .accessibilityLabel("已离线缓存")
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(NoveliaStyle.brandGreen.opacity(0.7))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(minHeight: 58, alignment: .leading)
+            .background(NoveliaStyle.brandGreen.opacity(0.11), in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+            .overlay(RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium).strokeBorder(NoveliaStyle.brandGreen.opacity(0.25), lineWidth: 1))
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(NoveliaStyle.brandGreen)
+                    .frame(width: 3)
+                    .padding(.vertical, 10)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        } else {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(chapter.title)
+                        .font(.body)
+                        .foregroundStyle(NoveliaStyle.ink)
+                        .multilineTextAlignment(.leading)
+                    if let date = chapter.formattedUpdateDate {
+                        Text(date)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(NoveliaStyle.muted)
+                    }
+                }
+                Spacer(minLength: 8)
+                if cached {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(NoveliaStyle.brandGreen)
+                        .accessibilityLabel("已离线缓存")
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(NoveliaStyle.muted.opacity(0.45))
+                }
+            }
+            .padding(.vertical, 12)
+            .frame(minHeight: 54, alignment: .leading)
+            .contentShape(Rectangle())
+            // HStack 内的 Divider 会继承水平方向，显式限定为横向细线。
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(NoveliaStyle.hairline).frame(height: 0.5)
+            }
         }
     }
 
