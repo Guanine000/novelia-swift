@@ -235,10 +235,59 @@ final class WebNovelDownloadStore: ObservableObject {
     func updateEPUB(_ book: DownloadedWebNovel, configuration: WebNovelEPUBUpdateConfiguration? = nil) async throws -> Bool {
         let request = try UpdateWebNovel.Request(book, configuration: configuration)
         guard progress[book.id] == nil else { throw WebNovelEPUBUpdateError.busy }
-        try await loadIfNeeded()
-        // 初次加载会让出主执行器，期间另一个入口可能已经开始更新。
-        guard progress[book.id] == nil else { throw WebNovelEPUBUpdateError.busy }
-        guard books.first(where: { $0.id == book.id }) == book else { throw WebNovelEPUBUpdateError.changed }
+        guard let queue = downloadQueue else { return try await performUpdate(book, request: request) }
+        try Task.checkCancellation()
+        let id = "web:\(book.id)"
+        let result = UpdateResult()
+        let format = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                result.pending = continuation
+                let accepted = queue.enqueue(
+                    id: id, kind: .webNovel, lane: .file, title: book.novel.title, subtitle: "更新 " + format,
+                    onQueued: { [weak self] in
+                        self?.progress[book.id] = .queued
+                        self?.errors[book.id] = nil
+                    },
+                    onCancelWhileQueued: { [weak self] in
+                        self?.progress[book.id] = nil
+                        result.finish(.failure(CancellationError()))
+                    }
+                ) { [weak self] report in
+                    do {
+                        guard let self else { throw CancellationError() }
+                        let changed = try await self.performUpdate(book, request: request, report: report)
+                        result.finish(.success(changed))
+                    } catch {
+                        result.finish(.failure(error))
+                        throw error
+                    }
+                }
+                if !accepted { result.finish(.failure(WebNovelEPUBUpdateError.busy)) }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if result.pending != nil { queue.cancel(id: id) }
+            }
+        }
+    }
+
+    // 原调用者只等第一次结果。用户从队列重试时，不能重复恢复旧页面的 continuation。
+    @MainActor private final class UpdateResult {
+        var pending: CheckedContinuation<Bool, Error>?
+        func finish(_ value: Result<Bool, Error>) {
+            let current = pending
+            pending = nil
+            current?.resume(with: value)
+        }
+    }
+
+    private func performUpdate(_ book: DownloadedWebNovel, request: UpdateWebNovel.Request,
+                               report: DownloadQueue.ProgressReporter? = nil) async throws -> Bool {
+        if report == nil {
+            try await loadIfNeeded()
+            guard progress[book.id] == nil else { throw WebNovelEPUBUpdateError.busy }
+        }
         progress[book.id] = .waiting
         errors[book.id] = nil
         defer { progress[book.id] = nil }
@@ -246,8 +295,14 @@ final class WebNovelDownloadStore: ObservableObject {
                                     fileCopier: syncFileCopier, repository: repository, prepareEPUBUpdate: prepareEPUBUpdate,
                                     prepareTXTUpdate: prepareTXTUpdate)
         do {
+            if report != nil { try await loadIfNeeded() }
+            try Task.checkCancellation()
+            guard books.first(where: { $0.id == book.id }) == book else { throw WebNovelEPUBUpdateError.changed }
             return try await update.run(request, current: { books.first { $0.id == book.id } },
-                                        progress: { self.progress[book.id] = $0 },
+                                        progress: {
+                                            self.progress[book.id] = $0
+                                            report?($0.fraction, $0.queueDetailLabel)
+                                        },
                                         publish: { if books != $0 { books = $0 } })
         } catch {
             if Task.isCancelled { throw CancellationError() }

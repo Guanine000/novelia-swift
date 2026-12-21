@@ -162,4 +162,90 @@ final class DownloadQueueTests: XCTestCase {
         fileGate.open()
         await waitUntil { queue.activeCount == 0 }
     }
+
+    func testPauseOrderAndSeparateLanes() async {
+        let queue = DownloadQueue(maxConcurrentFiles: 1)
+        let gate = Gate()
+        queue.setPaused(true)
+        for id in ["A", "B", "C", "D"] {
+            queue.enqueue(id: id, kind: id == "D" ? .offlineChapters : .webNovel,
+                          lane: id == "D" ? .offlineChapters : .file, title: id, subtitle: "") { _ in await gate.wait() }
+        }
+        XCTAssertEqual(queue.runningCount, 0)
+        let c = queue.waiting(in: .file)[2]
+        queue.move(c, by: nil)
+        queue.move(c, by: 1)
+        XCTAssertEqual(queue.waiting(in: .file).map(\.id), ["A", "C", "B"])
+        queue.move(c, by: -1)
+        queue.setPaused(false)
+        XCTAssertEqual(Set(queue.items.filter { $0.status == .running }.map(\.id)), ["C", "D"])
+        queue.setPaused(true)
+        gate.open()
+        await waitUntil { queue.runningCount == 0 }
+        XCTAssertEqual(queue.queuedCount, 2)
+        queue.setPaused(false)
+        await waitUntil { queue.activeCount == 0 }
+        XCTAssertEqual(queue.completedItems.count, 4)
+    }
+
+    func testBulkCancelAndRetryAfterCleanup() async {
+        let queue = DownloadQueue(maxConcurrentFiles: 1)
+        let gate = Gate()
+        var starts: [String] = []
+        var queuedCancellations = 0
+        for id in ["A", "B", "C"] {
+            queue.enqueue(id: id, kind: .webNovel, lane: .file, title: id, subtitle: "",
+                          onCancelWhileQueued: { queuedCancellations += 1 }) { _ in
+                starts.append(id)
+                await gate.wait()
+                try Task.checkCancellation()
+            }
+        }
+        await waitUntil { starts == ["A"] }
+        queue.cancel(ids: ["A", "B"])
+        XCTAssertFalse(queue.retry(id: "A"))
+        XCTAssertEqual(queuedCancellations, 1)
+        XCTAssertEqual(queue.queuedCount, 1)
+        gate.open()
+        await waitUntil { queue.activeCount == 0 }
+        XCTAssertEqual(starts, ["A", "C"])
+        XCTAssertTrue(queue.retry(id: "A"))
+        await waitUntil { queue.activeCount == 0 }
+        XCTAssertEqual(starts, ["A", "C", "A"])
+    }
+
+    func testLateProgressCannotOverwriteRetry() async {
+        let queue = DownloadQueue()
+        var stale: DownloadQueue.ProgressReporter?
+        let gate = Gate()
+        queue.enqueue(id: "A", kind: .webNovel, lane: .file, title: "A", subtitle: "") { report in
+            if stale == nil {
+                stale = report
+                throw CancellationError()
+            }
+            report(0.6, "新任务")
+            await gate.wait()
+        }
+        await waitUntil { queue.activeCount == 0 }
+        XCTAssertTrue(queue.retry(id: "A"))
+        await waitUntil { queue.items.first?.fraction == 0.6 }
+        stale?(0.1, "旧任务")
+        XCTAssertEqual(queue.items.first?.detailText, "新任务")
+        gate.open()
+        await waitUntil { queue.activeCount == 0 }
+    }
+
+    func testRetrySelectionAppendsBehindExistingWorkInDisplayOrder() {
+        let queue = DownloadQueue()
+        queue.setPaused(true)
+        for id in ["A", "B", "C"] {
+            queue.enqueue(id: id, kind: .webNovel, lane: .file, title: id, subtitle: "") { _ in }
+        }
+        queue.cancel(ids: ["A", "B"])
+        queue.retry(ids: ["B", "A", "B", "C"])
+        XCTAssertEqual(queue.waiting(in: .file).map(\.id), ["C", "B", "A"])
+        XCTAssertEqual(queue.runningCount, 0)
+        queue.cancelAllActive()
+        XCTAssertEqual(queue.activeCount, 0)
+    }
 }

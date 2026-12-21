@@ -356,6 +356,23 @@ private struct ArchitectureCharacterReplyAI: ReadingAICompleting {
         return result
     }
 }
+/// 两个通道保持满载，让 UI 测试能确定地调整等待顺序，无需访问网络或写入书库。
+@MainActor
+func seedValidationDownloads(_ queue: DownloadQueue) {
+    let args = ProcessInfo.processInfo.arguments
+    guard Bundle.main.bundleIdentifier == "cc.novelia.ios.architecture-validation",
+          args.contains("-architectureValidation"), args.contains("-architectureDownloads") else { return }
+    for (index, name) in ["海边的旧书店", "春日来信 · 第三卷", "潮汐与灯塔", "白昼旅行者", "星河列车 · 第二卷", "风从海上来", "夏日放映室"].enumerated() {
+        let chapters = index == 2 || index == 6
+        let kind: DownloadQueueTaskKind = chapters ? .offlineChapters : (index % 3 == 1 ? .wenkuVolume : .webNovel)
+        queue.enqueue(id: "fixture-download-\(index)", kind: kind, lane: chapters ? .offlineChapters : .file,
+                      title: name, subtitle: chapters ? "第 1–100 章" : (index == 3 ? "TXT" : "EPUB")) { progress in
+            progress(0.52, chapters ? "已缓存 52 章" : "5.2 MB / 10 MB")
+            try await Task.sleep(nanoseconds: 180_000_000_000)
+        }
+    }
+}
+
 /// 只在独立验证 App 中改变内容区宽度和尺寸类别，不模拟或宣称系统真实分屏。
 /// RootView 始终是同一个实例，用于核对分栏收起/展开时搜索、选择和导航状态的连续性。
 struct ArchitectureBrowseViewport: ViewModifier {

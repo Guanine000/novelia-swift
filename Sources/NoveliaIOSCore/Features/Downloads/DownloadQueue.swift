@@ -58,7 +58,7 @@ struct DownloadQueueItem: Identifiable, Equatable, Sendable {
     var status: DownloadQueueStatus
     var fraction: Double?
     var detailText: String
-    let enqueuedAt: Date
+    var enqueuedAt: Date
     var updatedAt: Date
     var canRetry: Bool
 }
@@ -82,8 +82,10 @@ final class DownloadQueue: ObservableObject {
     let maxConcurrentOfflineChapters: Int
 
     private var specs: [String: JobSpec] = [:]
+    private var attempts: [String: UUID] = [:]
     private var runningTasks: [String: Task<Void, Never>] = [:]
-    private var pendingIDsByLane: [DownloadQueueLane: [String]] = [
+    @Published private(set) var isPaused = false
+    @Published private var pendingIDsByLane: [DownloadQueueLane: [String]] = [
         .file: [],
         .offlineChapters: []
     ]
@@ -93,17 +95,54 @@ final class DownloadQueue: ObservableObject {
         self.maxConcurrentOfflineChapters = max(1, maxConcurrentOfflineChapters)
     }
 
-    var activeItems: [DownloadQueueItem] { items.filter { $0.status.isActive } }
+    // 排名直接取调度器的顺序。筛选类型时也保留另一种文件占用的队位。
+    func waiting(in lane: DownloadQueueLane) -> [DownloadQueueItem] {
+        let byID = Dictionary(uniqueKeysWithValues: items.filter { $0.status == .queued && $0.lane == lane }.map { ($0.id, $0) })
+        return pendingIDsByLane[lane, default: []].compactMap { byID[$0] }
+    }
+
+    func rank(of item: DownloadQueueItem) -> Int? {
+        pendingIDsByLane[item.lane]?.firstIndex(of: item.id).map { $0 + 1 }
+    }
+
+    func move(_ item: DownloadQueueItem, by offset: Int?) {
+        guard var ids = pendingIDsByLane[item.lane], let old = ids.firstIndex(of: item.id) else { return }
+        let target = offset.map { old + $0 } ?? 0
+        guard ids.indices.contains(target), target != old else { return }
+        ids.remove(at: old)
+        ids.insert(item.id, at: target)
+        pendingIDsByLane[item.lane] = ids
+    }
+
+    func setPaused(_ paused: Bool) {
+        isPaused = paused
+        if !paused {
+            pump(lane: .file)
+            pump(lane: .offlineChapters)
+        }
+    }
+
+    // 先撤出全部选中的等待项，再停止运行项，避免中途启动本应取消的任务。
+    func cancel(ids: Set<String>) {
+        let selected = items.filter { ids.contains($0.id) }
+        for item in selected where item.status == .queued { cancel(id: item.id) }
+        for item in selected where item.status == .running { cancel(id: item.id) }
+    }
+
+    func isStopping(_ id: String) -> Bool { runningTasks[id]?.isCancelled == true }
+
+    var activeItems: [DownloadQueueItem] { items.filter { $0.status == .running } + waiting(in: .file) + waiting(in: .offlineChapters) }
     var failedItems: [DownloadQueueItem] { items.filter { $0.status.isFailed } }
     var completedItems: [DownloadQueueItem] { items.filter { $0.status == .completed || $0.status == .cancelled } }
     var runningCount: Int { items.filter { $0.status == .running }.count }
     var queuedCount: Int { items.filter { $0.status == .queued }.count }
     var activeCount: Int { runningCount + queuedCount }
     var failedCount: Int { failedItems.count }
-    var hasBannerItems: Bool { activeCount > 0 || failedCount > 0 }
+    var hasBannerItems: Bool { isPaused || activeCount > 0 || failedCount > 0 }
 
     /// 供书架顶部轻量状态条展示的一句话摘要。
     var bannerSummary: String {
+        if isPaused { return "调度已暂停 · 下载中 \(runningCount) · 等待 \(queuedCount)" }
         if runningCount > 0 && queuedCount > 0 {
             return "正在下载 \(runningCount) 项 · 排队 \(queuedCount) 项"
         }
@@ -132,6 +171,7 @@ final class DownloadQueue: ObservableObject {
         onCancelWhileQueued: (@MainActor () -> Void)? = nil,
         work: @escaping WorkClosure
     ) -> Bool {
+        guard runningTasks[id] == nil else { return false }
         if let existing = items.first(where: { $0.id == id }), existing.status.isActive {
             return false
         }
@@ -174,13 +214,9 @@ final class DownloadQueue: ObservableObject {
             items[idx].updatedAt = Date()
             specs[id]?.onCancelWhileQueued?()
         case .running:
-            items[idx].status = .cancelled
-            items[idx].fraction = nil
-            items[idx].detailText = "已取消"
-            items[idx].updatedAt = Date()
+            // 等待旧任务退出文件事务并清理 Store 后再释放槽位，防止重试与旧任务交叉写入。
             runningTasks[id]?.cancel()
-            runningTasks[id] = nil
-            pump(lane: lane)
+            items[idx].detailText = "正在取消…"
         case .completed, .failed, .cancelled:
             break
         }
@@ -188,10 +224,7 @@ final class DownloadQueue: ObservableObject {
 
     /// 取消全部排队中和进行中的任务。
     func cancelAllActive() {
-        let activeIDs = items.filter { $0.status.isActive }.map(\.id)
-        for id in activeIDs {
-            cancel(id: id)
-        }
+        cancel(ids: Set(activeItems.map(\.id)))
     }
 
     /// 切换账号时取消并移除非当前账号作用域的任务（如离线章节缓存），避免跨账号残留。
@@ -220,12 +253,18 @@ final class DownloadQueue: ObservableObject {
         items[idx].status = .queued
         items[idx].fraction = nil
         items[idx].detailText = "排队中"
-        items[idx].updatedAt = Date()
+        items[idx].enqueuedAt = Date()
+        items[idx].updatedAt = items[idx].enqueuedAt
         pendingIDsByLane[lane, default: []].removeAll { $0 == id }
         pendingIDsByLane[lane, default: []].append(id)
         spec.onQueued?()
         pump(lane: lane)
         return true
+    }
+
+    /// 批量重试保持调用方给出的可见顺序，只追加到对应队尾。
+    func retry(ids: [String]) {
+        for id in ids { _ = retry(id: id) }
     }
 
     /// 清理所有已完成、失败或已取消的历史条目（保留活跃任务）。
@@ -255,6 +294,7 @@ final class DownloadQueue: ObservableObject {
     }
 
     private func pump(lane: DownloadQueueLane) {
+        guard !isPaused else { return }
         let maxCount = limit(for: lane)
         while runningCount(in: lane) < maxCount {
             guard var pending = pendingIDsByLane[lane], !pending.isEmpty else { break }
@@ -273,11 +313,14 @@ final class DownloadQueue: ObservableObject {
         items[idx].detailText = "准备中…"
         items[idx].updatedAt = Date()
 
+        let attempt = UUID()
+        attempts[id] = attempt
         let task = Task { [weak self] in
             guard let self else { return }
             do {
+                if Task.isCancelled { spec.onCancelWhileQueued?(); throw CancellationError() }
                 try await spec.work { [weak self] fraction, detail in
-                    guard let self,
+                    guard let self, self.attempts[id] == attempt, !self.isStopping(id),
                           let currentIdx = self.items.firstIndex(where: { $0.id == id }),
                           self.items[currentIdx].status == .running else { return }
                     self.items[currentIdx].fraction = fraction.map { min(1, max(0, $0)) }
@@ -288,36 +331,34 @@ final class DownloadQueue: ObservableObject {
             } catch is CancellationError {
                 self.finish(id: id, lane: lane, result: .cancelled)
             } catch {
-                self.finish(id: id, lane: lane, result: .failed(error.localizedDescription))
+                self.finish(id: id, lane: lane, result: Task.isCancelled ? .cancelled : .failed(error.localizedDescription))
             }
         }
         runningTasks[id] = task
     }
 
     private func finish(id: String, lane: DownloadQueueLane, result: DownloadQueueStatus) {
+        attempts[id] = nil
         runningTasks[id] = nil
         if let idx = items.firstIndex(where: { $0.id == id }) {
-            // 若已被外部标记为 cancelled，不覆盖为 failed/completed。
-            if items[idx].status != .cancelled {
-                items[idx].status = result
-                switch result {
-                case .completed:
-                    items[idx].fraction = 1
-                    items[idx].detailText = "已完成"
-                    items[idx].canRetry = false
-                    specs[id] = nil
-                case .failed(let message):
-                    items[idx].detailText = message
-                    items[idx].canRetry = specs[id] != nil
-                case .cancelled:
-                    items[idx].fraction = nil
-                    items[idx].detailText = "已取消"
-                    items[idx].canRetry = specs[id] != nil
-                case .queued, .running:
-                    break
-                }
-                items[idx].updatedAt = Date()
+            items[idx].status = result
+            switch result {
+            case .completed:
+                items[idx].fraction = 1
+                items[idx].detailText = "已完成"
+                items[idx].canRetry = false
+                specs[id] = nil
+            case .failed(let message):
+                items[idx].detailText = message
+                items[idx].canRetry = specs[id] != nil
+            case .cancelled:
+                items[idx].fraction = nil
+                items[idx].detailText = "已取消"
+                items[idx].canRetry = specs[id] != nil
+            case .queued, .running:
+                break
             }
+            items[idx].updatedAt = Date()
         }
         pump(lane: lane)
     }

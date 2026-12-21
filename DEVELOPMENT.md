@@ -947,5 +947,8 @@ EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `
 `Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift` 与 `iOSApp/Features/Downloads/DownloadQueueView.swift` 由 `RootView` 持有并注入环境，协调 `WebNovelDownloadStore`、`WenkuLocalLibraryStore` 与 `OfflineChapterBatch` 三类下载任务：
 
 - **双通道限并发与去重**：整本文件通道（`.file`，默认并发 2）与离线章节通道（`.offlineChapters`，默认并发 1）相互独立，避免批量抓章阻塞整本下载；同一任务 ID 在途或排队时自动去重。
-- **保留原有契约**：队列仅负责会话内调度、实时进度聚合、取消与失败重试，不新增第二套持久化文件，原有文件事务、EPUB 体检确认、WebDAV 同步及账号隔离（`syncAccountScope`）全部保持不变。
+- **保留原有契约**：队列仅负责会话内调度、实时进度聚合、同通道移位、暂停新任务调度、批量取消与重试，不新增第二套持久化文件，原有文件事务、EPUB 体检确认、WebDAV 同步及账号隔离（`syncAccountScope`）全部保持不变。
 - **入口**：本地书库与网络小说书架右上角「•••」菜单及活跃任务状态条、以及「我的 → 离线章节管理」顶部入口均直达 `DownloadQueueView`。`DownloadQueueTests` 与 `test_library_transactions.py` 覆盖并发上限、排队顺序、取消、重试与账号切换隔离。
+
+- 等待顺序以 `pendingIDsByLane` 为准，类型筛选不改变真实队位。批量取消先撤等待项，运行项清理完成后释放槽位；每次执行独立标识，旧进度回调不能覆盖重试。暂停不终止正在执行的传输。
+- 网站整本 TXT／EPUB 更新与首次下载共用 `web:<作品 ID>`；调用页面只等待首次结果，队列重试不重复通知原页面。保留原 UpdateWebNovel 文件事务、旧记录复核与 TXT／EPUB 阅读状态承接。WebDAV 取回仍走同步流程。独立 Debug 验证 App 的 `testDownloadQueueControls` 使用内存任务验证排序、批量取消、重试与暂停恢复。

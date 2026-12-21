@@ -399,6 +399,9 @@ struct RootView: View {
     init(services: AppServices) {
         self.services = services
         let queue = DownloadQueue()
+        #if DEBUG
+        seedValidationDownloads(queue)
+        #endif
         _downloadQueue = StateObject(wrappedValue: queue)
         _webDAVSync = StateObject(wrappedValue: services.local.sync)
         _favorites = StateObject(wrappedValue: FavoritesStore(api: services.api.favorites, session: services.account))

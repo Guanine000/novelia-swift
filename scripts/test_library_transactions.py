@@ -230,7 +230,8 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let request = WebNovelFileDownload(mode: .bilingual, translations: [.gpt, .sakura],
       translationsMode: .parallel, bilingualOrder: .chineseThenJapanese, fileType: kind, filenameLanguage: .japanese)
   var validations = 0
-  let store = WebNovelDownloadStore(api: api, directory: dir, prepareEPUBUpdate: { _, old, new in
+  let queue = DownloadQueue()
+  let store = WebNovelDownloadStore(api: api, directory: dir, downloadQueue: queue, prepareEPUBUpdate: { _, old, new in
    let original = try Data(contentsOf: old), replacement = try Data(contentsOf: new)
    precondition(original != replacement)
    validations += 1
@@ -239,8 +240,18 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   precondition(accepted)
   let old = store.books[0]
   await api.configure(data: Data("changed".utf8))
+  queue.setPaused(true)
+  let cancelled = Task { try await store.updateEPUB(old) }
+  try await waitUntil { queue.queuedCount == 1 }
+  precondition(store.progress[old.id] == .queued)
+  cancelled.cancel()
+  do { _ = try await cancelled.value; preconditionFailure("queued update survived cancellation") }
+  catch is CancellationError {}
+  precondition(store.progress.isEmpty && queue.activeCount == 0 && store.books == [old])
   let gate = await api.blockNextDownload()
   let task = Task { try await store.updateEPUB(old) }
+  try await waitUntil { queue.queuedCount == 1 }
+  queue.setPaused(false)
   try await gate.waitForRequest()
   precondition(store.progress[old.id] == .waiting && store.books == [old])
   do { _ = try await store.updateEPUB(old); preconditionFailure("duplicate update") }

@@ -143,6 +143,66 @@ final class TapTests: XCTestCase {
   app.buttons["关闭"].tap()
   XCTAssertTrue(openLogin.waitForExistence(timeout: 10))
  }
+ func testDownloadQueueControls() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation", "-architectureDownloads"]
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  app.buttons["书库"].firstMatch.tap()
+  app.buttons["书库菜单"].firstMatch.tap()
+  app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "下载队列")).firstMatch.tap()
+  let pause = app.buttons["暂停调度"].firstMatch
+  XCTAssertTrue(pause.waitForExistence(timeout: 8))
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "download-queue"; shot.lifetime = .keepAlways; add(shot)
+  pause.tap()
+  app.buttons["等待"].firstMatch.tap()
+  for (name, position) in [("白昼旅行者", "first"), ("星河列车 · 第二卷", "middle")] {
+   app.buttons["任务详情：" + name].firstMatch.tap()
+   let down = app.buttons["下移一位"].firstMatch
+   XCTAssertTrue(down.waitForExistence(timeout: 5))
+   XCTAssertEqual(app.buttons["排到最前"].firstMatch.exists, position == "middle")
+   let preview = XCTAttachment(screenshot: app.screenshot())
+   preview.name = "queue-" + position; preview.lifetime = .keepAlways; add(preview)
+   app.buttons["关闭"].firstMatch.tap()
+  }
+  app.buttons["任务详情：风从海上来"].firstMatch.tap()
+  let move = app.buttons["排到最前"].firstMatch
+  XCTAssertTrue(move.waitForExistence(timeout: 5))
+  let panel = XCTAttachment(screenshot: app.screenshot())
+  panel.name = "queue-move"; panel.lifetime = .keepAlways; add(panel)
+  move.tap()
+  let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "风从海上来", "第 1 位")).firstMatch
+  XCTAssertTrue(first.waitForExistence(timeout: 6))
+  app.buttons["选择"].firstMatch.tap()
+  first.tap()
+  app.buttons["取消任务 1"].firstMatch.tap()
+  app.alerts.buttons["取消任务"].firstMatch.tap()
+  app.buttons["记录"].firstMatch.tap()
+  app.buttons["选择"].firstMatch.tap()
+  app.buttons["全选"].firstMatch.tap()
+  app.buttons["重试 1"].firstMatch.tap()
+  app.buttons["等待"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["任务详情：风从海上来"].firstMatch.waitForExistence(timeout: 6))
+  app.buttons["恢复调度"].firstMatch.tap()
+  XCTAssertTrue(pause.waitForExistence(timeout: 5))
+  app.buttons["筛选任务类型"].firstMatch.tap()
+  app.buttons["网络整本"].firstMatch.tap()
+  app.buttons["选择"].firstMatch.tap()
+  app.buttons["全选"].firstMatch.tap()
+  // 文件等待队列还有 1 项文库分卷，按类型全选不得误取消。
+  let cancel = app.buttons["取消任务 2"].firstMatch
+  XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+  let selection = XCTAttachment(screenshot: app.screenshot())
+  selection.name = "queue-selection"; selection.lifetime = .keepAlways; add(selection)
+  cancel.tap()
+  app.alerts.buttons["取消任务"].firstMatch.tap()
+  app.buttons["网络整本"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["任务详情：星河列车 · 第二卷"].firstMatch.waitForExistence(timeout: 5))
+  zeroExternalRequests(app)
+ }
  func testDownloadEPUBIntakeSkipAndOriginal() {
   // 网络小说夹具使用非标准 OPF 路径，轻量体检会提供三个可选动作。
   let app = start(webUpdate: true); defer { app.terminate() }

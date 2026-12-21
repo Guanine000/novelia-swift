@@ -590,10 +590,10 @@ struct LibraryBookActionDialogs: ViewModifier {
                 Text("系列中的书会移出系列，书籍文件和阅读进度都会保留。")
             }
             .safeAreaInset(edge: .bottom) {
-                if actions.updatingNovelID != nil {
+                if let updatingID = actions.updatingNovelID {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("正在获取并更新书籍…").font(.subheadline)
+                        Text(webDownloads.progress[updatingID] == .queued ? "更新已排队，请在下载队列查看" : "正在获取并更新书籍…").font(.subheadline)
                         Spacer()
                         Button("取消") { actions.epubUpdateTask?.cancel() }
                     }
