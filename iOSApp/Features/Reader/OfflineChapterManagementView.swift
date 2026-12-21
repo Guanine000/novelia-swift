@@ -10,6 +10,7 @@ struct OfflineChapterManagementView: View {
     @EnvironmentObject private var downloadQueue: DownloadQueue
 
     @State private var entries: [OnlineChapterOfflineStore.Entry] = []
+    @State private var automaticBytes = 0
     @State private var first = "1"
     @State private var last = "20"
     @State private var message: String?
@@ -85,6 +86,8 @@ struct OfflineChapterManagementView: View {
                     batchDownloadCard(for: novel)
                 }
 
+                prefetchCard
+
                 if let progress = visibleBatch, progress.isRunning {
                     downloadProgressCard(progress)
                 }
@@ -132,6 +135,8 @@ struct OfflineChapterManagementView: View {
         }
         .task(id: account) {
             entries = []
+            automaticBytes = 0
+            if let novel, last == "20" { last = String(max(1, min(20, novel.chapters.count))) }
             message = nil
             await reload()
         }
@@ -253,6 +258,42 @@ struct OfflineChapterManagementView: View {
         Rectangle()
             .fill(NoveliaStyle.hairline)
             .frame(width: 0.75, height: 24)
+    }
+
+    private var prefetchCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(isOn: $settings.prefetch.enabled) {
+                Label("智能预缓存", systemImage: "bolt.horizontal.circle").font(.headline)
+            }.accessibilityIdentifier("prefetch-enabled")
+            if settings.prefetch.enabled {
+                Divider()
+                Toggle("仅在 Wi-Fi 下预缓存", isOn: $settings.prefetch.wifiOnly)
+                HStack {
+                    Text("预缓存章节数")
+                    Spacer()
+                    Picker("预缓存章节数", selection: $settings.prefetch.count) {
+                        ForEach([1, 3, 5, 10, 20], id: \.self) { Text("\($0) 章").tag($0) }
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+                HStack {
+                    Text("自动缓存上限")
+                    Spacer()
+                    Picker("自动缓存上限", selection: $settings.prefetch.megabytes) {
+                        ForEach([50, 100, 250, 500, 1000], id: \.self) { Text("\($0) MB").tag($0) }
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+                let used = ByteCountFormatter.string(fromByteCount: Int64(automaticBytes), countStyle: .file)
+                Text("当前账号已自动缓存 \(used)。达到上限后停止，不删除已有章节。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("仅在前台阅读时运行。低电量模式、暂停调度或手动下载时暂停。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !settings.prefetch.wifiOnly {
+                    Text("允许使用蜂窝数据，可能产生流量费用。").font(.footnote).foregroundStyle(.orange)
+                }
+            } else {
+                Text("提前缓存后续章节，网络不稳定时也能继续阅读。").font(.footnote).foregroundStyle(.secondary)
+            }
+        }.padding(14).noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
 
     // MARK: - 下载队列入口卡片
@@ -706,6 +747,7 @@ struct OfflineChapterManagementView: View {
         do {
             let saved = try await settings.offlineChapters.entries(account: owner)
             guard owner == account, !Task.isCancelled else { return }
+            automaticBytes = saved.reduce(0) { $0 + ($1.automatic == true ? $1.bytes : 0) }
             entries = saved.filter { novel == nil || $0.bookID == novel?.id }
         } catch {
             guard owner == account, !Task.isCancelled else { return }

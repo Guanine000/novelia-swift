@@ -1881,6 +1881,44 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["library-detail-read"].waitForExistence(timeout: 10))
   zeroExternalRequests(app)
  }
+ func testSmartChapterPrefetch() { checkChapterPrefetch([]) }
+ func testNativeChapterPrefetch() { checkChapterPrefetch(["-architectureNativeOnline"]) }
+ func testReadiumChapterPrefetch() { checkChapterPrefetch(["-architectureReadium"]) }
+ func checkChapterPrefetch(_ flags: [String]) {
+  let app = start(); defer { app.terminate() }
+  openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
+  app.buttons["离线章节"].firstMatch.tap()
+  let enabled = app.switches["prefetch-enabled"].firstMatch
+  reveal(enabled, app: app)
+  XCTAssertEqual(enabled.value as? String, "0")
+  enabled.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+  let wifi = app.switches["仅在 Wi-Fi 下预缓存"].firstMatch
+  reveal(wifi, app: app)
+  XCTAssertEqual(wifi.value as? String, "1")
+  wifi.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+  app.swipeUp()
+  XCTAssertTrue(app.staticTexts["预缓存章节数"].firstMatch.exists)
+  XCTAssertTrue(app.staticTexts["自动缓存上限"].firstMatch.exists)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "prefetch-settings"; shot.lifetime = .keepAlways; add(shot)
+  app.terminate()
+  app.launchArguments = ["-architectureValidation", "-readerMode", "original"] + flags
+  app.launch()
+  openNovel(app)
+  let read = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "继续阅读")).firstMatch
+  XCTAssertTrue(read.waitForExistence(timeout: 10)); read.tap()
+  XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 15))
+  let status = app.staticTexts["architecture-validation-status"]
+  let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "正文请求 2"), object: status)
+  XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed, status.label)
+  readerAction(app, "目录").tap()
+  let next = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第二章")).firstMatch
+  XCTAssertTrue(next.waitForExistence(timeout: 8)); next.tap()
+  sleep(2)
+  XCTAssertTrue(status.label.contains("正文请求 2"), status.label)
+  zeroExternalRequests(app)
+ }
  func testOfflineChapterManagement() {
   let app = start(); defer { app.terminate() }
   openNovel(app)

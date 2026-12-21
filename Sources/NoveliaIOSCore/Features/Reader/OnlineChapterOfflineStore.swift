@@ -16,6 +16,20 @@ struct OnlineChapterRetry {
     }
 }
 
+/// 本机网络偏好，不参与单书设置或跨设备同步。网络状态未知时不请求。
+struct ChapterPrefetchPolicy: Codable, Equatable, Sendable {
+    var enabled = false
+    var wifiOnly = true
+    var count = 5
+    var megabytes = 500
+
+    var byteLimit: Int { min(1000, max(0, megabytes)) * 1_000_000 }
+
+    func allows(connected: Bool, wifi: Bool, lowPower: Bool) -> Bool {
+        enabled && connected && (!wifiOnly || wifi) && !lowPower && count > 0 && byteLimit > 0
+    }
+}
+
 /// ReaderSettings拥有的磁盘缓存；actor串行化写入和清理，清理时仅使对应账号、书籍的请求失效。
 actor OnlineChapterOfflineStore {
     struct Entry: Codable, Identifiable, Sendable {
@@ -26,6 +40,7 @@ actor OnlineChapterOfflineStore {
         let chapter: NovelChapter
         let savedAt: Date
         var bytes: Int
+        var automatic: Bool? = nil
     }
     /// 作品目录快照：保存在 `catalogs/` 子目录下，不影响旧版单章缓存文件扫描。
     struct CatalogSnapshot: Codable, Sendable {
@@ -48,8 +63,10 @@ actor OnlineChapterOfflineStore {
         let updatedAt: Int64?
         let savedAt: Date
         let bytes: Int
+        let automatic: Bool?
 
         init(entry: Entry, fileBytes: Int) {
+            automatic = entry.automatic
             id = entry.id
             account = entry.account
             bookID = entry.bookID
@@ -81,7 +98,7 @@ actor OnlineChapterOfflineStore {
                     updatedAt: updatedAt
                 ),
                 savedAt: savedAt,
-                bytes: bytes
+                bytes: bytes, automatic: automatic
             )
         }
     }
@@ -279,7 +296,33 @@ actor OnlineChapterOfflineStore {
               let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.account == account else { return nil }
         return entry.chapter
     }
-    func chapter(_ listed: NovelChapter, book: Novel, account: String, service: any NovelContentService, refresh: Bool = false) async throws -> NovelChapter {
+    private func automaticBytes(account: String) throws -> Int {
+        try loadIndexIfNeeded().values.reduce(0) {
+            $0 + ($1.account == account && $1.automatic == true ? $1.bytes : 0)
+        }
+    }
+
+    // 只检查紧随当前章的窗口，命中缓存不向后扩展；清理、取消或失败后停止本轮。
+    func prefetch(after position: Int, book: Novel, account: String, service: any NovelContentService,
+                  policy: ChapterPrefetchPolicy) async throws {
+        guard policy.enabled, book.isRemote, book.chapters.indices.contains(position) else { return }
+        let scope = catalogIdentity(bookID: book.id, account: account)
+        let initialClear = (accountClear[account], bookClear[scope])
+        for listed in book.chapters.dropFirst(position + 1).prefix(min(20, max(0, policy.count))) {
+            try Task.checkCancellation()
+            guard initialClear == (accountClear[account], bookClear[scope]), try automaticBytes(account: account) < policy.byteLimit else { return }
+            guard listed.originalText.isEmpty, listed.translatedText.isEmpty, !listed.id.isEmpty else { continue }
+            _ = try await chapter(listed, book: book, account: account, service: service, automaticLimit: policy.byteLimit)
+        }
+    }
+
+    // 只中止被清理的账号或书籍，其他书的缓存管理不影响本轮预取。
+    private var accountClear: [String: UUID] = [:]
+    private var bookClear: [String: UUID] = [:]
+
+    func chapter(_ listed: NovelChapter, book: Novel, account: String, service: any NovelContentService, refresh: Bool = false,
+                 automaticLimit: Int? = nil) async throws -> NovelChapter {
+        try Task.checkCancellation()
         if !refresh, let value = cached(book: book, chapter: listed.id, account: account) { return value }
         guard let provider = book.providerId, let novelID = book.novelId else { return listed }
         let id = identity(book: book, chapter: listed.id, account: account)
@@ -296,11 +339,25 @@ actor OnlineChapterOfflineStore {
             flight.waiters -= 1
             if flight.waiters == 0, flights[id] === flight { flights[id] = nil }
         }
-        let chapter = try await flight.task.value
+        // 取消预取不能取消已由前台阅读或手动缓存接手的同章请求。
+        let chapter = try await withTaskCancellationHandler {
+            try await flight.task.value
+        } onCancel: {
+            if automaticLimit != nil {
+                Task { await self.cancelUnsharedFlight(id: id, flight: flight) }
+            }
+        }
         try Task.checkCancellation()
         guard !flight.invalidated else { throw CancellationError() }
-        let entry = Entry(id: id, account: account, bookID: book.id, bookTitle: book.title, chapter: chapter, savedAt: Date(), bytes: 0)
+        if automaticLimit != nil, let existing = cached(book: book, chapter: listed.id, account: account) {
+            return existing
+        }
+        let entry = Entry(id: id, account: account, bookID: book.id, bookTitle: book.title, chapter: chapter,
+                          savedAt: Date(), bytes: 0, automatic: automaticLimit == nil ? nil : true)
         let data = try JSONEncoder().encode(entry)
+        if let limit = automaticLimit {
+            guard try automaticBytes(account: account) + data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
+        }
         guard data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: path(id), options: .atomic)
@@ -319,7 +376,15 @@ actor OnlineChapterOfflineStore {
         }
         return chapter
     }
+    private func cancelUnsharedFlight(id: String, flight: Flight) {
+        guard flights[id] === flight, flight.waiters == 1 else { return }
+        flights[id] = nil
+        flight.task.cancel()
+    }
+
     func remove(account: String, bookID: String? = nil) throws {
+        if let bookID { bookClear[catalogIdentity(bookID: bookID, account: account)] = UUID() }
+        else { accountClear[account] = UUID() }
         for (id, flight) in flights where flight.account == account && (bookID == nil || flight.bookID == bookID) {
             flight.invalidated = true
             flight.task.cancel()

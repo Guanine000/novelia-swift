@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Network
 
 enum ReaderAppearance: String, CaseIterable, Identifiable {
     case light
@@ -63,6 +64,7 @@ struct ReaderView: View {
     @EnvironmentObject private var readingHistory: ReadingHistoryStore
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var chapterIndex: Int
+    @State private var readyChapter: PrefetchAnchor?
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var bilingualOrderRaw = ReaderBilingualOrder.originalFirst.rawValue
     @AppStorage(SettingsKey.readerTranslationSource) private var translationSourceRaw = NovelTranslationSource.gpt.rawValue
@@ -151,6 +153,7 @@ struct ReaderView: View {
                 engine: engine,
                 novel: novel,
                 chapterIndex: $chapterIndex,
+                readyChapter: $readyChapter,
                 session: onlineSession,
                 contentVersion: contentVersion
             )
@@ -160,6 +163,13 @@ struct ReaderView: View {
                                   ready: !chapter.originalText.isEmpty,
                                   session: onlineSession.coordinator)
         }
+        }
+        .background {
+            if settings.prefetch.enabled, novel.isRemote,
+               let anchor = readyChapter, anchor.index == chapterIndex,
+               anchor.identity == auth.sessionIdentity, chapterIndex + 1 < novel.chapters.count {
+                ReaderPrefetchDriver(novel: novel, anchor: anchor)
+            }
         }
         .environment(\.speechBookRoute, .online(novel))
         .onAppear {
@@ -438,6 +448,7 @@ struct ReaderView: View {
                 guard await loadChapter(refresh: refresh, loadToken: loadToken),
                       !Task.isCancelled,
                       onlineSession.completeScrollLoad(loadToken) else { return }
+                readyChapter = PrefetchAnchor(index: chapterIndex, identity: auth.sessionIdentity)
                 readingHistory.recordLocalRead(
                     novel: novel,
                     chapterID: chapterID,
@@ -1147,6 +1158,7 @@ private struct OnlinePagedReader: View {
     @EnvironmentObject private var readingHistory: ReadingHistoryStore
     let novel: Novel
     @Binding var chapterIndex: Int
+    @Binding var readyChapter: PrefetchAnchor?
     @ObservedObject var session: OnlineReadingSession
     let contentVersion: String
     @AppStorage(SettingsKey.readerMode) private var modeRaw = ReaderMode.bilingual.rawValue
@@ -1160,12 +1172,14 @@ private struct OnlinePagedReader: View {
         engine: ReaderEnginePolicy.Engine,
         novel: Novel,
         chapterIndex: Binding<Int>,
+        readyChapter: Binding<PrefetchAnchor?>,
         session: OnlineReadingSession,
         contentVersion: String
     ) {
         self.engine = engine
         self.novel = novel
         _chapterIndex = chapterIndex
+        _readyChapter = readyChapter
         self.session = session
         self.contentVersion = contentVersion
         _savedChapterIndex = AppStorage(wrappedValue: 0, ReadingProgressStore.chapterKey(novelID: novel.id))
@@ -1278,6 +1292,7 @@ private struct OnlinePagedReader: View {
             expectedVersion: expectedVersion,
             isRestoringSavedPosition: { settings.isRestoringWebPosition(id: novel.id, chapterIndex: unit) },
             onUpdateChapterIndex: {
+                readyChapter = PrefetchAnchor(index: unit, identity: auth.sessionIdentity)
                 chapterIndex = unit
                 savedChapterIndex = unit
             },
@@ -1307,5 +1322,65 @@ private extension NovelChapter {
         NovelChapter(id: id, title: title, originalText: projection.apply(originalText), translatedText: projection.apply(translatedText),
             bilingualParagraphs: bilingualParagraphs?.map { NovelBilingualParagraph(original: projection.apply($0.original), translation: projection.apply($0.translation)) },
             translationsBySource: translationsBySource?.mapValues { $0.map(projection.apply) }, originalTitle: originalTitle, volumeTitle: volumeTitle, originalVolumeTitle: originalVolumeTitle)
+    }
+}
+
+/// 只从滚动正文加载成功或分页引擎实际落章的位置开始，排版预读不触发下一轮。
+private struct PrefetchAnchor: Equatable {
+    let index: Int
+    let identity: AccountSessionIdentity?
+}
+
+private struct ReaderPrefetchDriver: View {
+    let novel: Novel
+    let anchor: PrefetchAnchor
+    @EnvironmentObject private var settings: ReaderSettings
+    @EnvironmentObject private var auth: AccountAuthStore
+    @EnvironmentObject private var dependencies: ReaderDependencies
+    @EnvironmentObject private var queue: DownloadQueue
+    @Environment(\.scenePhase) private var scene
+    @State private var path: NWPath?
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private struct Trigger: Equatable {
+        let book: String
+        let anchor: PrefetchAnchor
+        let policy: ChapterPrefetchPolicy
+        let permitted: Bool
+    }
+
+    var body: some View {
+        let policy = settings.prefetch
+        let permitted = scene == .active && queue.permitsPrefetch && policy.allows(
+            connected: path?.status == .satisfied, wifi: path?.usesInterfaceType(.wifi) == true,
+            lowPower: lowPower)
+        let trigger = Trigger(book: novel.id, anchor: anchor, policy: policy, permitted: permitted)
+        Color.clear
+            .allowsHitTesting(false)
+            .task {
+                let monitor = NWPathMonitor()
+                let paths = AsyncStream<NWPath> { continuation in
+                    monitor.pathUpdateHandler = { continuation.yield($0) }
+                    monitor.start(queue: DispatchQueue(label: "novelia.prefetch.path"))
+                }
+                defer { monitor.cancel() }
+                for await update in paths { path = update }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+            .task(id: trigger, priority: .utility) {
+                guard permitted else { return }
+                // 连续跳章时只处理最终停留位置。
+                do { try await Task.sleep(nanoseconds: 800_000_000) } catch { return }
+                guard !Task.isCancelled, auth.sessionIdentity == anchor.identity,
+                      settings.prefetch == policy, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+                let cache = settings.offlineChapters, service = dependencies.content
+                let account = auth.offlineAccountScope, book = novel, index = anchor.index
+                await queue.runPrefetch {
+                    // 预取失败仅停止本轮，正文阅读继续走原来的显式加载与重试。
+                    try? await cache.prefetch(after: index, book: book, account: account, service: service, policy: policy)
+                }
+            }
     }
 }

@@ -114,7 +114,20 @@ final class DownloadQueue: ObservableObject {
         pendingIDsByLane[item.lane] = ids
     }
 
+    // 预取只借用空闲时间，不生成可重试的手动任务记录。手动入队立即让出资源。
+    private var prefetchTask: Task<Void, Never>?
+    var permitsPrefetch: Bool { !isPaused && activeCount == 0 }
+
+    func runPrefetch(_ work: @escaping @Sendable () async -> Void) async {
+        guard permitsPrefetch, !Task.isCancelled else { return }
+        prefetchTask?.cancel()
+        let task = Task(priority: .utility) { await work() }
+        prefetchTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
     func setPaused(_ paused: Bool) {
+        if paused { prefetchTask?.cancel() }
         isPaused = paused
         if !paused {
             pump(lane: .file)
@@ -196,6 +209,7 @@ final class DownloadQueue: ObservableObject {
         items.insert(item, at: 0)
         specs[id] = JobSpec(onQueued: onQueued, onCancelWhileQueued: onCancelWhileQueued, work: work)
         pendingIDsByLane[lane, default: []].append(id)
+        prefetchTask?.cancel()
         onQueued?()
         pump(lane: lane)
         return true
@@ -229,6 +243,7 @@ final class DownloadQueue: ObservableObject {
 
     /// 切换账号时取消并移除非当前账号作用域的任务（如离线章节缓存），避免跨账号残留。
     func syncAccountScope(_ currentScope: String) {
+        prefetchTask?.cancel()
         let mismatched = items.filter { item in
             guard let scope = item.accountScope else { return false }
             return scope != currentScope
@@ -257,6 +272,7 @@ final class DownloadQueue: ObservableObject {
         items[idx].updatedAt = items[idx].enqueuedAt
         pendingIDsByLane[lane, default: []].removeAll { $0 == id }
         pendingIDsByLane[lane, default: []].append(id)
+        prefetchTask?.cancel()
         spec.onQueued?()
         pump(lane: lane)
         return true

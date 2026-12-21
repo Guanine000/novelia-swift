@@ -86,6 +86,7 @@ enum SettingsKey {
 
     /// 下载偏好，只存本机，不参与 WebDAV 同步。
     enum Download {
+        static let chapterPrefetch = "download.chapterPrefetch.v1"
         static let webNovelPreferences = "download.webNovel.preferences.v1"
         static let wenkuPreferences = "download.wenku.preferences.v1"
     }

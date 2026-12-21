@@ -180,6 +180,85 @@ private actor PausedChapterService: NovelContentService {
 }
 
 final class OfflineChapterTests: XCTestCase {
+    private var prefetchBook: Novel {
+        let chapters = (1...6).map { NovelChapter(id: String($0), title: "第\($0)章", originalText: "", translatedText: "") }
+        return Novel(id: "book", title: "书", author: "", summary: "", genres: [], chapters: chapters,
+                     accent: .ocean, providerId: "source", novelId: "book")
+    }
+
+    @MainActor
+    func testPrefetchDefaultsAndNetworkPolicy() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ReaderSettings(defaults: defaults)
+        XCTAssertFalse(settings.prefetch.allows(connected: true, wifi: true, lowPower: false))
+        settings.prefetch.enabled = true
+        var policy = ReaderSettings(defaults: defaults).prefetch
+        XCTAssertTrue(policy.allows(connected: true, wifi: true, lowPower: false))
+        XCTAssertFalse(policy.allows(connected: true, wifi: false, lowPower: false))
+        XCTAssertFalse(policy.allows(connected: true, wifi: true, lowPower: true))
+        policy.wifiOnly = false
+        XCTAssertTrue(policy.allows(connected: true, wifi: false, lowPower: false))
+        XCTAssertFalse(policy.allows(connected: false, wifi: false, lowPower: false))
+    }
+
+    func testPrefetchWindowSkipsExistingAndRespectsAccount() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), service = OfflineFixture(), book = prefetchBook
+        _ = try await cache.chapter(book.chapters[2], book: book, account: "a", service: service)
+        let policy = ChapterPrefetchPolicy(enabled: true, count: 3)
+        for position in [0, 0, 5] {
+            try await cache.prefetch(after: position, book: book, account: "a", service: service, policy: policy)
+        }
+        let reopened = OnlineChapterOfflineStore(directory: directory)
+        let saved = try await reopened.entries(account: "a")
+        XCTAssertEqual(Set(saved.map { $0.chapter.id }), ["2", "3", "4"])
+        XCTAssertEqual(Set(saved.filter { $0.automatic == true }.map { $0.chapter.id }), ["2", "4"])
+        let other = try await reopened.entries(account: "b")
+        XCTAssertTrue(other.isEmpty)
+        let requests = await service.requests()
+        XCTAssertEqual(requests, 3)
+    }
+
+    func testAutomaticQuotaRejectsOversizeWithoutRemovingManualCopy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), service = OfflineFixture(), book = prefetchBook
+        _ = try await cache.chapter(book.chapters[0], book: book, account: "a", service: service)
+        do {
+            _ = try await cache.chapter(book.chapters[1], book: book, account: "a", service: service, automaticLimit: 1)
+            XCTFail("超出上限仍写入")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteOutOfSpace) }
+        let ids = await cache.cachedChapterIDs(bookID: book.id, account: "a")
+        XCTAssertEqual(ids, ["1"])
+    }
+
+    @MainActor
+    func testManualQueueInterruptsPrefetchAndRejectsLateResponse() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = DownloadQueue(), service = PausedChapterService(), book = prefetchBook
+        let cache = OnlineChapterOfflineStore(directory: directory)
+        let work = Task {
+            await queue.runPrefetch {
+                try? await cache.prefetch(after: 0, book: book, account: "a", service: service,
+                                         policy: ChapterPrefetchPolicy(enabled: true, count: 1))
+            }
+        }
+        await service.waitForRequest()
+        queue.enqueue(id: "manual", kind: .offlineChapters, lane: .offlineChapters,
+                      title: "手动", subtitle: "") { _ in }
+        XCTAssertEqual(queue.runningCount, 1)
+        await service.finish()
+        await work.value
+        let entries = try await cache.entries(account: "a")
+        XCTAssertTrue(entries.isEmpty)
+        queue.setPaused(true)
+        await queue.runPrefetch { XCTFail("暂停期间启动了预取") }
+    }
+
     @MainActor
     func testBatchRetainsProgressWithoutAnObserverAndRejectsAnotherBook() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

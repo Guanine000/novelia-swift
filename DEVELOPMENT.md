@@ -134,6 +134,8 @@ Root 随账号切换调用 `ReadingHistoryStore.syncAccount`。历史列表按�
 
 在线滚动和分页共用 ReaderSettings 注入的 OnlineChapterOfflineStore。同章请求按账号合并，清理只使相应账号和书籍的请求失效；同时在 `meta/index.json` 维护单章轻量元数据索引（缺失或损坏时自动从单章文件重建，持久化失败时主动失效索引避免分叉），并在 `catalogs/` 子目录按账号保存轻量目录快照（旧版无快照时由已缓存章节兜底重建），支持作品详情页断网自动回退离线目录及在「离线章节」管理页直接打开目录阅读。`ReaderSettings.offlineChapterBatch` 在进程内持有一个串行的单书批次，继续通过同一缓存与 Domain 正文服务取章。详情页与全局离线章节管理观察同一进度；Root 在账号变化时取消旧批次，批次在每章之间也复核账号。书库搜索与详情通过 LibraryStateStore.annotationStorageKeys 查询可兼容的摘录键。
 
+智能预缓存由 ReaderView 的滚动加载完成和分页位置确认触发，避免排版预读触发连锁下载。ReaderSettings 使用注入的 defaults 保存 ChapterPrefetchPolicy。ReaderPrefetchDriver 仅在开启时监听网络、前后台和低电量状态；DownloadQueue.runPrefetch 借用空闲时间，手动入队、重试、切换账号或暂停时取消，不加入可重试列表。OnlineChapterOfflineStore 复用同章请求，预取取消不打断其他等待者。章节文件和轻量索引的可选 automatic 字段兼容旧数据，按账号检查自动写入字节数，不淘汰手动缓存。不得从预取路径触发阅读历史、位置或统计。
+
 典型调用链如下：
 
 ```text

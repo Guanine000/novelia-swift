@@ -6,6 +6,13 @@ import Foundation
 /// EPUB 专属排版选项仍保存在原有样式对象中。
 @MainActor
 final class ReaderSettings: ObservableObject {
+    @Published var prefetch: ChapterPrefetchPolicy {
+        didSet {
+            if let data = try? JSONEncoder().encode(prefetch) {
+                defaults.set(data, forKey: SettingsKey.Download.chapterPrefetch)
+            }
+        }
+    }
     @Published private(set) var activeBookID: String?
     @Published private(set) var bookPreferences: [String: BookReadingPreferences] = [:]
     @Published var projectionRevision = 0
@@ -129,6 +136,8 @@ final class ReaderSettings: ObservableObject {
          bookmarks: ReaderBookmarkStore? = nil, annotations: ReaderAnnotationStore? = nil,
          offlineDirectory: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        prefetch = defaults.data(forKey: SettingsKey.Download.chapterPrefetch)
+            .flatMap { try? JSONDecoder().decode(ChapterPrefetchPolicy.self, from: $0) } ?? ChapterPrefetchPolicy()
         offlineChapters = OnlineChapterOfflineStore(directory: offlineDirectory ?? (defaults === UserDefaults.standard ? support.appendingPathComponent("OfflineChapters") : FileManager.default.temporaryDirectory.appendingPathComponent("OfflineChapters-" + UUID().uuidString)))
         let adjustmentsDir = defaults === UserDefaults.standard
             ? support.appendingPathComponent("TXTChapterAdjustments", isDirectory: true)
