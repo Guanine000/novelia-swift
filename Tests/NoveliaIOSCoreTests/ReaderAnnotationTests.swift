@@ -118,6 +118,73 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertEqual(ReaderAnnotationStore(directory: directory).annotations(for: "txt:a"), [saved])
     }
 
+    func testLocalDraftSurvivesRelaunchAndMatchesOnlySameSelection() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        func selection(_ key: String = "txt:a", _ offset: Int = 4) throws -> ReaderAnnotationStore.Draft {
+            try store.prepare(bookKey: key, chapterIndex: 2, range: NSRange(location: offset, length: 2),
+                              quote: "原文", projectionIdentity: "")
+        }
+        let original = try selection()
+        try store.drafts.save(original, note: "**笔记**", color: .pink)
+        let next = ReaderAnnotationStore(directory: directory)
+        XCTAssertTrue(next.records.isEmpty)
+        let recovered = try XCTUnwrap(next.drafts.matching(selection()))
+        XCTAssertEqual(recovered.target, original)
+        XCTAssertEqual(recovered.note, "**笔记**")
+        XCTAssertEqual(recovered.color, .pink)
+        XCTAssertNil(next.drafts.matching(try selection("txt:b")))
+        XCTAssertNil(next.drafts.matching(try selection("txt:a", 8)))
+        try next.commit(recovered.target, color: recovered.color, note: recovered.note)
+        try next.drafts.discard(recovered.id)
+        let reopened = ReaderAnnotationStore(directory: directory)
+        XCTAssertTrue(reopened.drafts.all(for: "txt:a").isEmpty)
+        XCTAssertEqual(reopened.annotation(id: original.id)?.note, "**笔记**")
+    }
+
+    func testRecoveredDraftCannotOverwriteSyncedNoteOrDeletedAnnotation() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let original = try store.add(bookKey: "txt:a", chapterIndex: 1, range: NSRange(location: 0, length: 2),
+                                     quote: "甲乙", projectionIdentity: "", note: "原笔记")
+        try store.drafts.save(.init(editing: original), note: "本机输入", color: .blue)
+        try store.update(original.id, note: "来自同步")
+        let next = ReaderAnnotationStore(directory: directory)
+        let current = try XCTUnwrap(next.annotation(id: original.id))
+        let recovered = try XCTUnwrap(next.drafts.matching(.init(editing: current)))
+        XCTAssertThrowsError(try next.commit(recovered.target, color: recovered.color, note: recovered.note))
+        XCTAssertEqual(next.annotation(id: original.id)?.note, "来自同步")
+        try next.remove(original.id)
+        XCTAssertThrowsError(try next.commit(recovered.target, color: recovered.color, note: recovered.note))
+        XCTAssertEqual(next.drafts.all(for: "txt:a").first?.note, "本机输入")
+    }
+
+    func testOversizeDraftAndRevertAreIndependentFromSavedNote() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let original = try store.add(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 0, length: 2),
+                                     quote: "甲乙", projectionIdentity: "", note: "旧")
+        let target = ReaderAnnotationStore.Draft(editing: original)
+        let long = String(repeating: "💡", count: 2001)
+        try store.drafts.save(target, note: long, color: .green)
+        XCTAssertThrowsError(try store.commit(target, color: .green, note: long))
+        let next = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(next.drafts.matching(target)?.note, long)
+        XCTAssertEqual(next.annotation(id: original.id), original)
+        try next.drafts.save(target, note: original.note, color: original.color)
+        XCTAssertNil(ReaderAnnotationStore(directory: directory).drafts.matching(target))
+    }
+
+    func testDraftWriteFailureKeepsLastSavedVersion() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let target = try store.prepare(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 0, length: 2),
+                                       quote: "甲乙", projectionIdentity: "")
+        try store.drafts.save(target, note: "之前", color: .green)
+        let folder = directory.appendingPathComponent("Drafts")
+        try FileManager.default.moveItem(at: folder, to: directory.appendingPathComponent("backup"))
+        try Data().write(to: folder)
+        XCTAssertThrowsError(try store.drafts.save(target, note: "更新", color: .pink))
+        XCTAssertEqual(store.drafts.matching(target)?.note, "之前")
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
     func testResolverUsesContextForRepeatedQuotes() {
         let text = "重复。中间。重复。结尾。"
         let first = annotation(start: 1, quote: "重复", prefix: "", suffix: "。中间。重复。结尾。")

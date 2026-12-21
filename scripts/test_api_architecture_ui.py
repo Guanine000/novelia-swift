@@ -709,6 +709,44 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["快捷暂停朗读"].waitForExistence(timeout: 5), "Tapping the highlighted sentence must resume")
   zeroExternalRequests(app)
  }
+ func testNoteDraftRelaunch() {
+  let app = openDownloadedNetworkBook(readium: false, nativeCurl: true)
+  defer { app.terminate() }
+  app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.27)).press(forDuration: 1.2)
+  let add = app.descendants(matching: .any).matching(identifier: "添加笔记").firstMatch
+  XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
+  let field = app.textViews["笔记内容"].firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  app.buttons["展开原文"].firstMatch.tap()
+  app.buttons["折叠原文"].firstMatch.tap()
+  app.buttons["全屏编辑"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["笔记"].waitForExistence(timeout: 8))
+  field.tap(); field.typeText("**draft**")
+  XCTAssertTrue(app.staticTexts["草稿已存本机"].firstMatch.waitForExistence(timeout: 8))
+  app.buttons["预览"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["draft"].firstMatch.waitForExistence(timeout: 5))
+  app.buttons["编辑"].firstMatch.tap()
+  XCTAssertEqual(field.value as? String, "**draft**")
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["草稿已存本机"].firstMatch.waitForExistence(timeout: 8))
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "note-draft"; shot.lifetime = .keepAlways; self.add(shot)
+  app.terminate()
+  app.launchArguments.removeAll { $0 == "-resetArchitectureValidation" }
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  reopenDownloadedSpeechBook(app)
+  app.buttons["阅读菜单"].firstMatch.tap()
+  app.buttons["摘录与笔记"].firstMatch.tap()
+  let resume = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "继续编辑")).firstMatch
+  XCTAssertTrue(resume.waitForExistence(timeout: 10)); resume.tap()
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  XCTAssertEqual(field.value as? String, "**draft**")
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["导出 Markdown"].firstMatch.waitForExistence(timeout: 8))
+  XCTAssertFalse(resume.exists)
+  zeroExternalRequests(app)
+ }
  func testNativeNoteSafety() { checkNoteSafety(readium: false) }
  func testReadiumNoteSafety() { checkNoteSafety(readium: true) }
  func checkNoteSafety(readium: Bool) {
@@ -721,6 +759,8 @@ final class TapTests: XCTestCase {
   func select(_ title: String) {
    point.press(forDuration: 1.2)
    let action = app.descendants(matching: .any).matching(identifier: title).firstMatch
+   // Readium 首次显示 WebView 时正文可能还未完成布局，菜单没出现时再选一次。
+   if readium && !action.waitForExistence(timeout: 4) { point.press(forDuration: 1.2) }
    XCTAssertTrue(action.waitForExistence(timeout: 6)); action.tap()
   }
   select("添加笔记")

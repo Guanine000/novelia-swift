@@ -11,6 +11,7 @@ struct ReaderAnnotationsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pendingDelete: ReaderAnnotation?
     @State private var removalError: String?
+    @State private var resumeDraft: AnnotationDraftLibrary.Entry?
 
     private var annotations: [ReaderAnnotation] {
         store.annotations(for: bookKey)
@@ -31,7 +32,7 @@ struct ReaderAnnotationsSheet: View {
     var body: some View {
         CompatNavigationStack {
             Group {
-                if annotations.isEmpty {
+                if annotations.isEmpty && store.drafts.all(for: bookKey).isEmpty {
                     CompatUnavailable {
                         Label("还没有摘录", systemImage: "highlighter")
                     } description: {
@@ -41,6 +42,7 @@ struct ReaderAnnotationsSheet: View {
                     }
                 } else {
                     List {
+                        AnnotationDraftRows(library: store.drafts, bookKey: bookKey, selection: $resumeDraft)
                         ForEach(groups, id: \.chapter) { group in
                             Section(chapterTitle(group.chapter) ?? "第 \(group.chapter + 1) 章") {
                                 ForEach(group.items) { annotation in
@@ -64,6 +66,9 @@ struct ReaderAnnotationsSheet: View {
                     }
                 }
             }
+        }
+        .sheet(item: $resumeDraft) { entry in
+            AnnotationEditorSheet(target: entry.target, store: store)
         }
         .confirmationDialog("删除这条摘录？", isPresented: Binding(
             get: { pendingDelete != nil },
@@ -148,6 +153,7 @@ struct ReaderAnnotationsDrawerPane: View {
     let onJump: (ReaderAnnotation) -> Void
     @State private var pendingDelete: ReaderAnnotation?
     @State private var removalError: String?
+    @State private var resumeDraft: AnnotationDraftLibrary.Entry?
 
     private var annotations: [ReaderAnnotation] {
         store.annotations(for: bookKey)
@@ -155,7 +161,8 @@ struct ReaderAnnotationsDrawerPane: View {
 
     var body: some View {
         List {
-            if annotations.isEmpty {
+            AnnotationDraftRows(library: store.drafts, bookKey: bookKey, selection: $resumeDraft)
+            if annotations.isEmpty && store.drafts.all(for: bookKey).isEmpty {
                 CompatUnavailable {
                     Label("还没有摘录", systemImage: "highlighter")
                 } description: {
@@ -168,7 +175,7 @@ struct ReaderAnnotationsDrawerPane: View {
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
-            } else {
+            } else if !annotations.isEmpty {
                 HStack {
                     Text("共 \(annotations.count) 条高亮与笔记")
                         .font(.footnote.monospacedDigit())
@@ -200,6 +207,9 @@ struct ReaderAnnotationsDrawerPane: View {
         .listStyle(.plain)
         .compatScrollContentBackgroundHidden()
         .background(palette.paper)
+        .sheet(item: $resumeDraft) { entry in
+            AnnotationEditorSheet(target: entry.target, store: store)
+        }
         .confirmationDialog("删除这条摘录？", isPresented: Binding(
             get: { pendingDelete != nil },
             set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
@@ -277,5 +287,36 @@ struct ReaderAnnotationsDrawerPane: View {
             }
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+
+/// 草稿只在所属书籍的列表中提供续写入口，不参与正式摘录的计数和导出。
+private struct AnnotationDraftRows: View {
+    @ObservedObject var library: AnnotationDraftLibrary
+    let bookKey: String
+    @Binding var selection: AnnotationDraftLibrary.Entry?
+
+    var body: some View {
+        let entries = library.all(for: bookKey)
+        if !entries.isEmpty {
+            Section("本机草稿") {
+                ForEach(entries) { entry in
+                    Button { selection = entry } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("继续编辑", systemImage: "square.and.pencil")
+                                Spacer()
+                                Text(entry.modified, style: .relative).foregroundStyle(.secondary)
+                            }.font(.footnote)
+                            Text(entry.target.value.quote).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
+                            if !entry.note.isEmpty {
+                                Text(verbatim: entry.note).lineLimit(2).foregroundStyle(.primary)
+                            }
+                        }.multilineTextAlignment(.leading).padding(.vertical, 4)
+                    }
+                }
+            }
+        }
     }
 }

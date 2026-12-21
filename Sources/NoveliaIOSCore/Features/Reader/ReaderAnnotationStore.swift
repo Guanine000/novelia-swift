@@ -10,6 +10,8 @@ final class ReaderAnnotationStore: ObservableObject {
     static let maxPerBook = 1_000
     @Published private(set) var records: [String: ReaderAnnotation] = [:]
     private let fileURL: URL?
+    // 草稿单独通知列表，输入时不触发标注渲染或 WebDAV 自动同步。
+    let drafts: AnnotationDraftLibrary
 
     static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -17,6 +19,7 @@ final class ReaderAnnotationStore: ObservableObject {
     }
 
     init(directory: URL? = nil) {
+        drafts = AnnotationDraftLibrary(directory: directory?.appendingPathComponent("Drafts", isDirectory: true))
         fileURL = directory?.appendingPathComponent("annotations.json")
         if let fileURL, let data = try? Data(contentsOf: fileURL),
            let saved = try? JSONDecoder().decode([String: ReaderAnnotation].self, from: data) {
@@ -40,7 +43,7 @@ final class ReaderAnnotationStore: ObservableObject {
     }
 
     /// 选区在打开面板时固定。预览不写文件，也不发出同步变更。
-    struct Draft: Identifiable {
+    struct Draft: Identifiable, Codable, Equatable {
         let value: ReaderAnnotation
         let editing: Bool
         let conflicts: [ReaderAnnotation]
@@ -121,6 +124,8 @@ final class ReaderAnnotationStore: ObservableObject {
     func commit(_ draft: Draft, color: ReaderAnnotation.Color, note: String,
                 replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
         guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
+        guard draft.value.isValid, !draft.value.isDeleted,
+              !draft.editing || draft.conflicts.isEmpty else { throw ReaderAnnotationError.invalidSelection }
         var candidate = draft.value
         if draft.editing {
             guard annotation(id: candidate.id) == candidate else { throw ReaderAnnotationError.changed }
@@ -200,5 +205,74 @@ enum ReaderAnnotationError: LocalizedError {
         case .invalidNote: "笔记过长，请缩短后重试。"
         case .tooMany: "本书的摘录与笔记数量已达上限。"
         }
+    }
+}
+
+
+/// 每个选区一份本机草稿。保留开始编辑时的原记录与冲突快照，不能用重启后的新版本替换校验依据。
+@MainActor
+final class AnnotationDraftLibrary: ObservableObject {
+    struct Entry: Codable, Identifiable, Equatable {
+        let target: ReaderAnnotationStore.Draft
+        let note: String
+        let color: ReaderAnnotation.Color
+        let modified: Date
+        var id: UUID { target.id }
+    }
+
+    private let directory: URL?
+    @Published private var entries: [UUID: Entry] = [:]
+
+    init(directory: URL?) {
+        self.directory = directory
+        guard let directory, let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else { return }
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                  file.lastPathComponent == entry.id.uuidString + ".json",
+                  entry.target.value.isValid, !entry.target.value.isDeleted else { continue }
+            entries[entry.id] = entry
+        }
+    }
+
+    func all(for bookKey: String) -> [Entry] {
+        entries.values.filter { $0.target.value.bookKey == bookKey }.sorted { $0.modified > $1.modified }
+    }
+
+    func matching(_ target: ReaderAnnotationStore.Draft) -> Entry? {
+        let value = target.value
+        // 已保存标注以 ID 为准。新选区每次都会生成 UUID，必须再比对书、章节、范围与引文。
+        if let entry = entries[target.id], entry.target.value.bookKey == value.bookKey { return entry }
+        guard !target.editing else { return nil }
+        return all(for: value.bookKey).first {
+            let old = $0.target.value
+            return !$0.target.editing && old.chapterIndex == value.chapterIndex && old.chapterID == value.chapterID
+                && old.resourceHref == value.resourceHref && old.range == value.range && old.quote == value.quote
+                && old.projectionIdentity == value.projectionIdentity
+        }
+    }
+
+    func save(_ target: ReaderAnnotationStore.Draft, note: String, color: ReaderAnnotation.Color) throws {
+        if note == target.value.note && color == target.value.color {
+            try discard(target.id)
+            return
+        }
+        if let saved = entries[target.id], saved.note == note, saved.color == color, saved.target == target { return }
+        let item = Entry(target: target, note: note, color: color, modified: Date())
+        if let directory {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(item).write(to: directory.appendingPathComponent(item.id.uuidString + ".json"), options: .atomic)
+        }
+        entries[item.id] = item
+    }
+
+    func discard(_ id: UUID) throws {
+        guard entries[id] != nil else { return }
+        if let file = directory?.appendingPathComponent(id.uuidString + ".json"),
+           FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
+        entries[id] = nil
     }
 }

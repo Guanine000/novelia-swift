@@ -359,6 +359,8 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 原生分页由 `EPUBReaderModel` 从 `EPUBPageBook.sourceText` 和 `selectionRects` 计算当前页矩形，`EPUBPagerView` 在选中菜单提供“高亮／添加笔记”，点按优先命中标注再处理链接；Readium 通过 `editingActions` 和 `ReadiumNavigatorContainer` 的选择器提交选中文字，在 `chapterPlainText` 中按引文求 UTF-16 偏移，再用 `Decoration.Style.highlight(tint:)` 在当前章的 `user-annotations` 分组渲染，点按高亮打开同一个编辑面板。两种引擎共用 `AnnotationEditor.swift` 与 `ReaderAnnotationsSheet`（列表、跳转、左滑删除、Markdown 导出）。TXT 滚动模式不创建标注；创建入口只在分页阅读。
 
+编辑器用同一份输入状态切换普通编辑、全屏与行内 Markdown 预览。ReaderAnnotationStore 持有独立通知的 AnnotationDraftLibrary，按标注 UUID 原子写入 Annotations/Drafts 下的单条 JSON。输入停顿 300 毫秒、退后台或主动保留时保存。恢复时沿用开始编辑时的原记录与冲突快照；新选区核对书键、章节、资源路径、UTF-16 范围、引文和投影。正式提交、删除或明确放弃时取消待写任务并清理草稿。草稿只存本机，不写入 annotations.json、WebDAV、整库导出或 Markdown。旧版本没有草稿目录时按空列表处理。
+
 同步在清单 `annotations` 中保存 `[标注 ID: 标注]`，含删除墓碑。`ReaderAnnotation.mergedSync` 先按 ID 与 `updatedAt` 合并，再校验键与 ID 一致、范围与文本有效、单条编码不超过 16 KiB，总量超过 20000 条时只保留最近更新；`WebDAVSyncPlanner.annotationsToSync` 只保留清单中仍有 EPUB/TXT 文件的书籍。清单写成功后才经 `WebDAVSyncLocalState.applyAnnotations` 套用到本机 Store。自动同步指纹包含标注记录，`ReaderAnnotationStore.$records` 变化经 `WebDAVAutoSyncTriggers` 转入延迟推送。
 
 
