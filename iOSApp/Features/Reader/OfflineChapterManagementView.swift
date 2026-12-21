@@ -2,7 +2,14 @@ import SwiftUI
 
 /// 只通过已注入的正文服务取章；缓存按账号隔离，批次由阅读服务持有。
 struct OfflineChapterManagementView: View {
-    var novel: Novel? = nil
+    private let initialNovel: Novel?
+    @State private var refreshedNovel: Novel?
+    private var novel: Novel? { refreshedNovel ?? initialNovel }
+
+    init(novel: Novel? = nil) { initialNovel = novel }
+
+    @State private var reviewBook: Novel?
+    @State private var confirmingAutomatic = false
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var readerDeps: ReaderDependencies
     @EnvironmentObject private var auth: AccountAuthStore
@@ -83,6 +90,8 @@ struct OfflineChapterManagementView: View {
                 downloadQueueEntryCard
 
                 if let novel {
+                    maintenanceButton(novel)
+                        .padding(14).noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
                     batchDownloadCard(for: novel)
                 }
 
@@ -133,7 +142,35 @@ struct OfflineChapterManagementView: View {
         } message: {
             Text("将清除当前账号所有书籍的离线章节缓存。已下载的 EPUB、阅读进度和书签会保留，之后可以重新缓存章节。")
         }
+        .sheet(item: $reviewBook, onDismiss: { Task { await reload() } }) { book in
+            OfflineCacheReview(book: book, owner: account, identity: auth.sessionIdentity) { fresh in
+                if initialNovel?.id == fresh.id { refreshedNovel = fresh }
+            }
+        }
+        .alert("仅清理自动缓存？", isPresented: $confirmingAutomatic) {
+            Button("保留", role: .cancel) {}
+            Button("清理自动缓存", role: .destructive) {
+                let owner = account, id = novel?.id
+                guard !running else { return }
+                clearingAll = true
+                Task {
+                    defer { clearingAll = false }
+                    do {
+                        try await settings.offlineChapters.removeAutomatic(account: owner, bookID: id)
+                    } catch {
+                        guard owner == account else { return }
+                        message = error.localizedDescription
+                        lastBatchHadFailures = true
+                    }
+                    if owner == account { await reload() }
+                }
+            }
+        } message: {
+            Text(novel == nil ? "清理当前账号所有书籍的自动预缓存，保留手动缓存和普通阅读缓存。" : "仅清理本书的自动预缓存，保留手动缓存和普通阅读缓存。")
+        }
         .task(id: account) {
+            reviewBook = nil
+            refreshedNovel = nil
             entries = []
             automaticBytes = 0
             if let novel, last == "20" { last = String(max(1, min(20, novel.chapters.count))) }
@@ -260,6 +297,18 @@ struct OfflineChapterManagementView: View {
             .frame(width: 0.75, height: 24)
     }
 
+    private func maintenanceButton(_ book: Novel) -> some View {
+        Button {
+            reviewBook = book
+        } label: {
+            HStack {
+                Label("检查与补全", systemImage: "checkmark.circle")
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote)
+            }.contentShape(Rectangle())
+        }.disabled(isBookQueuedOrRunning(book.id) || clearingAll)
+    }
+
     private var prefetchCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: $settings.prefetch.enabled) {
@@ -292,6 +341,18 @@ struct OfflineChapterManagementView: View {
                 }
             } else {
                 Text("提前缓存后续章节，网络不稳定时也能继续阅读。").font(.footnote).foregroundStyle(.secondary)
+            }
+            let bytes = entries.filter { $0.automatic == true }.reduce(0) { $0 + $1.bytes }
+            if totalBytes > 0 {
+                Divider()
+                let auto = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                let kept = ByteCountFormatter.string(fromByteCount: Int64(totalBytes - bytes), countStyle: .file)
+                Text((novel == nil ? "当前账号" : "本书") + " · 自动 \(auto) · 手动及阅读 \(kept)")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if bytes > 0 {
+                    Button("仅清理自动缓存", role: .destructive) { confirmingAutomatic = true }
+                        .disabled(running || clearingAll)
+                }
             }
         }.padding(14).noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
     }
@@ -623,6 +684,20 @@ struct OfflineChapterManagementView: View {
                 }
             }
 
+            if novel == nil {
+                Button {
+                    let owner = account
+                    Task {
+                        let cached = await settings.offlineChapters.cachedCatalog(bookID: id, account: owner)
+                        guard owner == account else { return }
+                        if let cached { reviewBook = cached }
+                        else { message = "没有可用目录，请先打开作品详情。"; lastBatchHadFailures = true }
+                    }
+                } label: {
+                    Label("检查与补全", systemImage: "checkmark.circle")
+                }.disabled(isBookQueuedOrRunning(id) || clearingAll)
+            }
+
             if novel == nil && sortedGroupIDs.count > 1 {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -718,7 +793,7 @@ struct OfflineChapterManagementView: View {
     // MARK: - 操作逻辑
 
     private func isCaching(bookID: String) -> Bool {
-        accountBatch?.isRunning == true && accountBatch?.bookID == bookID
+        isBookQueuedOrRunning(bookID)
     }
 
     private func clearAll() {
@@ -770,4 +845,146 @@ struct OfflineChapterManagementView: View {
 
 extension AccountAuthStore {
     var offlineAccountScope: String { username.map { "account:" + $0 } ?? "anonymous" }
+}
+
+/// 检查只请求目录，用户确认后才把选中的非连续章节交给原有下载队列。
+private struct OfflineCacheReview: View {
+    let book: Novel
+    let owner: String
+    let identity: AccountSessionIdentity?
+    let onCatalog: (Novel) -> Void
+    @EnvironmentObject private var auth: AccountAuthStore
+    @EnvironmentObject private var settings: ReaderSettings
+    @EnvironmentObject private var deps: ReaderDependencies
+    @EnvironmentObject private var queue: DownloadQueue
+    @EnvironmentObject private var batch: OfflineChapterBatch
+    @Environment(\.dismiss) private var dismiss
+    @State private var result: OnlineChapterOfflineStore.Check?
+    @State private var catalog: Novel?
+    @State private var notice: String?
+    @State private var retry = 0
+    @State private var choice: Choice?
+
+    private struct Choice: Identifiable {
+        let id = UUID()
+        let title: String
+        let indices: [Int]
+        let update: Bool
+    }
+
+    private var signedInAsOwner: Bool { auth.sessionIdentity == identity && auth.offlineAccountScope == owner }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("检查与补全").font(.headline)
+                Spacer()
+                Button("关闭") { dismiss() }
+            }.padding()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(book.title).font(.title3.bold())
+                    if let notice {
+                        Text(notice).font(.footnote).foregroundStyle(.secondary)
+                        Button("重新检查") { retry += 1 }
+                    }
+                    if let result, let catalog {
+                        Text("目录共 \(catalog.chapters.count) 章 · 本地可读 \(catalog.chapters.count - result.fill.count) 章")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        VStack(spacing: 0) {
+                            row("新增章节", "下载新增", result.added)
+                            Divider()
+                            row("缺失章节", "补齐缺失", result.missing)
+                            Divider()
+                            row("损坏章节", "修复损坏", result.damaged)
+                            Divider()
+                            row("有更新", "更新章节", result.updated, update: true)
+                        }.padding(.horizontal, 14).noveliaCard(cornerRadius: NoveliaStyle.radiusLarge)
+                        if !result.fill.isEmpty {
+                            Button {
+                                choice = Choice(title: "补全缓存", indices: result.fill, update: false)
+                            } label: {
+                                Text("补全缓存（\(min(200, result.fill.count)) 章）").frame(maxWidth: .infinity, minHeight: 36)
+                            }.buttonStyle(.borderedProminent)
+                        }
+                        Text("补全只下载新增、缺失和损坏的章节，每次最多 200 章。已有正文仅在选择「更新章节」后替换。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if result.unknown > 0 {
+                            Text("有 \(result.unknown) 章缺少可比较的时间信息，无法判断是否更新。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if notice == nil {
+                        ProgressView("正在核对目录和本地正文…").frame(maxWidth: .infinity).padding()
+                    }
+                }.padding().frame(maxWidth: 640, alignment: .leading).frame(maxWidth: .infinity)
+            }
+        }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .task(id: retry) { await inspect() }
+        .onValueChange(of: auth.sessionIdentity) { _, _ in dismiss() }
+        .alert(item: $choice) { selection in
+            let count = min(selection.indices.count, 200)
+            let hint = selection.indices.count > count ? "本次处理前 200 章，其余可在完成后重新检查。" : "按目录顺序处理，不改变阅读位置。"
+            return Alert(title: Text("\(selection.title)（\(count) 章）？"), message: Text(hint),
+                         primaryButton: .default(Text("加入队列")) { submit(selection) },
+                         secondaryButton: .cancel(Text("取消")))
+        }
+    }
+
+    private func row(_ name: String, _ action: String, _ indices: [Int], update: Bool = false) -> some View {
+        HStack {
+            Text(name)
+            Text("\(indices.count) 章").foregroundStyle(.secondary).monospacedDigit()
+            Spacer()
+            if !indices.isEmpty {
+                Button(action) { choice = Choice(title: action, indices: indices, update: update) }
+            }
+        }.frame(minHeight: 52)
+    }
+
+    private func inspect() async {
+        result = nil
+        notice = nil
+        guard signedInAsOwner, let provider = book.providerId, let id = book.novelId else {
+            notice = "未找到对应的在线作品。"
+            return
+        }
+        let cache = settings.offlineChapters
+        var candidate = book
+        var online = false
+        do {
+            let latest = try await deps.catalog.novel(providerId: provider, novelId: id)
+            guard latest.id == book.id, latest.providerId == provider, latest.novelId == id,
+                  !latest.chapters.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            candidate = latest
+            online = true
+        } catch {
+            guard !Task.isCancelled, signedInAsOwner else { return }
+            notice = "未能获取最新目录，以下只核对已有目录，可能缺少网站新增章节。"
+        }
+        do {
+            let checked = try await cache.check(candidate, account: owner)
+            guard !Task.isCancelled, signedInAsOwner else { return }
+            if online {
+                try await cache.saveCatalog(candidate, account: owner)
+                guard !Task.isCancelled, signedInAsOwner else { return }
+                onCatalog(candidate)
+            }
+            catalog = candidate
+            result = checked
+        } catch {
+            if !Task.isCancelled { notice = "目录或缓存无法核对，请稍后重试。" }
+        }
+    }
+
+    private func submit(_ selection: Choice) {
+        guard let catalog, signedInAsOwner else { return }
+        let indices = Array(selection.indices.prefix(200))
+        batch.start(book: catalog, indices: indices, update: selection.update,
+                    subtitle: "\(selection.title) · \(indices.count) 章", account: owner,
+                    cache: settings.offlineChapters, service: deps.content, queue: queue) { [auth, owner, identity] in
+            auth.offlineAccountScope == owner && auth.sessionIdentity == identity
+        }
+        dismiss()
+    }
 }

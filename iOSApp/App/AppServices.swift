@@ -41,6 +41,7 @@ final class AppServices: ObservableObject {
         account.forumAuth = forumAccount
         forumAccount.accountAuth = account
         readerDependencies = ReaderDependencies(
+            catalog: api.catalog,
             content: api.content,
             speech: speech,
             readingAI: self.readingAI

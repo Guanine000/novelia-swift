@@ -315,8 +315,18 @@ final class OfflineChapterBatch: ObservableObject {
         guard range.lowerBound >= 0, range.upperBound < book.chapters.count,
               range.count <= 200, isCurrentAccount() else { return }
 
+        start(book: book, indices: Array(range), update: false,
+              subtitle: "第 \(range.lowerBound + 1)–\(range.upperBound + 1) 章（共 \(range.count) 章）",
+              account: account, cache: cache, service: service, queue: queue, isCurrentAccount: isCurrentAccount)
+    }
+
+    /// 仅执行用户确认过的目录快照和下标。重试时逐章复核，成功项不重复下载。
+    func start(book: Novel, indices: [Int], update: Bool, subtitle: String, account: String,
+               cache: OnlineChapterOfflineStore, service: any NovelContentService, queue: DownloadQueue?,
+               isCurrentAccount: @escaping @MainActor () -> Bool) {
+        guard !indices.isEmpty, indices.count <= 200, indices.allSatisfy(book.chapters.indices.contains),
+              isCurrentAccount() else { return }
         if let queue {
-            let subtitle = "第 \(range.lowerBound + 1)–\(range.upperBound + 1) 章（共 \(range.count) 章）"
             _ = queue.enqueue(
                 id: "offline:\(account):\(book.id)",
                 kind: .offlineChapters,
@@ -328,7 +338,7 @@ final class OfflineChapterBatch: ObservableObject {
                     guard let self else { return }
                     try await self.runBatch(
                         book: book,
-                        range: range,
+                        indices: indices, update: update,
                         account: account,
                         cache: cache,
                         service: service,
@@ -346,7 +356,7 @@ final class OfflineChapterBatch: ObservableObject {
             defer { self.job = nil }
             _ = try? await self.runBatch(
                 book: book,
-                range: range,
+                indices: indices, update: update,
                 account: account,
                 cache: cache,
                 service: service,
@@ -358,28 +368,28 @@ final class OfflineChapterBatch: ObservableObject {
 
     private func runBatch(
         book: Novel,
-        range: ClosedRange<Int>,
+        indices: [Int], update: Bool,
         account: String,
         cache: OnlineChapterOfflineStore,
         service: any NovelContentService,
         isCurrentAccount: @escaping @MainActor () -> Bool,
         report: DownloadQueue.ProgressReporter?
     ) async throws {
-        var state = Progress(account: account, bookID: book.id, title: book.title, total: range.count)
+        var state = Progress(account: account, bookID: book.id, title: book.title, total: indices.count)
         progress = state
-        report?(0, "已处理 0 / \(range.count) 章")
+        report?(0, "已处理 0 / \(indices.count) 章")
         defer {
             state.wasCancelled = state.completed < state.total
             state.isRunning = false
             progress = progress != nil && isCurrentAccount() ? state : nil
         }
 
-        for index in range {
+        for index in indices {
             guard !Task.isCancelled, isCurrentAccount() else {
                 throw CancellationError()
             }
             do {
-                _ = try await cache.chapter(book.chapters[index], book: book, account: account, service: service)
+                try await cache.keepChapter(book.chapters[index], book: book, account: account, service: service, update: update)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

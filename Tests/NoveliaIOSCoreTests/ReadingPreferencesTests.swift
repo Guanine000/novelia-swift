@@ -291,6 +291,115 @@ final class OfflineChapterTests: XCTestCase {
         XCTAssertEqual(entries.map(\.bookID), [first.id])
     }
 
+    private func catalog(_ chapters: [(String, Int64?)]) -> Novel {
+        let listed = chapters.map { NovelChapter(id: $0.0, title: "章", originalText: "", translatedText: "", updatedAt: $0.1) }
+        return Novel(id: "remote/test/book", title: "书", author: "", summary: "", genres: [], chapters: listed,
+                     accent: .ocean, providerId: "test", novelId: "book")
+    }
+
+    func testCheckIdentifiesNewMissingBrokenAndUpdatedByStableID() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), service = OfflineFixture()
+        let original = catalog([("a", 1700000000), ("b", nil), ("c", nil), ("d", nil), ("e", 1700000000)])
+        for item in original.chapters where item.id != "b" {
+            try await cache.keepChapter(item, book: original, account: "a", service: service, update: false)
+        }
+        let entries = try await cache.entries(account: "a")
+        let broken = try XCTUnwrap(entries.first { $0.chapter.id == "c" })
+        try Data("broken".utf8).write(to: directory.appendingPathComponent(broken.id + ".json"))
+        let latest = catalog([("d", 1800000000), ("b", nil), ("new", nil), ("a", 1700000001000), ("e", 1700000000000), ("c", nil)])
+        try await cache.saveCatalog(latest, account: "a")
+        try await cache.saveCatalog(latest, account: "a")
+        let report = try await cache.check(latest, account: "a")
+        XCTAssertEqual(report.missing, [1])
+        XCTAssertEqual(report.added, [2])
+        XCTAssertEqual(report.damaged, [5])
+        let readable = await cache.cachedChapterIDs(bookID: latest.id, account: "a")
+        XCTAssertFalse(readable.contains("c"))
+        XCTAssertEqual(report.updated, [3])
+        XCTAssertEqual(report.unknown, 1)
+        XCTAssertEqual(report.fill, [1, 2, 5])
+        let before = await service.requests()
+        XCTAssertEqual(before, 4)
+        for index in report.fill + report.updated + report.updated {
+            try await cache.keepChapter(latest.chapters[index], book: latest, account: "a", service: service, update: true)
+        }
+        let final = try await cache.check(latest, account: "a")
+        XCTAssertTrue(final.fill.isEmpty && final.updated.isEmpty)
+        let requests = await service.requests()
+        XCTAssertEqual(requests, 8)
+    }
+
+    func testAutomaticCleanupStopsLatePrefetchAndMissingFileLeavesIndex() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), book = prefetchBook
+        let service = PausedChapterService()
+        let task = Task {
+            try await cache.prefetch(after: 0, book: book, account: "a", service: service,
+                                     policy: ChapterPrefetchPolicy(enabled: true, count: 1))
+        }
+        await service.waitForRequest()
+        try await cache.removeAutomatic(account: "a")
+        await service.finish()
+        do { try await task.value; XCTFail("清理后不应写回预取正文") } catch is CancellationError {}
+        let empty = try await cache.entries(account: "a")
+        XCTAssertTrue(empty.isEmpty)
+        try await cache.keepChapter(book.chapters[0], book: book, account: "a", service: OfflineFixture(), update: false)
+        let entries = try await cache.entries(account: "a")
+        let old = try XCTUnwrap(entries.first)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(old.id + ".json"))
+        _ = try await cache.check(book, account: "a")
+        let reopened = OnlineChapterOfflineStore(directory: directory)
+        let ids = await reopened.cachedChapterIDs(bookID: book.id, account: "a")
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    func testManualKeepSurvivesAutomaticCleanupAndIndexRebuild() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), book = prefetchBook, service = OfflineFixture()
+        for account in ["a", "b"] {
+            try await cache.prefetch(after: 0, book: book, account: account, service: service,
+                                     policy: ChapterPrefetchPolicy(enabled: true, count: 2))
+        }
+        try await cache.keepChapter(book.chapters[1], book: book, account: "a", service: service, update: false)
+        try await cache.removeAutomatic(account: "a", bookID: book.id)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("meta/index.json"))
+        let reopened = OnlineChapterOfflineStore(directory: directory)
+        let kept = try await reopened.entries(account: "a")
+        let other = try await reopened.entries(account: "b")
+        XCTAssertEqual(kept.map { $0.chapter.id }, ["2"])
+        XCTAssertFalse(kept.first?.automatic == true)
+        XCTAssertEqual(other.count, 2)
+        let requests = await service.requests()
+        XCTAssertEqual(requests, 4)
+    }
+
+    func testInvalidReplacementPreservesOldChapterAndDuplicateCatalogIsRejected() async throws {
+        struct Empty: NovelContentService {
+            func chapter(providerId: String, novelId: String, chapterId: String) async throws -> NovelChapter {
+                NovelChapter(id: chapterId, title: "空", originalText: " ", translatedText: "")
+            }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OnlineChapterOfflineStore(directory: directory), book = catalog([("a", 1)])
+        try await cache.keepChapter(book.chapters[0], book: book, account: "a", service: OfflineFixture(), update: false)
+        let newer = catalog([("a", 2)])
+        do {
+            try await cache.keepChapter(newer.chapters[0], book: newer, account: "a", service: Empty(), update: true)
+            XCTFail("空正文不能覆盖可读缓存")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadCorruptFile) }
+        let old = await cache.cached(book: book, chapter: "a", account: "a")
+        XCTAssertEqual(old?.originalText, "原文")
+        do {
+            _ = try await cache.check(catalog([("a", 1), ("a", 2)]), account: "a")
+            XCTFail("重复 ID 不应产生更新任务")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadCorruptFile) }
+    }
+
     func testRetryKeepsNextChapterAvailableOnDisk() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

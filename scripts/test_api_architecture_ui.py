@@ -1919,6 +1919,30 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(status.label.contains("正文请求 2"), status.label)
   zeroExternalRequests(app)
  }
+ func testOfflineChapterRepair() {
+  let app = start(); defer { app.terminate() }
+  openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
+  app.buttons["离线章节"].firstMatch.tap()
+  let check = app.buttons["检查与补全"].firstMatch
+  XCTAssertTrue(check.waitForExistence(timeout: 10)); check.tap()
+  let fill = app.buttons["补全缓存（2 章）"].firstMatch
+  XCTAssertTrue(fill.waitForExistence(timeout: 12))
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "offline-repair"; shot.lifetime = .keepAlways; add(shot)
+  let status = app.staticTexts["architecture-validation-status"]
+  XCTAssertTrue(status.label.contains("正文请求 0"), status.label)
+  fill.tap()
+  app.alerts.buttons["加入队列"].firstMatch.tap()
+  let done = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已处理2/2章，失败0章")).firstMatch
+  XCTAssertTrue(done.waitForExistence(timeout: 15))
+  check.tap()
+  let complete = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本地可读 2 章")).firstMatch
+  XCTAssertTrue(complete.waitForExistence(timeout: 10))
+  XCTAssertFalse(fill.exists)
+  XCTAssertTrue(status.label.contains("正文请求 2"), status.label)
+  zeroExternalRequests(app)
+ }
  func testOfflineChapterManagement() {
   let app = start(); defer { app.terminate() }
   openNovel(app)

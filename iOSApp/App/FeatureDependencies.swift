@@ -8,15 +8,18 @@ import Foundation
 
 @MainActor
 final class ReaderDependencies: ObservableObject {
+    let catalog: any NovelCatalogService
     let content: any NovelContentService
     let speech: any SpeechEngineSelecting
     let readingAI: ReadingAIStore
 
     init(
+        catalog: any NovelCatalogService,
         content: any NovelContentService,
         speech: any SpeechEngineSelecting,
         readingAI: ReadingAIStore
     ) {
+        self.catalog = catalog
         self.content = content
         self.speech = speech
         self.readingAI = readingAI

@@ -136,6 +136,8 @@ Root 随账号切换调用 `ReadingHistoryStore.syncAccount`。历史列表按�
 
 智能预缓存由 ReaderView 的滚动加载完成和分页位置确认触发，避免排版预读触发连锁下载。ReaderSettings 使用注入的 defaults 保存 ChapterPrefetchPolicy。ReaderPrefetchDriver 仅在开启时监听网络、前后台和低电量状态；DownloadQueue.runPrefetch 借用空闲时间，手动入队、重试、切换账号或暂停时取消，不加入可重试列表。OnlineChapterOfflineStore 复用同章请求，预取取消不打断其他等待者。章节文件和轻量索引的可选 automatic 字段兼容旧数据，按账号检查自动写入字节数，不淘汰手动缓存。不得从预取路径触发阅读历史、位置或统计。
 
+离线「检查与补全」通过 ReaderDependencies.catalog 获取目录，按账号、作品和稳定章节 ID 验证本地正文。CatalogSnapshot.addedIDs 保留目录刷新后尚未缓存的新增 ID。Entry.sourceTime 记录当时的目录时间，旧文件缺字段时只回退正文已有时间，秒与毫秒统一后比较。补全与更新分开确认，OfflineChapterBatch 按确认的目录快照执行非连续下标，保留 200 章上限与原队列去重。手动命中预取文件时原子移除 automatic 标记；仅清理自动缓存会复核文件归属并拦截迟到的自动写入。检查后缺失或损坏项不再计入可读缓存，修复时恢复。测试见 OfflineChapterTests 和 testOfflineChapterRepair。
+
 典型调用链如下：
 
 ```text

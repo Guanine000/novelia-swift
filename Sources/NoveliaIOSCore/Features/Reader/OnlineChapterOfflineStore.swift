@@ -41,6 +41,8 @@ actor OnlineChapterOfflineStore {
         let savedAt: Date
         var bytes: Int
         var automatic: Bool? = nil
+        // 正文接口通常不带版本时间，保存请求时的目录时间，不用本机下载时间推断修订。
+        var sourceTime: Int64? = nil
     }
     /// 作品目录快照：保存在 `catalogs/` 子目录下，不影响旧版单章缓存文件扫描。
     struct CatalogSnapshot: Codable, Sendable {
@@ -48,6 +50,7 @@ actor OnlineChapterOfflineStore {
         let bookID: String
         let novel: Novel
         let savedAt: Date
+        var addedIDs: Set<String>? = nil
     }
     /// 轻量元数据索引记录：保存在 `meta/index.json`，避免打开目录或管理页时扫描并反序列化全部章节正文。
     private struct IndexRecord: Codable, Sendable {
@@ -64,6 +67,7 @@ actor OnlineChapterOfflineStore {
         let savedAt: Date
         let bytes: Int
         let automatic: Bool?
+        var unreadable: Bool? = nil
 
         init(entry: Entry, fileBytes: Int) {
             automatic = entry.automatic
@@ -148,7 +152,8 @@ actor OnlineChapterOfflineStore {
             let decoder = JSONDecoder()
             for url in files where url.pathExtension == "json" {
                 guard let data = try? Data(contentsOf: url),
-                      let entry = try? decoder.decode(Entry.self, from: data) else { continue }
+                      let entry = try? decoder.decode(Entry.self, from: data),
+                      url.lastPathComponent == entry.id + ".json", readable(entry.chapter) else { continue }
                 rebuilt[entry.id] = IndexRecord(entry: entry, fileBytes: data.count)
             }
         }
@@ -204,19 +209,30 @@ actor OnlineChapterOfflineStore {
             totalCharacters: novel.totalCharacters,
             publicationType: novel.publicationType
         )
-        let snapshot = CatalogSnapshot(account: account, bookID: novel.id, novel: slimNovel, savedAt: Date())
+        // 详情页也会刷新目录，保留尚未下载的新增 ID，避免再次打开详情后丢失差异。
+        var snapshot = CatalogSnapshot(account: account, bookID: novel.id, novel: slimNovel, savedAt: Date())
+        if let previous = catalogSnapshot(bookID: novel.id, account: account) {
+            let ids = Set(novel.chapters.map(\.id))
+            let additions = ids.subtracting(previous.novel.chapters.map(\.id))
+            snapshot.addedIDs = additions.union(previous.addedIDs ?? []).intersection(ids)
+                .subtracting(cachedChapterIDs(bookID: novel.id, account: account))
+        }
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= 4 * 1024 * 1024 else { return }
         try FileManager.default.createDirectory(at: catalogsDirectory, withIntermediateDirectories: true)
         try data.write(to: catalogPath(bookID: novel.id, account: account), options: .atomic)
     }
 
+    private func catalogSnapshot(bookID: String, account: String) -> CatalogSnapshot? {
+        guard let data = try? Data(contentsOf: catalogPath(bookID: bookID, account: account)),
+              let snapshot = try? JSONDecoder().decode(CatalogSnapshot.self, from: data),
+              snapshot.account == account, snapshot.bookID == bookID else { return nil }
+        return snapshot
+    }
+
     /// 读取已缓存的作品目录；若仅有旧版单章缓存而无目录快照，则自动从已缓存章节重建可读目录。
     func cachedCatalog(bookID: String, account: String) -> Novel? {
-        if let data = try? Data(contentsOf: catalogPath(bookID: bookID, account: account)),
-           let snapshot = try? JSONDecoder().decode(CatalogSnapshot.self, from: data),
-           snapshot.account == account,
-           snapshot.bookID == bookID,
+        if let snapshot = catalogSnapshot(bookID: bookID, account: account),
            !snapshot.novel.chapters.isEmpty {
             return snapshot.novel
         }
@@ -274,13 +290,13 @@ actor OnlineChapterOfflineStore {
 
     func cachedChapterIDs(bookID: String, account: String) -> Set<String> {
         guard let index = try? loadIndexIfNeeded() else { return [] }
-        return Set(index.values.lazy.filter { $0.account == account && $0.bookID == bookID }.map(\.chapterID))
+        return Set(index.values.lazy.filter { $0.account == account && $0.bookID == bookID && $0.unreadable != true }.map(\.chapterID))
     }
     /// 返回指定账号的离线章节轻量清单（仅含元数据与字节数，不含章节正文；读正文请调用 `cached`/`cachedChapter`/`chapter`）。
     func entries(account: String) throws -> [Entry] {
         let index = try loadIndexIfNeeded()
         return index.values
-            .filter { $0.account == account }
+            .filter { $0.account == account && $0.unreadable != true }
             .map { $0.toLightweightEntry() }
             .sorted { $0.savedAt > $1.savedAt }
     }
@@ -288,14 +304,140 @@ actor OnlineChapterOfflineStore {
     func cachedChapter(entryID: String, account: String) -> NovelChapter? {
         guard let data = try? Data(contentsOf: path(entryID)),
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
-              entry.account == account else { return nil }
+              entry.id == entryID, entry.account == account, readable(entry.chapter) else { return nil }
         return entry.chapter
     }
+    private func readable(_ chapter: NovelChapter) -> Bool {
+        !chapter.originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !chapter.translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func validEntry(book: Novel, chapter: String, account: String) -> Entry? {
+        let id = identity(book: book, chapter: chapter, account: account)
+        guard let data = try? Data(contentsOf: path(id)), data.count <= 16 * 1024 * 1024,
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              entry.account == account, entry.bookID == book.id, entry.id == id,
+              entry.chapter.id == chapter, readable(entry.chapter) else { return nil }
+        return entry
+    }
+
     func cached(book: Novel, chapter: String, account: String) -> NovelChapter? {
-        guard let data = try? Data(contentsOf: path(identity(book: book, chapter: chapter, account: account))),
-              let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.account == account else { return nil }
-        return entry.chapter
+        validEntry(book: book, chapter: chapter, account: account)?.chapter
     }
+
+    struct Check: Sendable {
+        var missing = [Int]()
+        var added = [Int]()
+        var damaged = [Int]()
+        var updated = [Int]()
+        var unknown = 0
+        var fill: [Int] { (missing + added + damaged).sorted() }
+    }
+
+    private func seconds(_ timestamp: Int64?) -> Int64? {
+        guard let value = timestamp, value > 0 else { return nil }
+        return value >= 10_000_000_000 ? value / 1000 : value
+    }
+
+    /// 仅检查当前目录，绝不因网站删章或调序删除本地旧正文。
+    func check(_ book: Novel, account: String) async throws -> Check {
+        let ids = Set(book.chapters.map(\.id))
+        guard !ids.isEmpty, !ids.contains(""), ids.count == book.chapters.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let snapshot = catalogSnapshot(bookID: book.id, account: account)
+        var added = snapshot?.addedIDs ?? []
+        if let snapshot { added.formUnion(ids.subtracting(snapshot.novel.chapters.map(\.id))) }
+        var result = Check()
+        let initial = try loadIndexIfNeeded()
+        var changes: [String: IndexRecord] = [:]
+        var missingKeys = Set<String>()
+        for (index, listed) in book.chapters.enumerated() {
+            if index % 16 == 0 { await Task.yield(); try Task.checkCancellation() }
+            let key = identity(book: book, chapter: listed.id, account: account)
+            guard FileManager.default.fileExists(atPath: path(key).path) else {
+                if initial[key] != nil { missingKeys.insert(key) }
+                if added.contains(listed.id) { result.added.append(index) }
+                else { result.missing.append(index) }
+                continue
+            }
+            guard let entry = validEntry(book: book, chapter: listed.id, account: account) else {
+                if var record = initial[key], record.unreadable != true {
+                    record.unreadable = true
+                    changes[key] = record
+                }
+                result.damaged.append(index)
+                continue
+            }
+            if initial[key]?.savedAt != entry.savedAt || initial[key]?.unreadable == true || initial[key]?.automatic != entry.automatic {
+                let bytes = try path(key).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                changes[key] = IndexRecord(entry: entry, fileBytes: bytes)
+            }
+            guard let old = seconds(entry.sourceTime ?? entry.chapter.updatedAt),
+                  let latest = seconds(listed.updatedAt) else { result.unknown += 1; continue }
+            if latest > old { result.updated.append(index) }
+        }
+        // 检查会让出 actor。只修正扫描期间未被下载、提升为手动或清理的索引项。
+        if !changes.isEmpty || !missingKeys.isEmpty {
+            var current = try loadIndexIfNeeded()
+            for key in missingKeys.union(changes.keys)
+            where current[key]?.savedAt == initial[key]?.savedAt && current[key]?.automatic == initial[key]?.automatic {
+                current[key] = changes[key]
+            }
+            try persistIndex(current)
+            indexByID = current
+        }
+        return result
+    }
+
+    /// 手动选择已预取的章节时直接转为保留副本，不再受清理自动缓存影响。
+    func keepChapter(_ listed: NovelChapter, book: Novel, account: String,
+                     service: any NovelContentService, update: Bool) async throws {
+        try Task.checkCancellation()
+        if var entry = validEntry(book: book, chapter: listed.id, account: account) {
+            let newer = update && seconds(listed.updatedAt).map { latest in
+                seconds(entry.sourceTime ?? entry.chapter.updatedAt).map { latest > $0 } ?? false
+            } == true
+            if !newer {
+                if entry.automatic == true {
+                    entry.automatic = nil
+                    try write(entry, automaticLimit: nil)
+                }
+                return
+            }
+        }
+        _ = try await chapter(listed, book: book, account: account, service: service, refresh: true)
+    }
+
+    func removeAutomatic(account: String, bookID: String? = nil) throws {
+        // 使清理前启动的自动写入失效，同章的手动读取仍可等待原请求。
+        if let bookID { bookClear[catalogIdentity(bookID: bookID, account: account)] = UUID() }
+        else { accountClear[account] = UUID() }
+        var index = try loadIndexIfNeeded()
+        let targets = index.values.filter {
+            $0.account == account && $0.automatic == true && (bookID == nil || $0.bookID == bookID)
+        }
+        do {
+            for target in targets {
+                let url = path(target.id)
+                // 即使索引过期也要复核文件归属，不能误删已转为手动保留的副本。
+                if FileManager.default.fileExists(atPath: url.path) {
+                    guard let data = try? Data(contentsOf: url),
+                          let saved = try? JSONDecoder().decode(Entry.self, from: data),
+                          saved.id == target.id, saved.account == account, saved.bookID == target.bookID,
+                          saved.automatic == true else { continue }
+                    try FileManager.default.removeItem(at: url)
+                }
+                index.removeValue(forKey: target.id)
+            }
+            try persistIndex(index)
+            indexByID = index
+        } catch {
+            invalidateIndex()
+            throw error
+        }
+    }
+
     private func automaticBytes(account: String) throws -> Int {
         try loadIndexIfNeeded().values.reduce(0) {
             $0 + ($1.account == account && $1.automatic == true ? $1.bytes : 0)
@@ -326,6 +468,8 @@ actor OnlineChapterOfflineStore {
         if !refresh, let value = cached(book: book, chapter: listed.id, account: account) { return value }
         guard let provider = book.providerId, let novelID = book.novelId else { return listed }
         let id = identity(book: book, chapter: listed.id, account: account)
+        let scope = catalogIdentity(bookID: book.id, account: account)
+        let initialClear = (accountClear[account], bookClear[scope])
         let flight: Flight
         if let pending = flights[id] {
             flight = pending
@@ -348,12 +492,26 @@ actor OnlineChapterOfflineStore {
             }
         }
         try Task.checkCancellation()
-        guard !flight.invalidated else { throw CancellationError() }
+        guard !flight.invalidated,
+              automaticLimit == nil || initialClear == (accountClear[account], bookClear[scope]) else {
+            throw CancellationError()
+        }
         if automaticLimit != nil, let existing = cached(book: book, chapter: listed.id, account: account) {
             return existing
         }
+        guard chapter.id == listed.id, readable(chapter) else { throw CocoaError(.fileReadCorruptFile) }
         let entry = Entry(id: id, account: account, bookID: book.id, bookTitle: book.title, chapter: chapter,
-                          savedAt: Date(), bytes: 0, automatic: automaticLimit == nil ? nil : true)
+                          savedAt: Date(), bytes: 0, automatic: automaticLimit == nil ? nil : true, sourceTime: listed.updatedAt ?? chapter.updatedAt)
+        try write(entry, automaticLimit: automaticLimit)
+        if !book.chapters.isEmpty,
+           !FileManager.default.fileExists(atPath: catalogPath(bookID: book.id, account: account).path) {
+            try? saveCatalog(book, account: account)
+        }
+        return chapter
+    }
+
+    private func write(_ entry: Entry, automaticLimit: Int?) throws {
+        let id = entry.id, account = entry.account
         let data = try JSONEncoder().encode(entry)
         if let limit = automaticLimit {
             guard try automaticBytes(account: account) + data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
@@ -370,12 +528,8 @@ actor OnlineChapterOfflineStore {
         } else {
             invalidateIndex()
         }
-        if !book.chapters.isEmpty,
-           !FileManager.default.fileExists(atPath: catalogPath(bookID: book.id, account: account).path) {
-            try? saveCatalog(book, account: account)
-        }
-        return chapter
     }
+
     private func cancelUnsharedFlight(id: String, flight: Flight) {
         guard flights[id] === flight, flight.waiters == 1 else { return }
         flights[id] = nil
