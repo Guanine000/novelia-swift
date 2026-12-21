@@ -295,7 +295,7 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 保存当前选中文字。位置以章内纯文本 UTF-16 偏移与引文持久化，渲染时按引文重新定位。
-    func addAnnotation(selection: Selection, editAfter: Bool = false) {
+    func addAnnotation(selection: Selection, editAfter: Bool = false, quick: Bool = false) {
         guard let bookKey = bookmarkKey, let publication else { return }
         let selected = selection.locator
         let index = navigationIndex?.resourceIndex(for: selected.href) ?? currentPageRange?.chapter ?? 0
@@ -317,7 +317,7 @@ extension ReadiumEPUBReaderModel {
                     resourceHref: href, progression: Double(range.location) / Double(max(1, text.utf16.count)),
                     range: range, quote: (text as NSString).substring(with: range), chapterText: text,
                     projectionIdentity: self.settings.projection.identity)
-                self.activeAnnotation = try annotationEditorTarget(draft, store: self.settings.annotations, edit: editAfter)
+                self.activeAnnotation = try annotationEditorTarget(draft, store: self.settings.annotations, edit: editAfter, quick: quick)
             } catch {
                 self.annotationError = error.localizedDescription
             }
@@ -375,8 +375,14 @@ extension ReadiumEPUBReaderModel {
                 $0.after = source.substring(with: NSRange(location: NSMaxRange(range),
                                                           length: end - NSMaxRange(range)))
             })
-            return Decoration(id: annotation.id.uuidString, locator: target,
-                              style: .highlight(tint: annotation.color.uiColor))
+            let style: Decoration.Style
+            switch annotation.style {
+            case .noteOnly: return nil
+            case .highlight: style = .highlight(tint: annotation.color.uiColor)
+            case .underline, .wavy:
+                style = .init(id: .init(rawValue: "novelia-\(annotation.style.rawValue)-\(annotation.color.rawValue)"))
+            }
+            return Decoration(id: annotation.id.uuidString, locator: target, style: style)
         }
     }
 
@@ -384,7 +390,7 @@ extension ReadiumEPUBReaderModel {
         navigator.observeDecorationInteractions(inGroup: group) { [weak self] event in
             guard let self, let id = UUID(uuidString: event.decoration.id) else { return }
             self.lastAnnotationDecorationTap = Date()
-            self.activeAnnotation = self.settings.annotations.annotation(id: id).map { .init(editing: $0) }
+            self.activeAnnotation = self.settings.annotations.annotation(id: id).map { .init(draft: .init(editing: $0), quick: true) }
         }
     }
 

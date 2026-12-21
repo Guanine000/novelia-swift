@@ -22,6 +22,19 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    enum MarkStyle: String, Codable, CaseIterable, Sendable {
+        case highlight, underline, wavy, noteOnly
+
+        var title: String {
+            switch self {
+            case .highlight: "高亮"
+            case .underline: "下划线"
+            case .wavy: "波浪线"
+            case .noteOnly: "无高亮"
+            }
+        }
+    }
+
     static let maxQuoteLength = 500
     static let maxContextLength = 200
     static let maxNoteLength = 4_000
@@ -48,6 +61,9 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Date
     var updatedAt: Date
     var deleted: Bool?
+    /// 旧索引、草稿和 WebDAV 记录没有样式字段，继续按原有底色高亮展示。
+    var markStyle: MarkStyle? = nil
+    var style: MarkStyle { markStyle ?? .highlight }
 
     var isDeleted: Bool { deleted == true }
     var length: Int { max(0, endUTF16 - startUTF16) }

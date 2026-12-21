@@ -288,7 +288,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         }
         .sheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
         .sheet(item: $model.activeAnnotation) { target in
-            AnnotationEditorSheet(target: target, store: model.settings.annotations)
+            AnnotationEditorSheet(target: target.draft, store: model.settings.annotations, quick: target.quick)
         }
         .alert("无法添加标注", isPresented: Binding(
             get: { model.annotationError != nil },
@@ -703,6 +703,7 @@ private struct ReadiumNavigatorHost: UIViewControllerRepresentable {
         container.onAIContextExplain = aiContextExplain
         container.onSpeakSelection = { [weak model] selection in model?.startSpeech(selection: selection) }
         container.onHighlightSelection = { [weak model] selection in model?.addAnnotation(selection: selection) }
+        container.onStyleSelection = { [weak model] selection in model?.addAnnotation(selection: selection, editAfter: true, quick: true) }
         container.onNoteSelection = { [weak model] selection in
             model?.addAnnotation(selection: selection, editAfter: true)
         }
@@ -719,6 +720,7 @@ private struct ReadiumNavigatorHost: UIViewControllerRepresentable {
         container.onCharacterLookup = characterLookup
         container.onAIContextExplain = aiContextExplain
         container.onHighlightSelection = { [weak model] selection in model?.addAnnotation(selection: selection) }
+        container.onStyleSelection = { [weak model] selection in model?.addAnnotation(selection: selection, editAfter: true, quick: true) }
         container.onNoteSelection = { [weak model] selection in
             model?.addAnnotation(selection: selection, editAfter: true)
         }
@@ -774,6 +776,7 @@ final class ReadiumNavigatorContainer: UIViewController {
         if action == #selector(lookupCharacterSelection) { return onCharacterLookup != nil }
         if action == #selector(explainSelectionWithAI) { return onAIContextExplain != nil }
         if action == #selector(highlightSelection) { return onHighlightSelection != nil }
+        if action == #selector(styleSelection) { return onStyleSelection != nil }
         if action == #selector(noteSelection) { return onNoteSelection != nil }
         return super.canPerformAction(action, withSender: sender)
     }
@@ -783,6 +786,11 @@ final class ReadiumNavigatorContainer: UIViewController {
         onSpeakSelection?(selection)
     }
     var onHighlightSelection: ((Selection) -> Void)?
+    var onStyleSelection: ((Selection) -> Void)?
+    @objc func styleSelection() {
+        guard let selection = (embedded as? EPUBNavigatorViewController)?.currentSelection else { return }
+        onStyleSelection?(selection)
+    }
     var onNoteSelection: ((Selection) -> Void)?
     @objc func highlightSelection() {
         guard let selection = (embedded as? EPUBNavigatorViewController)?.currentSelection else { return }

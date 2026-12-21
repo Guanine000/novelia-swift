@@ -9,6 +9,7 @@ struct ReaderAnnotationsSheet: View {
     let chapterTitle: (Int) -> String?
     let onJump: (ReaderAnnotation) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var editAnnotation: ReaderAnnotation?
     @State private var pendingDelete: ReaderAnnotation?
     @State private var removalError: String?
     @State private var resumeDraft: AnnotationDraftLibrary.Entry?
@@ -67,6 +68,9 @@ struct ReaderAnnotationsSheet: View {
                 }
             }
         }
+        .sheet(item: $editAnnotation) { annotation in
+            AnnotationEditorSheet(target: .init(editing: annotation), store: store)
+        }
         .sheet(item: $resumeDraft) { entry in
             AnnotationEditorSheet(target: entry.target, store: store)
         }
@@ -110,6 +114,7 @@ struct ReaderAnnotationsSheet: View {
                             .lineLimit(3)
                             .multilineTextAlignment(.leading)
                     }
+                    Text(annotation.style.title).font(.caption2).foregroundStyle(.secondary)
                     Text(annotation.createdAt.formatted(date: .numeric, time: .shortened))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
@@ -121,6 +126,9 @@ struct ReaderAnnotationsSheet: View {
         }
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing) {
+            Button { editAnnotation = annotation } label: {
+                Label("编辑", systemImage: "pencil")
+            }.tint(.accentColor)
             Button(role: .destructive) { pendingDelete = annotation } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -151,6 +159,7 @@ struct ReaderAnnotationsDrawerPane: View {
     let chapterTitle: (Int) -> String?
     let palette: ReaderPaperPalette
     let onJump: (ReaderAnnotation) -> Void
+    @State private var editAnnotation: ReaderAnnotation?
     @State private var pendingDelete: ReaderAnnotation?
     @State private var removalError: String?
     @State private var resumeDraft: AnnotationDraftLibrary.Entry?
@@ -207,6 +216,9 @@ struct ReaderAnnotationsDrawerPane: View {
         .listStyle(.plain)
         .compatScrollContentBackgroundHidden()
         .background(palette.paper)
+        .sheet(item: $editAnnotation) { annotation in
+            AnnotationEditorSheet(target: .init(editing: annotation), store: store)
+        }
         .sheet(item: $resumeDraft) { entry in
             AnnotationEditorSheet(target: entry.target, store: store)
         }
@@ -239,6 +251,7 @@ struct ReaderAnnotationsDrawerPane: View {
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    Text(annotation.style.title).font(.caption2).foregroundStyle(.secondary)
                     Text(annotation.createdAt.formatted(date: .numeric, time: .shortened))
                         .font(.caption)
                         .foregroundStyle(palette.muted)
@@ -251,7 +264,7 @@ struct ReaderAnnotationsDrawerPane: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(annotation.color.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.18),
+                    .background(annotation.color.swiftUIColor.opacity(annotation.style == .highlight ? (palette.isDark ? 0.22 : 0.18) : 0),
                                 in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall))
                 if !annotation.note.isEmpty {
                     Text("笔记：\(annotation.note)")
@@ -268,6 +281,9 @@ struct ReaderAnnotationsDrawerPane: View {
         }
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing) {
+            Button { editAnnotation = annotation } label: {
+                Label("编辑", systemImage: "pencil")
+            }.tint(.accentColor)
             Button(role: .destructive) { pendingDelete = annotation } label: {
                 Label("删除", systemImage: "trash")
             }

@@ -185,6 +185,65 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertTrue(store.records.isEmpty)
     }
 
+    func testMarkStylesRoundTripOldAndSyncedRecords() throws {
+        let old = annotation()
+        let data = try JSONEncoder().encode(old)
+        XCTAssertNil((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["markStyle"])
+        XCTAssertEqual(try JSONDecoder().decode(ReaderAnnotation.self, from: data).style, .highlight)
+        let store = ReaderAnnotationStore(directory: directory)
+        try store.applySynced([old.id.uuidString: old])
+        var item = old
+        for style in [ReaderAnnotation.MarkStyle.underline, .wavy, .noteOnly, .highlight] {
+            item = try store.commit(.init(editing: item), color: .purple, note: "原笔记", style: style)
+            let reopened = ReaderAnnotationStore(directory: directory)
+            XCTAssertEqual(reopened.annotation(id: old.id)?.style, style)
+            let merged = ReaderAnnotation.mergedSync([old.id.uuidString: old], reopened.records)
+            XCTAssertEqual(merged[old.id.uuidString]?.style, style)
+            XCTAssertEqual(merged[old.id.uuidString]?.note, "原笔记")
+        }
+    }
+
+    func testOnlySuccessfulStyleChangesBecomeDefaults() throws {
+        let name = "test.marks." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let store = ReaderAnnotationStore(directory: directory, preferences: preferences)
+        func prepare(_ key: String) throws -> ReaderAnnotationStore.Draft {
+            try store.prepare(bookKey: key, chapterIndex: 0, range: NSRange(location: 0, length: 2),
+                              quote: "原文", projectionIdentity: "")
+        }
+        let old = try store.commit(prepare("txt:a"), color: .pink, note: "保留", style: .underline)
+        let draft = try prepare("txt:b")
+        XCTAssertEqual(draft.value.style, .underline)
+        XCTAssertEqual(draft.value.color, .pink)
+        XCTAssertThrowsError(try store.commit(draft, color: .green, note: "  ", style: .noteOnly))
+        XCTAssertEqual(try prepare("txt:c").value.style, .underline)
+        try store.commit(draft, color: .blue, note: "", style: .wavy)
+        try store.update(old.id, note: "仅改笔记")
+        let again = ReaderAnnotationStore(directory: directory, preferences: preferences)
+        let fresh = try again.prepare(bookKey: "txt:c", chapterIndex: 1, range: NSRange(location: 1, length: 1),
+                                      quote: "字", projectionIdentity: "")
+        XCTAssertEqual(fresh.value.style, .wavy)
+        XCTAssertEqual(fresh.value.color, .blue)
+        let repeated = try prepare("txt:a")
+        XCTAssertEqual(repeated.value.style, .underline)
+        XCTAssertEqual(repeated.value.note, "仅改笔记")
+        XCTAssertEqual(repeated.value.color, .pink)
+    }
+
+    func testDraftRemembersStyleWithoutChangingSavedNote() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let item = try store.add(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 0, length: 2),
+                                 quote: "原文", projectionIdentity: "", note: "未改")
+        let draft = ReaderAnnotationStore.Draft(editing: item)
+        try store.drafts.save(draft, note: item.note, color: item.color, style: .noteOnly)
+        let next = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(next.drafts.matching(draft)?.style, .noteOnly)
+        XCTAssertEqual(next.annotation(id: item.id), item)
+        try next.drafts.save(draft, note: item.note, color: item.color, style: .highlight)
+        XCTAssertNil(next.drafts.matching(draft))
+    }
+
     func testResolverUsesContextForRepeatedQuotes() {
         let text = "重复。中间。重复。结尾。"
         let first = annotation(start: 1, quote: "重复", prefix: "", suffix: "。中间。重复。结尾。")

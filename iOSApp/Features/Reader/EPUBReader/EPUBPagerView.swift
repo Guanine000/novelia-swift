@@ -29,6 +29,8 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     struct PageHighlight: Equatable {
         let rect: CGRect
         let color: ReaderAnnotation.Color
+        let style: ReaderAnnotation.MarkStyle
+        let vertical: Bool
     }
 
     struct PageImages: Equatable {
@@ -80,6 +82,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     var annotationHitTest: (CGPoint) -> UUID? = { _ in nil }
     var onAnnotationTap: (UUID) -> Void = { _ in }
     var onHighlightSelection: (NSRange, String) -> Void = { _, _ in }
+    var onStyleSelection: (NSRange, String) -> Void = { _, _ in }
     var onNoteSelection: (NSRange, String) -> Void = { _, _ in }
     /// 三页位图由宿主从同一份排版缓存派生；每次 SwiftUI 更新都会重放。
     var curlEnabled = false
@@ -120,6 +123,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
         view.annotationHitTestProvider = annotationHitTest
         view.annotationTapHandler = onAnnotationTap
         view.highlightSelectionHandler = onHighlightSelection
+        view.styleSelectionHandler = onStyleSelection
         view.noteSelectionHandler = onNoteSelection
         container.update(images: images, curl: curlEnabled, isRightToLeft: isRightToLeft,
                          insets: paperInsets, color: paperColor, background: paperBackground)
@@ -156,6 +160,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     var annotationHitTestProvider: ((CGPoint) -> UUID?)?
     var annotationTapHandler: ((UUID) -> Void)?
     var highlightSelectionHandler: ((NSRange, String) -> Void)?
+    var styleSelectionHandler: ((NSRange, String) -> Void)?
     var noteSelectionHandler: ((NSRange, String) -> Void)?
     private let strip = UIView()
     private let speechLayer = CAShapeLayer()
@@ -674,7 +679,11 @@ extension EPUBPagerUIView: UIEditMenuInteractionDelegate {
             guard let self, let range = self.selectedRange, let selectedText = self.selectedText else { return }
             self.clearSelection(); self.noteSelectionHandler?(range, selectedText)
         }
-        var items: [UIMenuElement] = [highlight, note, copy, lookup]
+        let mark = UIAction(title: "标注样式", image: UIImage(systemName: "paintpalette")) { [weak self] _ in
+            guard let self, let range = self.selectedRange, let selectedText = self.selectedText else { return }
+            self.clearSelection(); self.styleSelectionHandler?(range, selectedText)
+        }
+        var items: [UIMenuElement] = [highlight, note, mark, copy, lookup]
         if let handler = characterLookupHandler {
             items.append(UIAction(title: "人物词条", image: UIImage(systemName: "person.text.rectangle")) { [weak self] _ in
                 self?.clearSelection(); handler(selectedText)
@@ -991,9 +1000,16 @@ final class EPUBPagerContainer: UIViewController {
             UIImage(cgImage: image).draw(in: CGRect(x: x, y: y, width: w, height: h))
             // 标注画在纸面快照里，仿真卷页时随页面一起卷动；静止时由 SwiftUI 覆盖层绘制。
             for highlight in highlights {
-                highlight.color.uiColor.withAlphaComponent(0.35).setFill()
-                // UIRectFill 会以 copy 混合模式覆盖像素，把文字一起抹掉；UIBezierPath 走正常 alpha 混合。
-                UIBezierPath(rect: highlight.rect.offsetBy(dx: x, dy: y)).fill()
+                let rect = highlight.rect.offsetBy(dx: x, dy: y)
+                let path = UIBezierPath(cgPath: highlight.style.annotationPath(in: rect, vertical: highlight.vertical))
+                if highlight.style == .highlight {
+                    highlight.color.uiColor.withAlphaComponent(0.35).setFill()
+                    path.fill()
+                } else {
+                    highlight.color.uiColor.setStroke()
+                    path.lineWidth = 1.6
+                    path.stroke()
+                }
             }
         }
     }

@@ -378,6 +378,7 @@ struct RootView: View {
     @StateObject private var shelfPreferences = ShelfPreferences(
         root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NetworkShelf", isDirectory: true))
+    @StateObject private var wenkuIntake = WenkuEPUBIntake()
     @StateObject private var downloadQueue: DownloadQueue
     @StateObject private var wenkuDownloads: WenkuLocalLibraryStore
     @StateObject private var wenkuStore: WenkuStore
@@ -514,6 +515,9 @@ struct RootView: View {
         .environmentObject(readingHistory)
         .environmentObject(shelfPreferences)
         .environmentObject(downloadQueue)
+        .environmentObject(wenkuIntake)
+        .task(id: downloadQueue.pendingIntakes.map(\.id)) { await wenkuIntake.refresh(downloadQueue) }
+        .background(WenkuIntakeAnchor(intake: wenkuIntake, tint: AppThemeColor.color(for: appThemeColorRaw, customHex: appThemeCustomHex)).frame(width: 0, height: 0))
         .environmentObject(wenkuDownloads)
         .environmentObject(wenkuStore)
         .environmentObject(webNovelDownloads)
@@ -535,7 +539,7 @@ struct RootView: View {
             let scope = auth.offlineAccountScope
             downloadQueue.syncAccountScope(scope)
             downloadQueue.restore(scope: scope) { request in
-                // 重启时下载面板已关闭，EPUB 沿用关闭面板后的原件入库策略。
+                // 网络小说首次下载恢复时按原件入库；文库恢复仍由窗口确认。
                 switch request {
                 case let .web(book, mode, source, file):
                     webNovelDownloads.startDownload(book, mode: mode, translationSource: source, file: file)
@@ -544,7 +548,7 @@ struct RootView: View {
                         WebNovelEPUBUpdateConfiguration(mode: $0, translationSource: source)
                     })
                 case let .volume(volume):
-                    wenkuDownloads.startVolume(volume, api: services.api.downloads)
+                    wenkuDownloads.startVolume(volume, api: services.api.downloads, intake: wenkuIntake)
                 case let .chapters(book, indices, update, subtitle):
                     let settings = services.local.readerSettings
                     let identity = auth.sessionIdentity
@@ -553,6 +557,25 @@ struct RootView: View {
                     ) { [auth] in auth.offlineAccountScope == scope && auth.sessionIdentity == identity }
                 }
             }
+            #if DEBUG
+            // 用超过文件并发上限的三个真实队列任务验证等待确认期间仍可下载。
+            if ProcessInfo.processInfo.arguments.contains("-architectureValidation"),
+               ProcessInfo.processInfo.arguments.contains("-architectureBatchIntake"),
+               Bundle.main.bundleIdentifier == "cc.novelia.ios.architecture-validation" {
+                for number in 1...3 {
+                    if number == 2, ProcessInfo.processInfo.arguments.contains("-architectureAppendIntake") {
+                        try? await Task.sleep(nanoseconds: 7_000_000_000)
+                        guard !Task.isCancelled else { return }
+                    }
+                    let name = "第 \(number) 卷.epub"
+                    let filename = WenkuEPUBMode.translated.websiteDownloadFilename(volumeId: name, translationsMode: .priority, translators: [.gpt])
+                    let volume = DownloadRequestSnapshot.Volume(parentID: "intake", parentTitle: "架构验证文库", volumeID: name,
+                        filename: filename, title: "架构验证文库 · \(name)", mode: "zh", translator: "gpt",
+                        packaging: "priority", translators: ["gpt"], authors: [])
+                    wenkuDownloads.startVolume(volume, api: services.api.downloads, intake: wenkuIntake)
+                }
+            }
+            #endif
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
             readingHistory.syncAccount(auth.username)

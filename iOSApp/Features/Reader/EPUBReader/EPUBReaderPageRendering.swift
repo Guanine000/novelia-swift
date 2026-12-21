@@ -249,12 +249,13 @@ extension EPUBReaderModel {
         guard !annotations.isEmpty else { return [] }
         var result: [EPUBPagerView.PageHighlight] = []
         for annotation in annotations {
-            guard let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }
+            guard annotation.style != .noteOnly, let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }
             for leaf in 0..<leafCount {
                 let offsetX = leafOriginX(for: leaf, spineIndex: spineIndex)
                 for rect in pageBook.selectionRects(for: range, on: pageID(spineIndex, pageIndex + leaf)) {
                     result.append(.init(rect: rect.offsetBy(dx: offsetX, dy: 0),
-                                        color: annotation.color))
+                                        color: annotation.color, style: annotation.style,
+                                        vertical: pageBook.writingMode(spineIndex: spineIndex) == .verticalRTL))
                 }
             }
         }
@@ -332,7 +333,7 @@ extension EPUBReaderModel {
     }
 
     /// 打开编辑器前固定选区，保存时不会误用翻页或重排后的章节。
-    func prepareAnnotation(range: NSRange, quote: String, edit: Bool) -> ReaderAnnotationStore.Draft? {
+    func prepareAnnotation(range: NSRange, quote: String, edit: Bool, quick: Bool = false) -> AnnotationPresentation? {
         guard let bookKey = bookmarkKey,
               let text = pageBook?.sourceText(spineIndex: location.spineIndex) else {
             annotationError = ReaderAnnotationError.invalidSelection.localizedDescription
@@ -347,7 +348,7 @@ extension EPUBReaderModel {
                 },
                 progression: min(1, max(0, Double(range.location) / Double(max(1, text.utf16.count)))),
                 range: range, quote: quote, chapterText: text, projectionIdentity: settings.projection.identity)
-            return try annotationEditorTarget(draft, store: settings.annotations, edit: edit)
+            return try annotationEditorTarget(draft, store: settings.annotations, edit: edit, quick: quick)
         } catch {
             annotationError = error.localizedDescription
             return nil
@@ -373,9 +374,10 @@ extension EPUBReaderModel {
         let annotations = settings.annotations.annotations(for: bookKey, chapter: location.spineIndex)
         var next: [AnnotationHighlight] = []
         for annotation in annotations {
-            guard let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }
+            guard annotation.style != .noteOnly, let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }
             next.append(contentsOf: selectionRects(for: range).map {
-                AnnotationHighlight(id: annotation.id, rect: $0, color: annotation.color)
+                AnnotationHighlight(id: annotation.id, rect: $0, color: annotation.color, style: annotation.style,
+                                    vertical: pageBook.writingMode(spineIndex: location.spineIndex) == .verticalRTL)
             })
         }
         if next != annotationHighlights { annotationHighlights = next }

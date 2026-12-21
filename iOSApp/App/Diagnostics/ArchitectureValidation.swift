@@ -13,7 +13,7 @@ extension AppServices {
         if ProcessInfo.processInfo.arguments.contains("-resetArchitectureValidation") {
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier!)
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            for name in ["DownloadQueue-v1.plist", "Library", "NetworkShelf", "OfflineChapters", "WebNovelDownloads", "WenkuEPUB", "ReadingStatistics", "Bookmarks", "Annotations", "CharacterPortraits"] {
+            for name in ["DownloadQueue-v1.plist", "DownloadQueue-v1.plist.intake", "Library", "NetworkShelf", "OfflineChapters", "WebNovelDownloads", "WenkuEPUB", "ReadingStatistics", "Bookmarks", "Annotations", "CharacterPortraits"] {
                 try? FileManager.default.removeItem(at: support.appendingPathComponent(name))
             }
         }
@@ -50,7 +50,7 @@ extension AppServices {
         let local = LocalAppServices(
             defaults: .standard,
             bookmarks: ReaderBookmarkStore(directory: support.appendingPathComponent("Bookmarks")),
-            annotations: ReaderAnnotationStore(directory: support.appendingPathComponent("Annotations")),
+            annotations: ReaderAnnotationStore(directory: support.appendingPathComponent("Annotations"), preferences: .standard),
             statistics: ReadingStatisticsStore(defaults: .standard, deviceIDs: credentials,
                                                 directory: support.appendingPathComponent("ReadingStatistics")),
             blockedTags: BlockedTagsStore(defaults: .standard),
@@ -171,6 +171,11 @@ extension AppServices {
         } else { txtSample = nil }
         let webUpdate = ProcessInfo.processInfo.arguments.contains("-architectureWebEPUBUpdate")
         let initialFile: @Sendable () async throws -> URL = {
+            // 为退出下载面板留出时间，复现传输结束晚于面板关闭的场景。
+            if ProcessInfo.processInfo.arguments.contains("-architectureRejectTransfer") { throw URLError(.notConnectedToInternet) }
+            if ProcessInfo.processInfo.arguments.contains("-architectureSlowWenku") {
+                try await Task.sleep(nanoseconds: 4_000_000_000)
+            }
             if let txtSample { return txtSample }
             if webUpdate { return try await ArchitectureWebEPUBFixture.file(updated: false, ambiguous: ambiguous, countOverride: large ? 130 : nil) }
             return try await EPUBSampleBook.sampleURL()
@@ -313,7 +318,8 @@ struct ArchitectureValidationIndicator: View {
 /// 独立验证App的旧版/新版网络EPUB：网站有两章，初始文件只有一章，更新新增第二章。
 private enum ArchitectureWebEPUBFixture {
     static func file(updated: Bool, ambiguous: Bool = false, countOverride: Int? = nil) async throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("architecture-web-\(updated ? "new" : "old").epub")
+        // 并发下载的合成文件不能互相覆盖。
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("architecture-web-\(UUID().uuidString)-\(updated ? "new" : "old").epub")
         try? FileManager.default.removeItem(at: url)
         let archive = try await Archive(url: url, accessMode: .create)
         func add(_ path: String, _ text: String, compressed: Bool = true) async throws {
@@ -331,7 +337,9 @@ private enum ArchitectureWebEPUBFixture {
         try await add("book.opf", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"book\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book\">fixture-one</dc:identifier><dc:title>架构验证小说</dc:title><dc:language>zh</dc:language></metadata><manifest>\(items)<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/></manifest><spine>\(spine)</spine></package>")
         let links = (1...count).map { "<li><a href=\"Text/episode\($0).xhtml\">\(title($0))</a></li>" }.joined()
         try await add("nav.xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol>\(links)</ol></nav></body></html>")
-        let text = String(repeating: "这是替代服务提供的阅读正文，章节获取不经过真实服务器。", count: 50)
+        // 测试分卷必须有不同正文，否则相同字节会触发书库的重复导入保护。
+        let volume = ProcessInfo.processInfo.arguments.contains("-architectureBatchIntake") ? UUID().uuidString : ""
+        let text = volume + String(repeating: "这是替代服务提供的阅读正文，章节获取不经过真实服务器。", count: 50)
         for index in 1...count {
             let title = title(index)
             try await add("Text/episode\(index).xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>\(title)</title></head><body><h1>\(title)</h1><p>\(text)</p></body></html>")

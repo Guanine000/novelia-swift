@@ -765,7 +765,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
     @Environment(\.aiContextExplain) private var aiContextExplain
     @State private var translateText: String?
     @State private var showsTranslate = false
-    @State private var annotationEditor: ReaderAnnotationStore.Draft?
+    @State private var annotationEditor: AnnotationPresentation?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.size == rhs.size && lhs.pageInsets == rhs.pageInsets && lhs.curlEnabled == rhs.curlEnabled && lhs.speechRects == rhs.speechRects && lhs.searchRects == rhs.searchRects && lhs.annotationHighlights == rhs.annotationHighlights
@@ -817,11 +817,14 @@ private struct EPUBReaderPageSurface: View, Equatable {
             annotationHitTest: { point in model.annotationID(at: point) },
             onAnnotationTap: { id in
                 if let annotation = settings.annotations.annotation(id: id) {
-                    annotationEditor = .init(editing: annotation)
+                    annotationEditor = .init(draft: .init(editing: annotation), quick: true)
                 }
             },
             onHighlightSelection: { range, quote in
                 annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: false)
+            },
+            onStyleSelection: { range, quote in
+                annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true, quick: true)
             },
             onNoteSelection: { range, quote in
                 annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true)
@@ -834,18 +837,19 @@ private struct EPUBReaderPageSurface: View, Equatable {
             images: model.pagerImages()
         )
         .overlay {
-            ForEach(ReaderAnnotation.Color.allCases, id: \.self) { color in
-                Path { path in
-                    for highlight in annotationHighlights where highlight.color == color {
-                        path.addRect(highlight.rect)
+            Canvas { context, _ in
+                for mark in annotationHighlights {
+                    let path = Path(mark.style.annotationPath(in: mark.rect, vertical: mark.vertical))
+                    if mark.style == .highlight {
+                        context.fill(path, with: .color(mark.color.swiftUIColor.opacity(0.35)))
+                    } else {
+                        context.stroke(path, with: .color(mark.color.swiftUIColor), lineWidth: 1.6)
                     }
                 }
-                .fill(color.swiftUIColor.opacity(0.35))
-                .offset(x: curlEnabled ? pageInsets.leading : 0, y: curlEnabled ? pageInsets.top : 0)
-                // 卷页纸面已画入标注；覆盖层再画一次会叠加变深，动画中也会悬在卷起的页面上。
-                .opacity(curlEnabled || model.isAnimating ? 0 : 1)
-                .allowsHitTesting(false).accessibilityHidden(true)
             }
+            // 卷页快照已含同一条路径，覆盖层不重复着色。
+            .opacity(curlEnabled || model.isAnimating ? 0 : 1)
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
         .overlay {
             Path { path in for rect in searchRects { path.addRect(rect) } }
@@ -855,7 +859,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
         .sheet(item: $annotationEditor) { target in
-            AnnotationEditorSheet(target: target, store: settings.annotations)
+            AnnotationEditorSheet(target: target.draft, store: settings.annotations, quick: target.quick)
         }
         .alert("无法添加标注", isPresented: Binding(
             get: { model.annotationError != nil },

@@ -55,6 +55,7 @@ struct DownloadQueueBanner: View {
 
 /// 下载队列展示调度器的真实顺序。切换筛选时清空选择，避免操作隐藏的任务。
 struct DownloadQueueView: View {
+    @EnvironmentObject private var intake: WenkuEPUBIntake
     @EnvironmentObject private var queue: DownloadQueue
     @State private var tab: Tab = .all
     @State private var kind: DownloadQueueTaskKind?
@@ -64,12 +65,13 @@ struct DownloadQueueView: View {
     @State private var confirmation: Confirmation?
 
     private enum Tab: String, CaseIterable {
-        case all = "全部", running = "下载中", queued = "等待", failed = "失败", history = "记录"
+        case all = "全部", running = "下载中", queued = "等待", pending = "待确认", failed = "失败", history = "记录"
 
         func includes(_ status: DownloadQueueStatus) -> Bool {
             switch self {
             case .all: return true
-            case .running: return status == .running
+            case .running: return status == .running || status == .importing
+            case .pending: return status == .pendingIntake
             case .queued: return status == .queued
             case .failed: return status.isFailed
             case .history: return status == .completed || status == .cancelled
@@ -175,13 +177,15 @@ struct DownloadQueueView: View {
 
     private var tabs: some View {
         let failures = queue.failedItems.filter { kind == nil || $0.kind == kind }.count
+        let count = queue.pendingIntakes.filter { kind == nil || $0.kind == kind }.count
         return HStack(spacing: 0) {
             ForEach(Tab.allCases, id: \.self) { value in
                 Button {
                     tab = value
                     selected.removeAll()
                 } label: {
-                    Text(value.rawValue + (value == .failed && failures > 0 ? " \(failures)" : ""))
+                    Text(value.rawValue + (value == .pending && count > 0 ? " \(count)" : value == .failed && failures > 0 ? " \(failures)" : ""))
+                        .lineLimit(1).minimumScaleFactor(0.72)
                         .font(.subheadline.weight(tab == value ? .semibold : .regular))
                         .foregroundStyle(tab == value ? NoveliaStyle.ink : NoveliaStyle.muted)
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -206,6 +210,8 @@ struct DownloadQueueView: View {
     }
 
     @ViewBuilder private var groups: some View {
+        group("待确认入库", visible.filter { $0.status == .pendingIntake })
+        group("正在入库", visible.filter { $0.status == .importing })
         group("正在下载", visible.filter { $0.status == .running })
         group("文件等待队列", queue.waiting(in: .file).filter(matches), limit: queue.maxConcurrentFiles)
         group("章节等待队列", queue.waiting(in: .offlineChapters).filter(matches), limit: queue.maxConcurrentOfflineChapters)
@@ -221,6 +227,9 @@ struct DownloadQueueView: View {
                 Text("\(rows.count)").foregroundStyle(.secondary)
                 Spacer()
                 if let limit { Text("最多同时 \(limit) 项").font(.caption).foregroundStyle(.secondary) }
+                if rows.first?.status == .pendingIntake && !editing {
+                    Button(rows.count > 1 ? "批量处理" : "处理") { intake.show(queue) }.font(.subheadline)
+                }
                 if retry && !editing { Button("重试本组") { retryItems(rows) }.font(.subheadline) }
             }
             LazyVStack(spacing: 0) {
@@ -239,7 +248,8 @@ struct DownloadQueueView: View {
             Button {
                 if editing {
                     if checked { selected.remove(item.id) } else { selected.insert(item.id) }
-                } else { detail = item }
+                } else if item.status == .pendingIntake { intake.show(queue, selected: item.id) }
+                else { detail = item }
             } label: {
                 HStack(spacing: 10) {
                     if editing { Image(systemName: checked ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.accentColor) }
@@ -275,6 +285,7 @@ struct DownloadQueueView: View {
     }
 
     private func subtitle(_ item: DownloadQueueItem) -> String {
+        if item.status == .pendingIntake || item.status == .importing { return item.detailText }
         if let rank = queue.rank(of: item) { return "第 \(rank) 位 · \(item.subtitle)" }
         if item.status.isFinished && !item.status.isFailed { return item.subtitle }
         return item.subtitle + " · " + item.detailText
@@ -411,5 +422,101 @@ private struct DownloadTaskPanel: View {
             }
             .padding(.horizontal, 16).frame(minHeight: 50).contentShape(Rectangle())
         }.accessibilityLabel(title)
+    }
+}
+
+
+/// 只处理用户已看到并勾选的卷。面板打开后才完成的卷默认不选，避免误批。
+struct PendingVolumeSheet: View {
+    @ObservedObject var queue: DownloadQueue
+    let close: () -> Void
+    @State private var selected: Set<String>
+    @State private var confirmSkip = false
+
+    init(queue: DownloadQueue, initial: String?, close: @escaping () -> Void) {
+        self.queue = queue
+        self.close = close
+        _selected = State(initialValue: initial.map { [$0] } ?? Set(queue.pendingIntakes.map(\.id)))
+    }
+
+    private var ids: Set<String> { Set(queue.pendingIntakes.map(\.id)) }
+
+    private func finish(_ decision: DownloadQueue.Decision?) {
+        queue.deferIntakes()
+        if let decision { queue.decide(selected.intersection(ids), decision) }
+        close()
+    }
+
+    private func volume(_ row: DownloadQueueItem) -> some View {
+        HStack(spacing: 12) {
+            if ids.count > 1 {
+                Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(selected.contains(row.id) ? NoveliaStyle.brandGreen : NoveliaStyle.muted)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(row.title).font(.body.weight(.medium)).foregroundStyle(NoveliaStyle.ink)
+                Text(row.detailText).font(.footnote).foregroundStyle(NoveliaStyle.muted)
+            }
+            Spacer(minLength: 0)
+        }.padding().contentShape(Rectangle())
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    if ids.count == 1 {
+                        Label("检测到 EPUB 结构问题", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(NoveliaStyle.muted)
+                        Spacer()
+                    } else {
+                        Text("已选 \(selected.count) / \(ids.count) 卷")
+                        Spacer()
+                        Button(selected == ids ? "全不选" : "全选") { selected = selected == ids ? [] : ids }
+                    }
+                }.font(.subheadline).padding(.horizontal, 20).frame(minHeight: 44)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(queue.pendingIntakes) { row in
+                            if ids.count == 1 {
+                                volume(row)
+                            } else {
+                                Button {
+                                    if !selected.insert(row.id).inserted { selected.remove(row.id) }
+                                } label: { volume(row) }
+                                .buttonStyle(.plain).accessibilityAddTraits(selected.contains(row.id) ? .isSelected : [])
+                            }
+                            if row.id != queue.pendingIntakes.last?.id { Divider().padding(.leading, 48) }
+                        }
+                    }.background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 16)).padding(.horizontal)
+                    if ids.count > 1 {
+                        Text("未选择的分卷会保留在下载队列的「待确认」中。")
+                            .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
+                    }
+                }
+                Divider()
+                VStack(spacing: 4) {
+                    Button { finish(.repair) } label: {
+                        Text("修复并标准化后入库").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 38)
+                    }.buttonStyle(.borderedProminent)
+                    HStack {
+                        Button("按原样直接入库") { finish(.original) }.frame(maxWidth: .infinity, minHeight: 44)
+                        Divider().frame(height: 18)
+                        Button(ids.count == 1 ? "跳过此卷" : "跳过所选", role: .destructive) { confirmSkip = true }.frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }.disabled(selected.isEmpty).padding(.horizontal).padding(.top, 12)
+            }
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .navigationTitle("待确认入库").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("稍后处理") { finish(nil) } } }
+            .alert("跳过所选的 \(selected.count) 卷？", isPresented: $confirmSkip) {
+                Button("跳过并删除暂存文件", role: .destructive) { finish(.skip) }
+                Button("取消", role: .cancel) {}
+            }
+            .onValueChange(of: ids) { _, current in
+                if current.count == 1 { selected = current }
+                else { selected.formIntersection(current) }
+            }
+        }.navigationViewStyle(.stack)
     }
 }

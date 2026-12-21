@@ -127,7 +127,7 @@ final class LocalAppServices {
     convenience init() {
         self.init(defaults: .standard,
                   bookmarks: ReaderBookmarkStore(directory: ReaderBookmarkStore.defaultDirectory),
-                  annotations: ReaderAnnotationStore(directory: ReaderAnnotationStore.defaultDirectory),
+                  annotations: ReaderAnnotationStore(directory: ReaderAnnotationStore.defaultDirectory, preferences: .standard),
                   statistics: ReadingStatisticsStore(deviceModel: UIDevice.current.model),
                   blockedTags: BlockedTagsStore(), backgrounds: ReaderBackgroundStore(), cloudBooks: CloudBookStore(),
                   passwordStore: .keychain)

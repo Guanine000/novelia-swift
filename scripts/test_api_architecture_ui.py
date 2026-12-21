@@ -747,6 +747,58 @@ final class TapTests: XCTestCase {
   XCTAssertFalse(resume.exists)
   zeroExternalRequests(app)
  }
+ func testNativeMarkPalette() { checkMarkPalette(readium: false) }
+ func testReadiumMarkPalette() { checkMarkPalette(readium: true) }
+ func checkMarkPalette(readium: Bool) {
+  let app = openDownloadedNetworkBook(readium: readium, nativeCurl: !readium)
+  defer { app.terminate() }
+  let surface: XCUIElement = readium ? app.webViews.firstMatch : app
+  XCTAssertTrue(surface.waitForExistence(timeout: 20))
+  // 合成 EPUB 整章重复同一句，选择首行以便点按重定位后的同一处装饰。
+  let point = surface.coordinate(withNormalizedOffset: readium ? CGVector(dx: 0.75, dy: 0.18) : CGVector(dx: 0.3, dy: 0.27))
+  // WebView 外壳先于电子书正文出现，等页面内容就绪后再执行选区手势。
+  if readium {
+   XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 15))
+   sleep(2)
+  }
+  let action = app.descendants(matching: .any).matching(identifier: "标注样式").firstMatch
+  point.press(forDuration: 1.2)
+  if readium && !action.waitForExistence(timeout: 4) { point.press(forDuration: 1.2) }
+  XCTAssertTrue(action.waitForExistence(timeout: 6), app.menuItems.allElementsBoundByIndex.map(\.label).joined(separator: ","))
+  action.tap()
+  let wave = app.buttons["波浪线"].firstMatch
+  XCTAssertTrue(wave.waitForExistence(timeout: 8))
+  app.buttons["蓝色"].firstMatch.tap()
+  wave.tap()
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = readium ? "readium-palette" : "native-palette"; shot.lifetime = .keepAlways; add(shot)
+  app.buttons["应用"].firstMatch.tap()
+  let count = readium ? "readium-annotation-count" : "native-annotation-count"
+  let active = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label != %@", count, "0")).firstMatch
+  XCTAssertTrue(active.waitForExistence(timeout: 12))
+  sleep(1)
+  let page = XCTAttachment(screenshot: app.screenshot())
+  page.name = readium ? "readium-wave" : "native-wave"; page.lifetime = .keepAlways; add(page)
+  point.tap()
+  XCTAssertTrue(wave.waitForExistence(timeout: 8))
+  XCTAssertTrue(wave.isSelected)
+  XCTAssertTrue(app.buttons["蓝色"].firstMatch.isSelected)
+  app.buttons["无高亮"].firstMatch.tap()
+  let field = app.textViews["笔记内容"].firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  field.tap(); field.typeText("hidden-note")
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", count, "0")).firstMatch.waitForExistence(timeout: 10))
+  app.buttons["阅读菜单"].firstMatch.tap()
+  app.buttons["摘录与笔记"].firstMatch.tap()
+  let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "hidden-note")).firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout: 8))
+  row.swipeLeft()
+  app.buttons["编辑"].firstMatch.tap()
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  XCTAssertEqual(field.value as? String, "hidden-note")
+  zeroExternalRequests(app)
+ }
  func testNativeNoteSafety() { checkNoteSafety(readium: false) }
  func testReadiumNoteSafety() { checkNoteSafety(readium: true) }
  func checkNoteSafety(readium: Bool) {
@@ -1485,8 +1537,107 @@ final class TapTests: XCTestCase {
   let app = start(); defer { app.terminate() }
   openWenkuDownload(app)
  }
+ func testWenkuIntakeExpandsInPlace() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle); defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation", "-architectureWebEPUBUpdate", "-architectureBatchIntake", "-architectureAppendIntake"]
+  app.launch()
+  let title = app.navigationBars["待确认入库"].firstMatch
+  XCTAssertTrue(title.waitForExistence(timeout: 15))
+  XCTAssertTrue(app.buttons["跳过此卷"].exists)
+  XCTAssertFalse(app.buttons["全选"].exists)
+  let singleY = title.frame.minY
+  XCTAssertTrue(app.staticTexts["已选 1 / 3 卷"].waitForExistence(timeout: 16))
+  Thread.sleep(forTimeInterval: 0.8)
+  XCTAssertLessThan(title.frame.minY, singleY)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "expanded-intake"; shot.lifetime = .keepAlways; add(shot)
+  app.buttons["全选"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已选 3 / 3 卷"].waitForExistence(timeout: 6))
+  app.buttons["跳过所选"].firstMatch.tap()
+  app.buttons["跳过并删除暂存文件"].firstMatch.tap()
+  XCTAssertTrue(title.waitForNonExistence(timeout: 6))
+  openDownloadQueue(app)
+  XCTAssertTrue(app.staticTexts["已取消"].firstMatch.waitForExistence(timeout: 10))
+  zeroExternalRequests(app)
+ }
+ func testWenkuBatchIntakeRelaunch() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle); defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation", "-architectureWebEPUBUpdate", "-architectureBatchIntake"]
+  app.launch()
+  let batch = app.navigationBars["待确认入库"]
+  XCTAssertTrue(batch.waitForExistence(timeout: 25))
+  let all = app.staticTexts["已选 3 / 3 卷"]
+  if !all.waitForExistence(timeout: 3) { app.buttons["全选"].firstMatch.tap() }
+  XCTAssertTrue(all.waitForExistence(timeout: 8))
+  // 在用户尚未做任何选择时中止进程。第二次启动禁止文件传输，缺少任意暂存件都会失败。
+  app.terminate()
+  app.launchArguments = ["-architectureValidation", "-architectureRejectTransfer"]
+  app.launch()
+  XCTAssertTrue(batch.waitForExistence(timeout: 20))
+  XCTAssertTrue(all.waitForExistence(timeout: 8))
+  Thread.sleep(forTimeInterval: 0.7)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "batch-restored"; shot.lifetime = .keepAlways; add(shot)
+  app.buttons["稍后处理"].firstMatch.tap()
+  XCTAssertTrue(batch.waitForNonExistence(timeout: 6))
+  app.terminate(); app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  openDownloadQueue(app)
+  let process = app.buttons["批量处理"].firstMatch
+  XCTAssertTrue(process.waitForExistence(timeout: 10))
+  let queueShot = XCTAttachment(screenshot: app.screenshot())
+  queueShot.name = "pending-queue"; queueShot.lifetime = .keepAlways; add(queueShot)
+  process.tap()
+  XCTAssertTrue(all.waitForExistence(timeout: 8))
+  app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "第 1 卷.epub")).firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已选 2 / 3 卷"].waitForExistence(timeout: 5))
+  app.buttons["修复并标准化后入库"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已完成"].firstMatch.waitForExistence(timeout: 15))
+  let last = app.buttons["处理"].firstMatch
+  XCTAssertTrue(last.waitForExistence(timeout: 10)); last.tap()
+  let issue = app.navigationBars["待确认入库"].firstMatch
+  XCTAssertTrue(issue.waitForExistence(timeout: 8))
+  app.buttons["按原样直接入库"].tap()
+  app.buttons["记录"].firstMatch.tap()
+  for i in 1...3 {
+   XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "第 \(i) 卷.epub")).firstMatch.waitForExistence(timeout: 12))
+  }
+  XCTAssertFalse(app.staticTexts["已取消"].exists)
+  let done = XCTAttachment(screenshot: app.screenshot())
+  done.name = "batch-done"; done.lifetime = .keepAlways; add(done)
+  zeroExternalRequests(app)
+ }
+ func testWenkuIntakeAfterClosing() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle); defer { app.terminate() }
+  app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation", "-architectureWebEPUBUpdate", "-architectureSlowWenku"]
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  openWenkuDownload(app)
+  let download = app.buttons["下载到本地"].firstMatch
+  reveal(download, app: app); download.tap()
+  app.navigationBars["下载 EPUB"].buttons["关闭"].firstMatch.tap()
+  app.buttons["书库"].firstMatch.tap()
+  let issue = app.navigationBars["待确认入库"].firstMatch
+  XCTAssertTrue(issue.waitForExistence(timeout: 15))
+  XCTAssertFalse(app.buttons["全选"].exists)
+  XCTAssertTrue(app.buttons["跳过此卷"].exists)
+  Thread.sleep(forTimeInterval: 0.7)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "wenku-intake"; shot.lifetime = .keepAlways; add(shot)
+  app.terminate()
+  app.launchArguments = ["-architectureValidation", "-architectureRejectTransfer"]
+  app.launch()
+  XCTAssertTrue(issue.waitForExistence(timeout: 15))
+  app.buttons["修复并标准化后入库"].tap()
+  openDownloadQueue(app)
+  XCTAssertTrue(app.staticTexts["已完成"].firstMatch.waitForExistence(timeout: 15))
+  zeroExternalRequests(app)
+ }
  func testWenkuQueueRelaunch() {
-  let app = start(); defer { app.terminate() }
+  let app = start(webUpdate: true); defer { app.terminate() }
   openDownloadQueue(app)
   app.buttons["暂停调度"].firstMatch.tap()
   app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -1495,13 +1646,16 @@ final class TapTests: XCTestCase {
   reveal(add, app: app); add.tap()
   XCTAssertTrue(app.buttons["取消下载"].firstMatch.waitForExistence(timeout: 8))
   app.terminate()
-  app.launchArguments = ["-architectureValidation"]
+  app.launchArguments = ["-architectureValidation", "-architectureWebEPUBUpdate"]
   app.launch()
   XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
   openDownloadQueue(app)
   let volume = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "volume-one.epub")).firstMatch
   XCTAssertTrue(volume.waitForExistence(timeout: 8))
   app.buttons["恢复调度"].firstMatch.tap()
+  let issue = app.navigationBars["待确认入库"].firstMatch
+  XCTAssertTrue(issue.waitForExistence(timeout: 15))
+  app.buttons["按原样直接入库"].tap()
   XCTAssertTrue(app.staticTexts["已完成"].firstMatch.waitForExistence(timeout: 15))
   XCTAssertTrue(volume.exists)
   zeroExternalRequests(app)

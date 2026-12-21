@@ -750,7 +750,8 @@ private struct WenkuDownloadSheet: View {
     @State private var translator: WenkuTranslator
     @State private var hasCustomTranslatorSelection: Bool
     @State private var translationsMode: WenkuTranslationsMode = .priority
-    @StateObject private var intake = DownloadedEPUBIntake()
+    @EnvironmentObject private var intake: WenkuEPUBIntake
+    @EnvironmentObject private var queue: DownloadQueue
 
     @EnvironmentObject private var wenkuDeps: WenkuDependencies
     private var api: any NovelDownloadService { wenkuDeps.downloads }
@@ -825,7 +826,11 @@ private struct WenkuDownloadSheet: View {
                 }
                 if isDownloading {
                     Section("下载进度") {
-                        NovelFileTransferProgressView(progress: localLibrary.downloadProgress[downloadKey] ?? .waiting)
+                        if let pending = queue.pendingIntakes.first(where: { $0.id == "wenku:\(downloadKey)" }) {
+                            Button("待确认入库 · 立即处理") { intake.show(queue, selected: pending.id) }
+                        } else {
+                            NovelFileTransferProgressView(progress: localLibrary.downloadProgress[downloadKey] ?? .waiting)
+                        }
                     }
                 }
                 if let errorMessage { Section { Text(errorMessage).font(.footnote).foregroundStyle(NoveliaStyle.danger) } }
@@ -856,7 +861,7 @@ private struct WenkuDownloadSheet: View {
                                 filename: filename, title: "\(detail.displayTitle) · \(volume.volumeId)",
                                 mode: mode.rawValue, translator: translator.rawValue, packaging: translationsMode.rawValue,
                                 translators: filenameTranslators.map(\.rawValue), authors: detail.authors)
-                            localLibrary.startVolume(request, api: api) { url in try await intake.preparedFile(at: url) }
+                            localLibrary.startVolume(request, api: api, intake: intake)
                         } label: {
                             HStack {
                                 Spacer()
@@ -867,10 +872,6 @@ private struct WenkuDownloadSheet: View {
                         .disabled(availableTranslators.isEmpty)
                     }
                 }
-            }
-            .downloadedEPUBIntakeAlert(intake)
-            .onDisappear {
-                intake.detachSheet()
             }
             .navigationTitle("下载 EPUB")
             .navigationBarTitleDisplayMode(.inline)
@@ -942,7 +943,7 @@ private struct VolumeArtPage: View {
 extension WenkuLocalLibraryStore {
     /// 首次入队和恢复共用原始分卷 ID 与翻译配置。出版物封面不参与分卷定位。
     func startVolume(_ volume: DownloadRequestSnapshot.Volume, api: any NovelDownloadService,
-                     prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }) {
+                     intake: WenkuEPUBIntake) {
         let translators = volume.translators.compactMap(WenkuTranslator.init(rawValue:))
         guard translators.count == volume.translators.count,
               let mode = WenkuEPUBMode(rawValue: volume.mode),
@@ -956,6 +957,9 @@ extension WenkuLocalLibraryStore {
             try await api.downloadWenkuEPUB(to: destination, novelId: volume.parentID, volumeId: volume.volumeID,
                                             mode: mode, translator: translator, filenameTranslators: translators,
                                             filenameAuthors: volume.authors, translationsMode: packaging)
-        }, prepareForIntake: prepareForIntake)
+        }, prepareForIntake: { [weak downloadQueue] url in
+            guard let downloadQueue else { throw CancellationError() }
+            return try await intake.preparedFile(at: url, id: "wenku:\(volume.parentID)/\(volume.volumeID)", queue: downloadQueue)
+        })
     }
 }

@@ -27,13 +27,15 @@ enum DownloadQueueTaskKind: String, Hashable, Sendable {
 enum DownloadQueueStatus: Equatable, Sendable {
     case queued
     case running
+    case pendingIntake
+    case importing
     case completed
     case failed(String)
     case cancelled
 
     var isActive: Bool {
         switch self {
-        case .queued, .running: true
+        case .queued, .running, .pendingIntake, .importing: true
         case .completed, .failed, .cancelled: false
         }
     }
@@ -87,6 +89,92 @@ final class DownloadQueue: ObservableObject {
         let id: String
         let request: Data
         let failure: String?
+        let intake: Intake?
+    }
+
+    // 快照仅存相对文件标识，避免容器路径变化，也不接受来自书源的路径。
+    private struct Intake: Codable {
+        let token: UUID
+        let summary: String
+        var deferred: Bool
+    }
+
+    enum Decision { case repair, original, skip }
+    private var staged: [String: Intake] = [:]
+    private var decisions: [String: CheckedContinuation<Decision, Never>] = [:]
+    private var approved: [(String, Decision)] = []
+    private var importingID: String?
+    private var intakeFolder: URL? { snapshotURL?.appendingPathExtension("intake") }
+    private func file(_ ticket: Intake) -> URL? {
+        intakeFolder?.appendingPathComponent(ticket.token.uuidString + ".epub")
+    }
+
+    var pendingIntakes: [DownloadQueueItem] { items.filter { $0.status == .pendingIntake } }
+    func deferred(_ id: String) -> Bool { staged[id]?.deferred == true }
+    func stagedSummary(_ id: String) -> String? { staged[id]?.summary }
+
+    // 恢复时沿用原有入库事务。硬链接让移动或回滚不会提前删除暂存原件。
+    func restoreFile(id: String, to destination: URL) throws -> Bool {
+        guard let ticket = staged[id], let source = file(ticket) else { return false }
+        try preserve(source, at: destination)
+        return true
+    }
+
+    private func preserve(_ source: URL, at destination: URL) throws {
+        do { try FileManager.default.linkItem(at: source, to: destination) }
+        catch {
+            // 个别存储环境不支持硬链接时保留独立副本，不降级为未经确认的入库。
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+    }
+
+    func requestIntake(id: String, source: URL, summary: String) async throws -> Decision {
+        try Task.checkCancellation()
+        guard decisions[id] == nil, let index = items.firstIndex(where: { $0.id == id && $0.kind == .wenkuVolume }),
+              let folder = intakeFolder, specs[id]?.request != nil, owner != nil else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if staged[id] == nil {
+            let ticket = Intake(token: UUID(), summary: summary, deferred: !pendingIntakes.isEmpty && pendingIntakes.allSatisfy { deferred($0.id) })
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard let target = file(ticket) else { throw CocoaError(.fileWriteUnknown) }
+            try preserve(source, at: target)
+            staged[id] = ticket
+        }
+        items[index].status = .pendingIntake
+        items[index].detailText = summary
+        items[index].fraction = nil
+        save()
+        pump(lane: .file)
+        // 任务仍归队列持有，取消、切换账号和用户选择均通过同一个出口恢复。
+        return await withCheckedContinuation { decisions[id] = $0 }
+    }
+
+    func deferIntakes() {
+        for item in pendingIntakes { staged[item.id]?.deferred = true }
+        save()
+    }
+
+    func decide(_ ids: Set<String>, _ decision: Decision) {
+        for index in items.indices where items[index].status == .pendingIntake {
+            let id = items[index].id
+            guard ids.contains(id), decisions[id] != nil else { continue }
+            items[index].status = .importing
+            items[index].detailText = "等待入库"
+            approved.append((id, decision))
+        }
+        importNext()
+    }
+
+    // 大批 EPUB 同时解压会抬高内存峰值。入库串行，独立于文件传输名额。
+    private func importNext() {
+        while importingID == nil, !approved.isEmpty {
+            let (id, choice) = approved.removeFirst()
+            guard let waiter = decisions.removeValue(forKey: id) else { continue }
+            importingID = id
+            if let index = items.firstIndex(where: { $0.id == id }) { items[index].detailText = "正在入库" }
+            waiter.resume(returning: choice)
+        }
     }
 
     private struct Snapshot: Codable {
@@ -105,6 +193,14 @@ final class DownloadQueue: ObservableObject {
     func restore(scope: String, rebuild: (DownloadRequestSnapshot) -> Void) {
         guard owner == nil else { return }
         owner = scope
+        // 暂时无法读取快照时保留文件，避免误删尚可恢复的分卷。
+        var canClean = true
+        defer {
+            if canClean, let folder = intakeFolder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                let keep = Set(staged.values.compactMap { file($0)?.lastPathComponent })
+                for url in files where !keep.contains(url.lastPathComponent) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
         guard let url = snapshotURL, FileManager.default.fileExists(atPath: url.path) else { return }
         do {
             let decoder = PropertyListDecoder()
@@ -130,6 +226,7 @@ final class DownloadQueue: ObservableObject {
             if skipped > 0 { recoveryNotice = "有 \(skipped) 项无法恢复，请从作品页重新下载。" }
             setPaused(saved.paused)
         } catch {
+            canClean = false
             recoveryNotice = "无法读取上次的下载队列，请重新添加任务。"
         }
     }
@@ -146,7 +243,7 @@ final class DownloadQueue: ObservableObject {
                     let unsafe = message.range(of: #"(?i)https?://|token|cookie|authorization|bearer|password|api[-_]?key"#, options: .regularExpression) != nil
                     failure = unsafe ? "上次下载失败，请重试" : String(message.prefix(300))
                 } else { failure = nil }
-                return Record(id: item.id, request: request, failure: failure)
+                return Record(id: item.id, request: request, failure: failure, intake: staged[item.id])
             }
             let snapshot = Snapshot(version: 1, scope: owner, paused: isPaused, records: records)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -229,22 +326,24 @@ final class DownloadQueue: ObservableObject {
     func cancel(ids: Set<String>) {
         let selected = items.filter { ids.contains($0.id) }
         for item in selected where item.status == .queued { cancel(id: item.id) }
-        for item in selected where item.status == .running { cancel(id: item.id) }
+        for item in selected where item.status.isActive && item.status != .queued { cancel(id: item.id) }
     }
 
     func isStopping(_ id: String) -> Bool { runningTasks[id]?.isCancelled == true }
 
-    var activeItems: [DownloadQueueItem] { items.filter { $0.status == .running } + waiting(in: .file) + waiting(in: .offlineChapters) }
+    var activeItems: [DownloadQueueItem] { items.filter { $0.status == .running || $0.status == .importing || $0.status == .pendingIntake } + waiting(in: .file) + waiting(in: .offlineChapters) }
     var failedItems: [DownloadQueueItem] { items.filter { $0.status.isFailed } }
     var completedItems: [DownloadQueueItem] { items.filter { $0.status == .completed || $0.status == .cancelled } }
     var runningCount: Int { items.filter { $0.status == .running }.count }
     var queuedCount: Int { items.filter { $0.status == .queued }.count }
-    var activeCount: Int { runningCount + queuedCount }
+    var activeCount: Int { activeItems.count }
     var failedCount: Int { failedItems.count }
     var hasBannerItems: Bool { isPaused || activeCount > 0 || failedCount > 0 }
 
     /// 供书架顶部轻量状态条展示的一句话摘要。
     var bannerSummary: String {
+        if !pendingIntakes.isEmpty { return "待确认入库 \(pendingIntakes.count) 项 · 下载中 \(runningCount) 项" }
+        if items.contains(where: { $0.status == .importing }) { return "正在处理入库" }
         if isPaused { return "调度已暂停 · 下载中 \(runningCount) · 等待 \(queuedCount)" }
         if runningCount > 0 && queuedCount > 0 {
             return "正在下载 \(runningCount) 项 · 排队 \(queuedCount) 项"
@@ -306,6 +405,16 @@ final class DownloadQueue: ObservableObject {
             catch { recoveryNotice = "部分下载任务无法保存，请在退出前完成下载。" }
         }
         specs[id] = JobSpec(request: encoded, onQueued: onQueued, onCancelWhileQueued: onCancelWhileQueued, work: work)
+        if let ticket = restoring?.intake, kind == .wenkuVolume, let source = file(ticket),
+           FileManager.default.fileExists(atPath: source.path), let spec = specs[id] {
+            // 已经在本地的文件不需要重新调度网络请求，暂停期间也允许处理。
+            staged[id] = ticket
+            onQueued?()
+            start(id: id, lane: lane, spec: spec)
+            items[0].status = .importing
+            items[0].detailText = "正在恢复待确认文件"
+            return true
+        }
         if let failure = restoring?.failure {
             items[0].status = .failed(failure)
             items[0].detailText = failure
@@ -332,7 +441,9 @@ final class DownloadQueue: ObservableObject {
             items[idx].detailText = "已取消"
             items[idx].updatedAt = Date()
             specs[id]?.onCancelWhileQueued?()
-        case .running:
+        case .running, .pendingIntake, .importing:
+            approved.removeAll { $0.0 == id }
+            decisions.removeValue(forKey: id)?.resume(returning: .skip)
             // 等待旧任务退出文件事务并清理 Store 后再释放槽位，防止重试与旧任务交叉写入。
             runningTasks[id]?.cancel()
             items[idx].detailText = "正在取消…"
@@ -474,6 +585,10 @@ final class DownloadQueue: ObservableObject {
         defer { save() }
         attempts[id] = nil
         runningTasks[id] = nil
+        if let ticket = staged.removeValue(forKey: id), let url = file(ticket) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if importingID == id { importingID = nil; importNext() }
         if let idx = items.firstIndex(where: { $0.id == id }) {
             items[idx].status = result
             switch result {
@@ -489,7 +604,7 @@ final class DownloadQueue: ObservableObject {
                 items[idx].fraction = nil
                 items[idx].detailText = "已取消"
                 items[idx].canRetry = specs[id] != nil
-            case .queued, .running:
+            case .queued, .running, .pendingIntake, .importing:
                 break
             }
             items[idx].updatedAt = Date()

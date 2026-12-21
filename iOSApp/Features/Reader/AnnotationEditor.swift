@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 
+/// 选区和打开方式必须同时传给 sheet，避免首次呈现时读到上一次的快捷模式。
+struct AnnotationPresentation: Identifiable {
+    let draft: ReaderAnnotationStore.Draft
+    let quick: Bool
+    var id: UUID { draft.id }
+}
+
 /// 两个引擎都先生成只读草稿。普通高亮直接提交，写笔记或遇到重叠时交给用户决定。
 @MainActor
 func annotationEditorTarget(_ draft: ReaderAnnotationStore.Draft, store: ReaderAnnotationStore,
-                            edit: Bool) throws -> ReaderAnnotationStore.Draft? {
-    if edit || !draft.conflicts.isEmpty || store.drafts.matching(draft) != nil { return draft }
+                            edit: Bool, quick: Bool = false) throws -> AnnotationPresentation? {
+    if edit || !draft.conflicts.isEmpty || store.drafts.matching(draft) != nil
+        || (!draft.editing && draft.value.style == .noteOnly) { return .init(draft: draft, quick: quick) }
     try store.commit(draft, color: draft.value.color, note: draft.value.note)
     return nil
 }
@@ -14,6 +22,8 @@ struct AnnotationEditorSheet: View {
     @State private var target: ReaderAnnotationStore.Draft
     let store: ReaderAnnotationStore
     @Environment(\.dismiss) private var dismiss
+    @State private var style: ReaderAnnotation.MarkStyle
+    @State private var quick: Bool
     @State private var color: ReaderAnnotation.Color
     @State private var note: String
     @State private var prompt: Prompt?
@@ -31,85 +41,43 @@ struct AnnotationEditorSheet: View {
         var id: String { String(describing: self) }
     }
 
-    init(target: ReaderAnnotationStore.Draft, store: ReaderAnnotationStore) {
+    init(target: ReaderAnnotationStore.Draft, store: ReaderAnnotationStore, quick: Bool = false) {
         let saved = store.drafts.matching(target)
         self.store = store
         _target = State(initialValue: saved?.target ?? target)
+        _quick = State(initialValue: quick && saved == nil && target.conflicts.isEmpty)
+        _style = State(initialValue: saved?.style ?? target.value.style)
         _color = State(initialValue: saved?.color ?? target.value.color)
         _note = State(initialValue: saved?.note ?? target.value.note)
         _draftStatus = State(initialValue: saved == nil ? "" : "已恢复本机草稿")
     }
 
-    private var dirty: Bool { note != target.value.note || color != target.value.color }
+    private var dirty: Bool { note != target.value.note || color != target.value.color || style != target.value.style }
 
     var body: some View {
         CompatNavigationStack {
-            Form {
-                Section {
-                    Button { expanded.toggle() } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 2).fill(color.swiftUIColor).frame(width: 3)
-                            Text(target.value.quote).font(.subheadline).foregroundColor(Color.primary)
-                                .lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
+            Group {
+                if quick {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Text(target.value.quote).font(.subheadline).lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                        }.fixedSize(horizontal: false, vertical: true)
+                            palette
+                            Divider()
+                            Button { quick = false } label: {
+                                Label(note.isEmpty ? "添加笔记" : "编辑笔记", systemImage: "square.and.pencil")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                        }.padding(.horizontal, 20).padding(.top, 8)
                     }
-                    .accessibilityLabel(expanded ? "折叠原文" : "展开原文")
-                    .accessibilityValue(target.value.quote)
-                }
-                if !target.conflicts.isEmpty {
-                    Section {
-                        ForEach(target.conflicts) { item in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label(item.color.title, systemImage: "highlighter")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(item.quote)
-                                if !item.note.isEmpty {
-                                    Text("笔记：\(item.note)").font(.subheadline).textSelection(.enabled)
-                                }
-                            }.padding(.vertical, 4)
-                        }
-                    } header: {
-                        Text("与 \(target.conflicts.count) 条标注重叠")
-                    } footer: {
-                        Text("替换会删除以上整条标注和笔记。可先复制要保留的笔记，或取消并保留原标注。")
-                    }
-                }
-                Section {
-                    Picker("颜色", selection: $color) {
-                        ForEach(ReaderAnnotation.Color.allCases, id: \.self) { value in
-                            Text(value.title).tag(value)
-                        }
-                    }
-                }
-                Section {
-                    editorTools
-                    editorContent.frame(minHeight: 170)
-                } footer: { status }
+                } else { editorForm }
             }
-            .navigationTitle(target.conflicts.isEmpty ? (target.editing ? "编辑标注" : "添加笔记") : "标注重叠")
+            .navigationTitle(quick ? "标注样式" : (target.conflicts.isEmpty ? (target.editing ? "编辑标注" : "添加笔记") : "标注重叠"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { if dirty { prompt = .discard } else { discard() } }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(target.conflicts.isEmpty ? "保存" : "替换…") {
-                        if target.conflicts.isEmpty { persist() } else { prompt = .replace }
-                    }
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    if dirty {
-                        Button("保留草稿") { if flush() { close() } }
-                        Spacer()
-                    }
-                    if target.editing {
-                        Button("删除标注", role: .destructive) { prompt = .delete }
-                    }
-                }
-            }
+            .toolbar { controls }
         }
+        .compatPresentationDetents(quick ? .height(384) : .large)
+        .onValueChange(of: style) { _, _ in schedule() }
         .interactiveDismissDisabled(dirty)
         .fullScreenCover(isPresented: $fullScreen) {
             CompatNavigationStack {
@@ -148,6 +116,118 @@ struct AnnotationEditorSheet: View {
                              secondaryButton: .cancel(Text("继续编辑")))
             case .failure(let message):
                 return Alert(title: Text("未能保存更改"), message: Text(message), dismissButton: .default(Text("继续编辑")))
+            }
+        }
+    }
+
+    private var editorForm: some View {
+        Form {
+            Section {
+                Button { expanded.toggle() } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2).fill(color.swiftUIColor).frame(width: 3)
+                        Text(target.value.quote).font(.subheadline).foregroundColor(Color.primary)
+                            .lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                    }.fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityLabel(expanded ? "折叠原文" : "展开原文")
+                .accessibilityValue(target.value.quote)
+            }
+            if !target.conflicts.isEmpty {
+                Section {
+                    ForEach(target.conflicts) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(item.color.title, systemImage: "highlighter")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(item.quote)
+                            if !item.note.isEmpty {
+                                Text("笔记：\(item.note)").font(.subheadline).textSelection(.enabled)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                } header: {
+                    Text("与 \(target.conflicts.count) 条标注重叠")
+                } footer: {
+                    Text("替换会删除以上整条标注和笔记。可先复制要保留的笔记，或取消并保留原标注。")
+                }
+            }
+            Section { palette }
+            Section {
+                editorTools
+                editorContent.frame(minHeight: 170)
+            } footer: { status }
+        }
+    }
+
+    @ToolbarContentBuilder private var controls: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("取消") { if dirty { prompt = .discard } else { discard() } }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button(quick ? "应用" : (target.conflicts.isEmpty ? "保存" : "替换…")) {
+                if target.conflicts.isEmpty { persist() } else { prompt = .replace }
+            }
+        }
+        ToolbarItemGroup(placement: .bottomBar) {
+            if dirty && !quick {
+                Button("保留草稿") { if flush() { close() } }
+                Spacer()
+            }
+            if target.editing {
+                Button("删除标注", role: .destructive) { prompt = .delete }
+            }
+        }
+    }
+
+    private var palette: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(ReaderAnnotation.Color.allCases, id: \.self) { value in
+                    Button { color = value } label: {
+                        Circle().fill(value.swiftUIColor).frame(width: 28, height: 28)
+                            .overlay {
+                                if color == value {
+                                    Image(systemName: "checkmark").font(.caption.bold())
+                                        .foregroundColor(value == .yellow ? .black : .white)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel(value.title)
+                    .accessibilityAddTraits(value == color ? .isSelected : [])
+                }
+            }
+            HStack(spacing: 4) {
+                ForEach(ReaderAnnotation.MarkStyle.allCases, id: \.self) { value in
+                    Button {
+                        style = value
+                        if value == .noteOnly && note.isEmpty { quick = false }
+                    } label: {
+                        VStack(spacing: 5) {
+                            if value == .noteOnly {
+                                Image(systemName: "note.text").frame(height: 22)
+                            } else {
+                                Text("Aa").font(.body.weight(.medium)).frame(width: 32, height: 22)
+                                    .background {
+                                        let path = Path(value.annotationPath(in: CGRect(x: 0, y: 0, width: 32, height: 22), vertical: false))
+                                        if value == .highlight { path.fill(color.swiftUIColor.opacity(0.42)) }
+                                        else { path.stroke(color.swiftUIColor, lineWidth: 1.6) }
+                                    }
+                            }
+                            Text(value.title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 62)
+                        .background(Color.secondary.opacity(style == value ? 0.12 : 0.03), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(style == value ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(value.title)
+                        .accessibilityAddTraits(style == value ? .isSelected : [])
+                }
+            }
+            if style == .noteOnly {
+                Text("仅保留笔记，可在「摘录与笔记」中查看和编辑。").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -218,7 +298,7 @@ struct AnnotationEditorSheet: View {
         pending?.cancel()
         guard !closing else { return true }
         do {
-            try store.drafts.save(target, note: note, color: color)
+            try store.drafts.save(target, note: note, color: color, style: style)
             draftFailed = false
             draftStatus = dirty ? "草稿已存本机" : ""
             return true
@@ -244,7 +324,7 @@ struct AnnotationEditorSheet: View {
     private func persist(replace: Bool = false, delete: Bool = false) {
         do {
             if delete { try store.removeUnchanged(target.value) }
-            else { try store.commit(target, color: color, note: note, replace: replace) }
+            else { try store.commit(target, color: color, note: note, style: style, replace: replace) }
             discard()
         } catch {
             _ = flush()
@@ -271,6 +351,46 @@ extension ReaderAnnotation.Color {
         case .blue: .systemBlue
         case .pink: .systemPink
         case .purple: .systemPurple
+        }
+    }
+}
+
+
+extension ReaderAnnotation.MarkStyle {
+    /// 静态覆盖层与卷页位图共用几何路径。竖排沿字列右侧绘制，点击范围仍是整段文字。
+    func annotationPath(in rect: CGRect, vertical: Bool) -> CGPath {
+        let path = CGMutablePath()
+        if self == .highlight { path.addRect(rect); return path }
+        guard self != .noteOnly else { return path }
+        let length = vertical ? rect.height : rect.width
+        func point(_ distance: CGFloat, _ delta: CGFloat) -> CGPoint {
+            vertical ? CGPoint(x: rect.maxX - 1.5 + delta, y: rect.minY + distance)
+                     : CGPoint(x: rect.minX + distance, y: rect.maxY - 1.5 + delta)
+        }
+        path.move(to: point(0, 0))
+        if self == .underline { path.addLine(to: point(length, 0)) }
+        else {
+            var x: CGFloat = 0
+            var amplitude: CGFloat = 2
+            while x < length {
+                let end = min(x + 4, length)
+                path.addQuadCurve(to: point(end, 0), control: point((x + end) / 2, amplitude))
+                amplitude = -amplitude
+                x = end
+            }
+        }
+        return path
+    }
+}
+
+extension ReaderAnnotation.Color {
+    var lineCSS: String {
+        switch self {
+        case .yellow: "#e9ad00"
+        case .green: "#30b558"
+        case .blue: "#2484ee"
+        case .pink: "#ff416c"
+        case .purple: "#af52de"
         }
     }
 }

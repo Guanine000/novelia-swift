@@ -78,7 +78,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     var lastTapWindowRect: CGRect?
     var lastAnnotationDecorationTap = Date.distantPast
     /// 点按正文高亮时打开的标注编辑面板；保存/删除都写回同一份 ReaderAnnotationStore。
-    @Published var activeAnnotation: ReaderAnnotationStore.Draft?
+    @Published var activeAnnotation: AnnotationPresentation?
     @Published var annotationError: String?
 #if DEBUG
     /// 独立验证 App 检查重开书后标注装饰是否重新套用。
@@ -565,6 +565,22 @@ final class ReadiumEPUBReaderModel: ObservableObject {
             preferences: preferences(),
             fontFamilyDeclarations: Self.importedFontDeclarations()
         )
+        // Readium 根据装饰 ID 比较变化，每种颜色/线型独立注册，换色后卷页预取也会刷新。
+        for color in ReaderAnnotation.Color.allCases {
+            for style in [ReaderAnnotation.MarkStyle.underline, .wavy] {
+                let key = "novelia-\(style.rawValue)-\(color.rawValue)"
+                let css: String
+                if style == .underline {
+                    css = "border-block-end: 2px solid \(color.lineCSS); box-sizing: border-box;"
+                } else {
+                    let tint = color.lineCSS.replacingOccurrences(of: "#", with: "%23")
+                    let wave = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 2 Q2 0 4 2 T8 2' stroke='\(tint)' stroke-width='1.6' fill='none'/%3E%3C/svg%3E"
+                    css = "background: url(\"\(wave)\") repeat-x left bottom;"
+                }
+                config.decorationTemplates[.init(rawValue: key)] = HTMLDecorationTemplate(
+                    layout: .boxes, element: "<span class='\(key)'></span>", stylesheet: ".\(key) { \(css) }")
+            }
+        }
         config.decorationTemplates["novelia-search"] = HTMLDecorationTemplate(
             layout: .boxes, element: "<span class='novelia-search-current'></span>",
             stylesheet: ".novelia-search-current { background: rgba(255,210,0,0.30); border-radius: 3px; }")
@@ -572,10 +588,12 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         config.decorationTemplates["novelia-speech"] = HTMLDecorationTemplate(
             layout: .boxes, element: "<span role='button' aria-label='当前朗读句' class='novelia-speech-current'></span>",
             stylesheet: ".novelia-speech-current { background: rgba(255,210,0,0.30); border-radius: 3px; }")
-        config.editingActions = [EditingAction(title: "人物词条", action: #selector(ReadiumNavigatorContainer.lookupCharacterSelection)),
-                                EditingAction(title: "AI 解析", action: #selector(ReadiumNavigatorContainer.explainSelectionWithAI)),
-                                EditingAction(title: "高亮", action: #selector(ReadiumNavigatorContainer.highlightSelection)),
+        // 与原生选区菜单保持一致，三个标注动作优先显示在首屏。
+        config.editingActions = [EditingAction(title: "高亮", action: #selector(ReadiumNavigatorContainer.highlightSelection)),
                                 EditingAction(title: "添加笔记", action: #selector(ReadiumNavigatorContainer.noteSelection)),
+                                EditingAction(title: "标注样式", action: #selector(ReadiumNavigatorContainer.styleSelection)),
+                                EditingAction(title: "人物词条", action: #selector(ReadiumNavigatorContainer.lookupCharacterSelection)),
+                                EditingAction(title: "AI 解析", action: #selector(ReadiumNavigatorContainer.explainSelectionWithAI)),
                                 EditingAction(title: "从此句朗读", action: #selector(ReadiumNavigatorContainer.speakSelection))] + EditingAction.defaultActions
         config.readiumCSSRSProperties.pageGutter = CSSPxLength(Double(style.leftMargin + style.rightMargin) / 2)
         // 根背景透明：书籍未设背景时露出宿主绘制的阅读背景；书籍给 body 设的背景

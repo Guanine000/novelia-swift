@@ -40,6 +40,8 @@ final class EPUBReaderModel: ObservableObject {
         let id: UUID
         let rect: CGRect
         let color: ReaderAnnotation.Color
+        let style: ReaderAnnotation.MarkStyle
+        let vertical: Bool
     }
     @Published var annotationHighlights: [AnnotationHighlight] = []
     @Published var annotationError: String?

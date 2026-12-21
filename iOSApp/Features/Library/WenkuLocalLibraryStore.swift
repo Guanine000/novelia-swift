@@ -21,7 +21,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var storageError: String?
     private let fileCopier: LocalLibraryFileCopier
-    private let downloadQueue: DownloadQueue?
+    let downloadQueue: DownloadQueue?
     private var isRefreshingMetadata = false
     private let importGate = SerialAsyncGate()
 
@@ -166,13 +166,16 @@ final class WenkuLocalLibraryStore: ObservableObject {
                 self.downloadProgress[key] = value
                 onProgress?(value)
             }) {
-                try await fetch(downloaded)
+                if try self.downloadQueue?.restoreFile(id: "wenku:\(key)", to: downloaded) != true {
+                    try await fetch(downloaded)
+                }
             }
             downloadProgress[key] = .preparing
             onProgress?(.preparing)
             guard let prepared = try await prepareForIntake(downloaded) else {
                 throw CancellationError()
             }
+            try Task.checkCancellation()
             let destination = try transaction.install(prepared)
             try await registerDownloadedFile(at: destination, title: title,
                 parentWenkuID: parentWenkuID, parentWenkuTitle: parentWenkuTitle, volumeID: volumeID)

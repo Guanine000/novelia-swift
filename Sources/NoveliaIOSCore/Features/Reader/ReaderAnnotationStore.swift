@@ -18,7 +18,10 @@ final class ReaderAnnotationStore: ObservableObject {
             .appendingPathComponent("Annotations", isDirectory: true)
     }
 
-    init(directory: URL? = nil) {
+    private let preferences: UserDefaults?
+
+    init(directory: URL? = nil, preferences: UserDefaults? = nil) {
+        self.preferences = preferences
         drafts = AnnotationDraftLibrary(directory: directory?.appendingPathComponent("Drafts", isDirectory: true))
         fileURL = directory?.appendingPathComponent("annotations.json")
         if let fileURL, let data = try? Data(contentsOf: fileURL),
@@ -84,7 +87,7 @@ final class ReaderAnnotationStore: ObservableObject {
         }
         let start = range.location
         let end = NSMaxRange(range)
-        let candidate = ReaderAnnotation(
+        var candidate = ReaderAnnotation(
             id: UUID(), bookKey: bookKey, chapterIndex: chapterIndex, chapterID: chapterID,
             resourceHref: resourceHref, progression: progression,
             startUTF16: start, endUTF16: end,
@@ -92,6 +95,12 @@ final class ReaderAnnotationStore: ObservableObject {
             projectionIdentity: projectionIdentity, color: .yellow, note: "",
             createdAt: now, updatedAt: now
         )
+        if let name = preferences?.string(forKey: SettingsKey.annotationColor), let color = ReaderAnnotation.Color(rawValue: name) {
+            candidate.color = color
+        }
+        if let name = preferences?.string(forKey: SettingsKey.annotationStyle), let style = ReaderAnnotation.MarkStyle(rawValue: name), style != .highlight {
+            candidate.markStyle = style
+        }
         guard candidate.isValid else { throw ReaderAnnotationError.invalidSelection }
         let existing = conflicts(for: candidate)
         if let same = existing.first(where: {
@@ -122,14 +131,18 @@ final class ReaderAnnotationStore: ObservableObject {
     /// 重新核对用户看到的完整记录，避免确认期间的同步修改或新重叠被覆盖。
     @discardableResult
     func commit(_ draft: Draft, color: ReaderAnnotation.Color, note: String,
-                replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
+                style: ReaderAnnotation.MarkStyle? = nil, replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
         guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
         guard draft.value.isValid, !draft.value.isDeleted,
               !draft.editing || draft.conflicts.isEmpty else { throw ReaderAnnotationError.invalidSelection }
+        let chosen = style ?? draft.value.style
+        guard chosen != .noteOnly || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ReaderAnnotationError.emptyNote
+        }
         var candidate = draft.value
         if draft.editing {
             guard annotation(id: candidate.id) == candidate else { throw ReaderAnnotationError.changed }
-            if candidate.color == color && candidate.note == note { return candidate }
+            if candidate.color == color && candidate.note == note && candidate.style == chosen { return candidate }
         } else {
             guard draft.conflicts.isEmpty || replace else { throw ReaderAnnotationError.overlap }
             guard records[candidate.id.uuidString] == nil, conflicts(for: candidate) == draft.conflicts else {
@@ -147,10 +160,16 @@ final class ReaderAnnotationStore: ObservableObject {
             next[item.id.uuidString] = item
         }
         candidate.color = color
+        candidate.markStyle = chosen == .highlight ? nil : chosen
         candidate.note = note
         candidate.updatedAt = now
         next[candidate.id.uuidString] = candidate
         try save(next)
+        // 只有成功创建或主动调整样式时才记忆，单纯修改旧笔记不影响下一次选择。
+        if !draft.editing || color != draft.value.color || chosen != draft.value.style {
+            preferences?.set(color.rawValue, forKey: SettingsKey.annotationColor)
+            preferences?.set(chosen.rawValue, forKey: SettingsKey.annotationStyle)
+        }
         return candidate
     }
 
@@ -195,10 +214,11 @@ final class ReaderAnnotationStore: ObservableObject {
 }
 
 enum ReaderAnnotationError: LocalizedError {
-    case invalidSelection, invalidNote, tooMany, overlap, changed
+    case invalidSelection, invalidNote, tooMany, overlap, changed, emptyNote
 
     var errorDescription: String? {
         switch self {
+        case .emptyNote: "无高亮模式下请先输入笔记。"
         case .overlap: "选区与已有标注重叠，请先确认要替换的内容。"
         case .changed: "原标注已变更或被删除。请复制要保留的笔记，再重新打开标注。"
         case .invalidSelection: "无法保存这段标注，请重新选择正文。"
@@ -217,6 +237,7 @@ final class AnnotationDraftLibrary: ObservableObject {
         let note: String
         let color: ReaderAnnotation.Color
         let modified: Date
+        var style: ReaderAnnotation.MarkStyle? = nil
         var id: UUID { target.id }
     }
 
@@ -253,13 +274,15 @@ final class AnnotationDraftLibrary: ObservableObject {
         }
     }
 
-    func save(_ target: ReaderAnnotationStore.Draft, note: String, color: ReaderAnnotation.Color) throws {
-        if note == target.value.note && color == target.value.color {
+    func save(_ target: ReaderAnnotationStore.Draft, note: String, color: ReaderAnnotation.Color,
+              style: ReaderAnnotation.MarkStyle? = nil) throws {
+        let chosen = style ?? target.value.style
+        if note == target.value.note && color == target.value.color && chosen == target.value.style {
             try discard(target.id)
             return
         }
-        if let saved = entries[target.id], saved.note == note, saved.color == color, saved.target == target { return }
-        let item = Entry(target: target, note: note, color: color, modified: Date())
+        if let saved = entries[target.id], saved.note == note, saved.color == color, saved.style == chosen, saved.target == target { return }
+        let item = Entry(target: target, note: note, color: color, modified: Date(), style: chosen)
         if let directory {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(item).write(to: directory.appendingPathComponent(item.id.uuidString + ".json"), options: .atomic)

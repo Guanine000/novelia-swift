@@ -359,6 +359,8 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 原生分页由 `EPUBReaderModel` 从 `EPUBPageBook.sourceText` 和 `selectionRects` 计算当前页矩形，`EPUBPagerView` 在选中菜单提供“高亮／添加笔记”，点按优先命中标注再处理链接；Readium 通过 `editingActions` 和 `ReadiumNavigatorContainer` 的选择器提交选中文字，在 `chapterPlainText` 中按引文求 UTF-16 偏移，再用 `Decoration.Style.highlight(tint:)` 在当前章的 `user-annotations` 分组渲染，点按高亮打开同一个编辑面板。两种引擎共用 `AnnotationEditor.swift` 与 `ReaderAnnotationsSheet`（列表、跳转、左滑删除、Markdown 导出）。TXT 滚动模式不创建标注；创建入口只在分页阅读。
 
+标注的可选 markStyle 与本机草稿的可选 style 兼容旧数据，缺省按底色高亮处理。已保存样式随原标注参与备份与 WebDAV 合并；旧应用重新写入可能丢失样式。ReaderAnnotationStore 用 App 注入的 UserDefaults 记忆成功保存的颜色与样式，首次默认为黄色底色，下一次新选区生效，偏好仅限本机。原生覆盖层与卷页位图共用 annotationPath，竖排在字列右侧画线。Readium 为每种线型和颜色注册独立装饰模板，主导航器与卷页共用。无高亮记录不生成可点按的正文装饰，保留摘录列表编辑、跳转及导出。重叠冲突与已有草稿优先进入完整编辑器。
+
 编辑器用同一份输入状态切换普通编辑、全屏与行内 Markdown 预览。ReaderAnnotationStore 持有独立通知的 AnnotationDraftLibrary，按标注 UUID 原子写入 Annotations/Drafts 下的单条 JSON。输入停顿 300 毫秒、退后台或主动保留时保存。恢复时沿用开始编辑时的原记录与冲突快照；新选区核对书键、章节、资源路径、UTF-16 范围、引文和投影。正式提交、删除或明确放弃时取消待写任务并清理草稿。草稿只存本机，不写入 annotations.json、WebDAV、整库导出或 Markdown。旧版本没有草稿目录时按空列表处理。
 
 同步在清单 `annotations` 中保存 `[标注 ID: 标注]`，含删除墓碑。`ReaderAnnotation.mergedSync` 先按 ID 与 `updatedAt` 合并，再校验键与 ID 一致、范围与文本有效、单条编码不超过 16 KiB，总量超过 20000 条时只保留最近更新；`WebDAVSyncPlanner.annotationsToSync` 只保留清单中仍有 EPUB/TXT 文件的书籍。清单写成功后才经 `WebDAVSyncLocalState.applyAnnotations` 套用到本机 Store。自动同步指纹包含标注记录，`ReaderAnnotationStore.$records` 变化经 `WebDAVAutoSyncTriggers` 转入延迟推送。
@@ -884,7 +886,7 @@ Core 的 `ReadingRecapPlan` 接受此前 1–3 章及可选当前章已读部分
 
 ## EPUB 工具箱
 
-本地导入与网络小说、文库首次下载共用 `EPUBToolboxInspector` 的轻量模式和原有 `SettingsKey.libraryAutoInspectEPUBOnImport`（界面显示“入库时检测 EPUB 结构问题”，默认开启）。下载面板持有入库确认，下载任务在独立临时目录保存原件和可选的修复副本；原样或修复选项确认后，才按原有来源身份移动文件并登记书库。跳过、取消或失败清理本次临时目录。正在等待确认时关闭面板会取消任务，并释放确认等待。网络小说的现有文件替换仍走 `WebNovelEPUBUpdate` 的逐章完整性校验与位置承接。 书库事务脚本覆盖确认前不登记、跳过清理和修复副本登记；独立验证 App 的 `testDownloadEPUBIntakeSkipAndOriginal` 使用合成 EPUB 覆盖提示、跳过和原样入库。
+本地导入与网络小说、文库首次下载共用 `EPUBToolboxInspector` 的轻量模式和原有 `SettingsKey.libraryAutoInspectEPUBOnImport`（界面显示“入库时检测 EPUB 结构问题”，默认开启）。文库由 RootView 持有 WenkuEPUBIntake，新任务和恢复任务共用窗口内的确认队列。关闭面板或切换页面不跳过体检，窗口进入前台且转场结束后展示同一个 PendingVolumeSheet，单卷隐藏勾选框，追加时原地扩展且新增卷默认不选。稍后处理及未选卷留在下载队列的待确认页。网络小说仍由下载面板持有入库确认。下载任务在独立临时目录保存原件和可选的修复副本；原样或修复选项确认后，才按原有来源身份移动文件并登记书库。跳过、取消或失败清理本次临时目录。网络小说正在等待确认时关闭面板会取消任务，并释放确认等待。网络小说的现有文件替换仍走 `WebNovelEPUBUpdate` 的逐章完整性校验与位置承接。 书库事务脚本覆盖确认前不登记、跳过清理和修复副本登记；独立验证 App 的 `testDownloadEPUBIntakeSkipAndOriginal` 使用合成 EPUB 覆盖提示、跳过和原样入库。
 
 
 EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `ReadiumZIPFoundation` 与 `SwiftSoup`，同时编入 `Novelia`（iOS 17+）与 `NoveliaLegacy`（iOS 15+）两个目标，不引入新第三方依赖。
@@ -954,7 +956,7 @@ EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `
 
 - **双通道限并发与去重**：整本文件通道（`.file`，默认并发 2）与离线章节通道（`.offlineChapters`，默认并发 1）相互独立，避免批量抓章阻塞整本下载；同一任务 ID 在途或排队时自动去重。
 - **重启恢复**：Root 为下载队列注入 Application Support 下的 DownloadQueue-v1.plist。仅在调度变化时原子保存当前账号、暂停状态、在途和等待顺序、失败项与请求参数。各请求单独编码，单条无法重建时跳过并提示。不保存会话凭据、传输临时文件、页面闭包或进度事件，不参与 WebDAV。旧版本没有快照时从空队列启动。
-- Root 首次绑定账号时，使用 App 原有 Store 和服务重建任务，全部就绪后才能调度。切换账号时取消并清除原账号任务。暂停、失败、取消和完成的任务不会自动运行。章节按原始目录和所选下标复用已有缓存，整本与文库原始分卷按原配置重发请求。EPUB 恢复沿用面板关闭策略，网站更新继续复核旧书记录与文件事务。
+- Root 首次绑定账号时，使用 App 原有 Store 和服务重建任务，全部就绪后才能调度。切换账号时取消并清除原账号任务。暂停、失败、取消和完成的任务不会自动运行。章节按原始目录和所选下标复用已有缓存，未传完的整本与文库分卷按原配置重发请求。文库待确认时使用队列快照可选字段保存 UUID、检测摘要和稍后处理标志，旧快照缺省兼容。Application Support 中快照旁的 .intake 目录通过硬链接保留原件，恢复时链接回独立事务，缺失才重下。待确认不占下载名额，批量操作逐卷串行入库，取消或切换账号释放等待并清理。模拟器 testWenkuBatchIntakeRelaunch 使用拒绝文件传输的验证后台检查强退恢复。文库分卷恢复仍需在发现问题时等待用户选择，网络小说首次下载恢复按原件入库，网站更新继续复核旧书记录与文件事务。
 - **入口**：本地书库与网络小说书架右上角「•••」菜单及活跃任务状态条、以及「我的 → 离线章节管理」顶部入口均直达 `DownloadQueueView`。`DownloadQueueTests` 与 `test_library_transactions.py` 覆盖并发上限、排队顺序、取消、重试与账号切换隔离。
 
 - 等待顺序以 `pendingIDsByLane` 为准，类型筛选不改变真实队位。批量取消先撤等待项，运行项清理完成后释放槽位；每次执行独立标识，旧进度回调不能覆盖重试。暂停不终止正在执行的传输。

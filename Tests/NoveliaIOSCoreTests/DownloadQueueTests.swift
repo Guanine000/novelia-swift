@@ -46,6 +46,65 @@ final class DownloadQueueTests: XCTestCase {
                       request: .web(book, .original, nil, nil), work: work)
     }
 
+    private func addVolume(_ id: String, to queue: DownloadQueue, source: URL, gate: Gate? = nil) {
+        let volume = DownloadRequestSnapshot.Volume(parentID: "work", parentTitle: "work", volumeID: id,
+            filename: id, title: id, mode: "zh", translator: "gpt", packaging: "priority", translators: ["gpt"], authors: [])
+        queue.enqueue(id: id, kind: .wenkuVolume, lane: .file, title: id, subtitle: id, request: .volume(volume)) { _ in
+            let decision = try await queue.requestIntake(id: id, source: source, summary: "目录异常")
+            if case .skip = decision { throw CancellationError() }
+            await gate?.wait()
+        }
+    }
+
+    func testPendingIntakeReleasesSlotsSerializesImportsAndCleansUp() async throws {
+        let url = temporarySnapshot(), source = temporarySnapshot()
+        try Data("original".utf8).write(to: source)
+        let queue = DownloadQueue(maxConcurrentFiles: 1, snapshotURL: url)
+        queue.restore(scope: "alice") { _ in XCTFail() }
+        let gate = Gate()
+        for id in ["1","2","3"] { addVolume(id, to: queue, source: source, gate: gate) }
+        await waitUntil { queue.pendingIntakes.count == 3 }
+        XCTAssertEqual(queue.pendingIntakes.count, 3)
+        XCTAssertEqual(queue.runningCount, 0)
+        XCTAssertFalse(queue.enqueue(id: "2", kind: .wenkuVolume, lane: .file, title: "", subtitle: "") { _ in })
+        queue.deferIntakes()
+        queue.decide(["1", "2"], .repair)
+        XCTAssertEqual(queue.items.filter { $0.detailText == "正在入库" }.count, 1)
+        XCTAssertEqual(queue.pendingIntakes.map(\.id), ["3"])
+        queue.cancel(id: "3")
+        gate.open()
+        await waitUntil { queue.activeCount == 0 }
+        XCTAssertEqual(queue.items.filter { $0.status == .completed }.count, 2)
+        XCTAssertEqual(queue.items.first { $0.id == "3" }?.status, .cancelled)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.appendingPathExtension("intake").path), [])
+    }
+
+    func testPendingIntakeRestoresExactBytesAndClearsOnAccountChange() async throws {
+        let url = temporarySnapshot(), source = temporarySnapshot(), copy = temporarySnapshot()
+        let data = Data("pending EPUB".utf8)
+        try data.write(to: source)
+        let first = DownloadQueue(snapshotURL: url)
+        first.restore(scope: "alice") { _ in XCTFail() }
+        addVolume("a", to: first, source: source)
+        await waitUntil { first.pendingIntakes.count == 1 }
+        first.deferIntakes()
+        first.setPaused(true)
+        try FileManager.default.removeItem(at: source)
+        let next = DownloadQueue(snapshotURL: url)
+        next.restore(scope: "alice") { _ in self.addVolume("a", to: next, source: source) }
+        await waitUntil { next.pendingIntakes.count == 1 }
+        XCTAssertTrue(next.deferred("a"))
+        XCTAssertTrue(next.isPaused)
+        XCTAssertTrue(try next.restoreFile(id: "a", to: copy))
+        XCTAssertEqual(try Data(contentsOf: copy), data)
+        next.syncAccountScope("bob")
+        await waitUntil { next.stagedSummary("a") == nil }
+        XCTAssertTrue(next.items.isEmpty)
+        XCTAssertFalse(try next.restoreFile(id: "a", to: copy))
+        first.cancelAllActive()
+        await waitUntil { first.activeCount == 0 }
+    }
+
     func testRelaunchRestoresRealOrderPauseAndExcludesCancellations() async {
         let url = temporarySnapshot()
         let first = DownloadQueue(snapshotURL: url)

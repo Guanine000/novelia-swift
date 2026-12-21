@@ -606,9 +606,130 @@ enum EPUBIntakeInspection {
         let report = try await EPUBToolboxInspector.inspect(url: file, mode: .lightweight)
         return report.hasActionableIssues ? report : nil
     }
+
+    static func prepare(_ file: URL, choice: LibraryImportModel.EPUBRepairDecision) async throws -> URL? {
+        switch choice {
+        case .repairAndImport:
+            let repaired = file.deletingLastPathComponent()
+                .appendingPathComponent("repaired-\(UUID().uuidString).epub")
+            _ = try await EPUBToolboxProcessor.process(source: file, destination: repaired, options: .all)
+            try Task.checkCancellation()
+            return repaired
+        case .importOriginal:
+            return file
+        case .skipProblematic:
+            return nil
+        }
+    }
 }
 
-/// 下载面板持有单个入库确认。临时文件归下载任务，取消或退出面板时由任务清理。
+/// 文库任务能跨面板运行。由 RootView 持有确认队列，只在发起任务的窗口上展示。
+@MainActor
+final class WenkuEPUBIntake: ObservableObject {
+    fileprivate weak var anchor: UIView?
+    fileprivate var tint: Color = .accentColor
+    private weak var displayed: UIViewController?
+
+    func preparedFile(at file: URL, id: String, queue: DownloadQueue) async throws -> URL? {
+        try Task.checkCancellation()
+        let summary: String
+        if let saved = queue.stagedSummary(id) {
+            summary = saved
+        } else {
+            guard EPUBIntakeInspection.isEnabled,
+                  let report = try await EPUBIntakeInspection.actionableReport(at: file) else { return file }
+            summary = report.shortSummary
+        }
+        let choice = try await queue.requestIntake(id: id, source: file, summary: summary)
+        try Task.checkCancellation()
+        switch choice {
+        case .repair: return try await EPUBIntakeInspection.prepare(file, choice: .repairAndImport)
+        case .original: return file
+        case .skip: return nil
+        }
+    }
+
+    // 短暂合并连续完成的卷。只有等待窗口回到前台或转场结束时才重试展示。
+    func refresh(_ queue: DownloadQueue) async {
+        let rows = queue.pendingIntakes
+        if let displayed {
+            if rows.isEmpty {
+                displayed.dismiss(animated: true)
+                self.displayed = nil
+            } else {
+                // 不更换 HostingController，新增分卷时保留用户的勾选和滚动位置。
+                if let sheet = displayed.sheetPresentationController {
+                    sheet.animateChanges { self.size(sheet, count: rows.count) }
+                }
+                return
+            }
+        }
+        guard rows.contains(where: { !queue.deferred($0.id) }) else { return }
+        try? await Task.sleep(nanoseconds: 550_000_000)
+        while !Task.isCancelled {
+            guard queue.pendingIntakes.contains(where: { !queue.deferred($0.id) }) else { return }
+            if presenter != nil { show(queue); return }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+    }
+
+    func show(_ queue: DownloadQueue, selected: String? = nil) {
+        guard let presenter, displayed == nil, !queue.pendingIntakes.isEmpty else { return }
+        let panel = UIHostingController(rootView: PendingVolumeSheet(queue: queue, initial: selected) { [weak self] in
+            self?.displayed?.dismiss(animated: true)
+            self?.displayed = nil
+        }.tint(tint))
+        if let sheet = panel.sheetPresentationController {
+            sheet.prefersGrabberVisible = true
+            size(sheet, count: queue.pendingIntakes.count)
+        }
+        panel.isModalInPresentation = true
+        displayed = panel
+        presenter.present(panel, animated: true)
+    }
+
+    private func size(_ sheet: UISheetPresentationController, count: Int) {
+        if anchor?.traitCollection.preferredContentSizeCategory.isAccessibilityCategory == true {
+            sheet.detents = [.large()]
+        } else if #available(iOS 16.0, *) {
+            let height = count == 1 ? 335 : 303 + CGFloat(count) * 78
+            let compact = UISheetPresentationController.Detent.custom(identifier: .init("intake")) {
+                min($0.maximumDetentValue, height)
+            }
+            sheet.detents = [compact, .large()]
+        } else {
+            sheet.detents = count == 1 ? [.medium(), .large()] : [.large()]
+        }
+    }
+
+    private var presenter: UIViewController? {
+        guard let window = anchor?.window, window.windowScene?.activationState == .foregroundActive,
+              var top = window.rootViewController else { return nil }
+        while let next = top.presentedViewController { top = next }
+        guard !(top is UIAlertController), !top.isBeingDismissed, !top.isBeingPresented,
+              top.transitionCoordinator == nil, top.viewIfLoaded?.window != nil else { return nil }
+        return top
+    }
+}
+
+struct WenkuIntakeAnchor: UIViewRepresentable {
+    let intake: WenkuEPUBIntake
+    let tint: Color
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        intake.anchor = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        intake.anchor = view
+        intake.tint = tint
+    }
+}
+
+/// 网络小说下载面板持有单个入库确认。临时文件归下载任务，取消或退出面板时由任务清理。
 @MainActor
 final class DownloadedEPUBIntake: ObservableObject {
     @Published private(set) var issueSummary: String?
@@ -638,17 +759,7 @@ final class DownloadedEPUBIntake: ObservableObject {
             issueSummary = "\(file.lastPathComponent)：\(report.shortSummary)"
         }
         try Task.checkCancellation()
-        switch choice {
-        case .repairAndImport:
-            let repaired = file.deletingLastPathComponent()
-                .appendingPathComponent("repaired-\(UUID().uuidString).epub")
-            _ = try await EPUBToolboxProcessor.process(source: file, destination: repaired, options: .all)
-            return repaired
-        case .importOriginal:
-            return file
-        case .skipProblematic:
-            return nil
-        }
+        return try await EPUBIntakeInspection.prepare(file, choice: choice)
     }
 
     func resolve(_ choice: LibraryImportModel.EPUBRepairDecision) {
