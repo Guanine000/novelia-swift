@@ -398,7 +398,8 @@ struct RootView: View {
 
     init(services: AppServices) {
         self.services = services
-        let queue = DownloadQueue()
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let queue = DownloadQueue(snapshotURL: support?.appendingPathComponent("DownloadQueue-v1.plist"))
         #if DEBUG
         seedValidationDownloads(queue)
         #endif
@@ -531,7 +532,27 @@ struct RootView: View {
         .task(id: auth.sessionIdentity) {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)
             shelfPreferences.activate(auth.offlineAccountScope)
-            downloadQueue.syncAccountScope(auth.offlineAccountScope)
+            let scope = auth.offlineAccountScope
+            downloadQueue.syncAccountScope(scope)
+            downloadQueue.restore(scope: scope) { request in
+                // 重启时下载面板已关闭，EPUB 沿用关闭面板后的原件入库策略。
+                switch request {
+                case let .web(book, mode, source, file):
+                    webNovelDownloads.startDownload(book, mode: mode, translationSource: source, file: file)
+                case let .update(book, mode, source):
+                    webNovelDownloads.restoreUpdate(book, configuration: mode.map {
+                        WebNovelEPUBUpdateConfiguration(mode: $0, translationSource: source)
+                    })
+                case let .volume(volume):
+                    wenkuDownloads.startVolume(volume, api: services.api.downloads)
+                case let .chapters(book, indices, update, subtitle):
+                    let settings = services.local.readerSettings
+                    let identity = auth.sessionIdentity
+                    settings.offlineChapterBatch.start(book: book, indices: indices, update: update, subtitle: subtitle,
+                        account: scope, cache: settings.offlineChapters, service: services.api.content, queue: downloadQueue
+                    ) { [auth] in auth.offlineAccountScope == scope && auth.sessionIdentity == identity }
+                }
+            }
             // 启动与切换账号只同步本地缓存与账号隔离状态，不自动全量拉取云端收藏，
             // 避免冷启动发出过多翻页请求；进入收藏页或详情操作时再按需拉取。
             readingHistory.syncAccount(auth.username)

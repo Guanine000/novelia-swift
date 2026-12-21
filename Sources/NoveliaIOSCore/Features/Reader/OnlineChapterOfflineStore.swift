@@ -179,36 +179,7 @@ actor OnlineChapterOfflineStore {
     /// 保存网络小说目录快照，供离线状态下在作品详情页与「离线章节」管理页直接打开目录。
     func saveCatalog(_ novel: Novel, account: String) throws {
         guard !novel.chapters.isEmpty else { return }
-        // 目录快照仅保存轻量章节清单，不重复写入正文，避免目录文件过大。
-        let lightweightChapters = novel.chapters.map { chapter in
-            NovelChapter(
-                id: chapter.id,
-                title: chapter.title,
-                originalText: "",
-                translatedText: "",
-                originalTitle: chapter.originalTitle,
-                volumeTitle: chapter.volumeTitle,
-                originalVolumeTitle: chapter.originalVolumeTitle,
-                updatedAt: chapter.updatedAt
-            )
-        }
-        let slimNovel = Novel(
-            id: novel.id,
-            title: novel.title,
-            author: novel.author,
-            originalTitle: novel.originalTitle,
-            summary: novel.summary,
-            genres: novel.genres,
-            chapters: lightweightChapters,
-            accent: novel.accent,
-            providerId: novel.providerId,
-            novelId: novel.novelId,
-            wenkuId: novel.wenkuId,
-            cloudFavoriteFolderID: novel.cloudFavoriteFolderID,
-            translationChapterCounts: novel.translationChapterCounts,
-            totalCharacters: novel.totalCharacters,
-            publicationType: novel.publicationType
-        )
+        let slimNovel = novel.catalogOnly
         // 详情页也会刷新目录，保留尚未下载的新增 ID，避免再次打开详情后丢失差异。
         var snapshot = CatalogSnapshot(account: account, bookID: novel.id, novel: slimNovel, savedAt: Date())
         if let previous = catalogSnapshot(bookID: novel.id, account: account) {

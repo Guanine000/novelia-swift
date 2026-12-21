@@ -53,7 +53,7 @@ struct DownloadQueueItem: Identifiable, Equatable, Sendable {
     let lane: DownloadQueueLane
     let title: String
     let subtitle: String
-    /// 需要账号隔离的任务（如离线章节缓存）记录所属账号作用域；整本公共书库下载为 nil。
+    /// 可恢复的任务绑定入队时的账号；未指定作用域的临时内存任务可为 nil。
     let accountScope: String?
     var status: DownloadQueueStatus
     var fraction: Double?
@@ -63,14 +63,101 @@ struct DownloadQueueItem: Identifiable, Equatable, Sendable {
     var canRetry: Bool
 }
 
-/// Root 持有的会话内统一下载队列，协调网络小说整本、文库分卷与离线章节批量缓存的排队、限并发、取消与重试。
-/// 不新建第二套持久化存储，不修改原有文件事务、入库确认与账号隔离契约。
+/// 仅保存可重建请求的参数。服务、凭据、页面回调和临时文件均不跨进程复用。
+enum DownloadRequestSnapshot: Codable {
+    case web(Novel, WebNovelDownloadMode, NovelTranslationSource?, WebNovelFileDownload?)
+    case update(DownloadedWebNovel, WebNovelDownloadMode?, NovelTranslationSource?)
+    case chapters(Novel, [Int], Bool, String)
+    case volume(Volume)
+
+    struct Volume: Codable {
+        let parentID, parentTitle, volumeID, filename, title: String
+        let mode, translator, packaging: String
+        let translators, authors: [String]
+    }
+}
+
+/// Root 持有的统一下载队列。只在调度状态变化时原子保存，进度事件不触发磁盘写入。
 @MainActor
 final class DownloadQueue: ObservableObject {
     typealias ProgressReporter = @MainActor (Double?, String) -> Void
     typealias WorkClosure = @MainActor (@escaping ProgressReporter) async throws -> Void
 
+    private struct Record: Codable {
+        let id: String
+        let request: Data
+        let failure: String?
+    }
+
+    private struct Snapshot: Codable {
+        let version: Int
+        let scope: String
+        let paused: Bool
+        let records: [Record]
+    }
+
+    private let snapshotURL: URL?
+    private var owner: String?
+    private var restoring: Record?
+    @Published private(set) var recoveryNotice: String?
+
+    // 启动时先重建所有闭包，再统一启动两个通道，防止暂停项或失败项提前执行。
+    func restore(scope: String, rebuild: (DownloadRequestSnapshot) -> Void) {
+        guard owner == nil else { return }
+        owner = scope
+        guard let url = snapshotURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            let decoder = PropertyListDecoder()
+            let saved = try decoder.decode(Snapshot.self, from: Data(contentsOf: url))
+            guard saved.version == 1, saved.scope == scope else {
+                try FileManager.default.removeItem(at: url)
+                return
+            }
+            isPaused = saved.paused
+            var seen = Set<String>()
+            var skipped = 0
+            for record in saved.records {
+                guard seen.insert(record.id).inserted,
+                      let request = try? decoder.decode(DownloadRequestSnapshot.self, from: record.request) else {
+                    skipped += 1
+                    continue
+                }
+                restoring = record
+                rebuild(request)
+                restoring = nil
+                if specs[record.id] == nil { skipped += 1 }
+            }
+            if skipped > 0 { recoveryNotice = "有 \(skipped) 项无法恢复，请从作品页重新下载。" }
+            setPaused(saved.paused)
+        } catch {
+            recoveryNotice = "无法读取上次的下载队列，请重新添加任务。"
+        }
+    }
+
+    private func save() {
+        guard restoring == nil, let url = snapshotURL, let owner else { return }
+        do {
+            // 在途任务回到同通道队首，后续等待项按用户调整后的真实队位保存。
+            let records = (activeItems + failedItems.reversed()).compactMap { item -> Record? in
+                guard !isStopping(item.id), let request = specs[item.id]?.request else { return nil }
+                let failure: String?
+                if case .failed(let message) = item.status {
+                    // 服务报错可能包含签名链接、请求头等信息，不把这些内容带到下次启动。
+                    let unsafe = message.range(of: #"(?i)https?://|token|cookie|authorization|bearer|password|api[-_]?key"#, options: .regularExpression) != nil
+                    failure = unsafe ? "上次下载失败，请重试" : String(message.prefix(300))
+                } else { failure = nil }
+                return Record(id: item.id, request: request, failure: failure)
+            }
+            let snapshot = Snapshot(version: 1, scope: owner, paused: isPaused, records: records)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PropertyListEncoder().encode(snapshot).write(to: url, options: .atomic)
+        } catch {
+            recoveryNotice = "无法保存下载队列，重启后可能无法恢复。"
+        }
+    }
+
     private struct JobSpec {
+        let request: Data?
         let onQueued: (@MainActor () -> Void)?
         let onCancelWhileQueued: (@MainActor () -> Void)?
         let work: WorkClosure
@@ -90,7 +177,8 @@ final class DownloadQueue: ObservableObject {
         .offlineChapters: []
     ]
 
-    init(maxConcurrentFiles: Int = 2, maxConcurrentOfflineChapters: Int = 1) {
+    init(maxConcurrentFiles: Int = 2, maxConcurrentOfflineChapters: Int = 1, snapshotURL: URL? = nil) {
+        self.snapshotURL = snapshotURL
         self.maxConcurrentFiles = max(1, maxConcurrentFiles)
         self.maxConcurrentOfflineChapters = max(1, maxConcurrentOfflineChapters)
     }
@@ -112,6 +200,7 @@ final class DownloadQueue: ObservableObject {
         ids.remove(at: old)
         ids.insert(item.id, at: target)
         pendingIDsByLane[item.lane] = ids
+        save()
     }
 
     // 预取只借用空闲时间，不生成可重试的手动任务记录。手动入队立即让出资源。
@@ -129,6 +218,7 @@ final class DownloadQueue: ObservableObject {
     func setPaused(_ paused: Bool) {
         if paused { prefetchTask?.cancel() }
         isPaused = paused
+        defer { save() }
         if !paused {
             pump(lane: .file)
             pump(lane: .offlineChapters)
@@ -180,10 +270,13 @@ final class DownloadQueue: ObservableObject {
         title: String,
         subtitle: String,
         accountScope: String? = nil,
+        request: DownloadRequestSnapshot? = nil,
         onQueued: (@MainActor () -> Void)? = nil,
         onCancelWhileQueued: (@MainActor () -> Void)? = nil,
         work: @escaping WorkClosure
     ) -> Bool {
+        if let restoring, restoring.id != id { return false }
+        if let owner, let accountScope, owner != accountScope { return false }
         guard runningTasks[id] == nil else { return false }
         if let existing = items.first(where: { $0.id == id }), existing.status.isActive {
             return false
@@ -198,7 +291,7 @@ final class DownloadQueue: ObservableObject {
             lane: lane,
             title: title,
             subtitle: subtitle,
-            accountScope: accountScope,
+            accountScope: accountScope ?? (request == nil ? nil : owner),
             status: .queued,
             fraction: nil,
             detailText: "排队中",
@@ -207,9 +300,20 @@ final class DownloadQueue: ObservableObject {
             canRetry: true
         )
         items.insert(item, at: 0)
-        specs[id] = JobSpec(onQueued: onQueued, onCancelWhileQueued: onCancelWhileQueued, work: work)
+        var encoded = restoring?.request
+        if encoded == nil, snapshotURL != nil, let request {
+            do { encoded = try PropertyListEncoder().encode(request) }
+            catch { recoveryNotice = "部分下载任务无法保存，请在退出前完成下载。" }
+        }
+        specs[id] = JobSpec(request: encoded, onQueued: onQueued, onCancelWhileQueued: onCancelWhileQueued, work: work)
+        if let failure = restoring?.failure {
+            items[0].status = .failed(failure)
+            items[0].detailText = failure
+            return true
+        }
         pendingIDsByLane[lane, default: []].append(id)
         prefetchTask?.cancel()
+        defer { save() }
         onQueued?()
         pump(lane: lane)
         return true
@@ -219,6 +323,7 @@ final class DownloadQueue: ObservableObject {
     func cancel(id: String) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         let lane = items[idx].lane
+        defer { save() }
         switch items[idx].status {
         case .queued:
             pendingIDsByLane[lane]?.removeAll { $0 == id }
@@ -241,9 +346,18 @@ final class DownloadQueue: ObservableObject {
         cancel(ids: Set(activeItems.map(\.id)))
     }
 
-    /// 切换账号时取消并移除非当前账号作用域的任务（如离线章节缓存），避免跨账号残留。
+    /// 切换账号时取消并移除非当前账号的任务，避免用新会话重放旧请求。
     func syncAccountScope(_ currentScope: String) {
         prefetchTask?.cancel()
+        let changed = owner != nil && owner != currentScope
+        defer {
+            if changed {
+                owner = currentScope
+                isPaused = false
+                recoveryNotice = nil
+                save()
+            }
+        }
         let mismatched = items.filter { item in
             guard let scope = item.accountScope else { return false }
             return scope != currentScope
@@ -273,6 +387,7 @@ final class DownloadQueue: ObservableObject {
         pendingIDsByLane[lane, default: []].removeAll { $0 == id }
         pendingIDsByLane[lane, default: []].append(id)
         prefetchTask?.cancel()
+        defer { save() }
         spec.onQueued?()
         pump(lane: lane)
         return true
@@ -285,6 +400,7 @@ final class DownloadQueue: ObservableObject {
 
     /// 清理所有已完成、失败或已取消的历史条目（保留活跃任务）。
     func clearFinished() {
+        defer { save() }
         let finishedIDs = Set(items.filter { $0.status.isFinished }.map(\.id))
         items.removeAll { finishedIDs.contains($0.id) }
         for id in finishedIDs {
@@ -294,6 +410,7 @@ final class DownloadQueue: ObservableObject {
 
     func remove(id: String) {
         guard let item = items.first(where: { $0.id == id }), item.status.isFinished else { return }
+        defer { save() }
         items.removeAll { $0.id == id }
         specs[id] = nil
     }
@@ -310,7 +427,7 @@ final class DownloadQueue: ObservableObject {
     }
 
     private func pump(lane: DownloadQueueLane) {
-        guard !isPaused else { return }
+        guard !isPaused, restoring == nil else { return }
         let maxCount = limit(for: lane)
         while runningCount(in: lane) < maxCount {
             guard var pending = pendingIDsByLane[lane], !pending.isEmpty else { break }
@@ -354,6 +471,7 @@ final class DownloadQueue: ObservableObject {
     }
 
     private func finish(id: String, lane: DownloadQueueLane, result: DownloadQueueStatus) {
+        defer { save() }
         attempts[id] = nil
         runningTasks[id] = nil
         if let idx = items.firstIndex(where: { $0.id == id }) {

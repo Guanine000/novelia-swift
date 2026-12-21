@@ -101,12 +101,15 @@ struct DownloadQueueView: View {
                         }
                     }
                     scheduling
+                    if let notice = queue.recoveryNotice {
+                        Label(notice, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if visible.isEmpty {
                         Text(queue.items.isEmpty ? "暂无下载任务" : "当前筛选下没有任务")
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 80)
                     } else {
                         groups
-                        Text("仅显示本次运行的任务。移除记录不会删除书籍或已缓存的章节。")
+                        Text("重启后恢复未完成的任务，失败项需手动重试。移除记录不会删除书籍或已缓存的章节。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

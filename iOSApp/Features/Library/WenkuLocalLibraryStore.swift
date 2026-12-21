@@ -75,6 +75,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
         parentWenkuID: String,
         parentWenkuTitle: String,
         volumeID: String,
+        recovery: DownloadRequestSnapshot.Volume? = nil,
         fetch: @escaping (URL) async throws -> Void,
         prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }
     ) {
@@ -85,6 +86,7 @@ final class WenkuLocalLibraryStore: ObservableObject {
                 lane: .file,
                 title: title,
                 subtitle: parentWenkuTitle.isEmpty ? "文库分卷 EPUB" : parentWenkuTitle,
+                request: recovery.map(DownloadRequestSnapshot.volume),
                 onQueued: { [weak self] in
                     self?.activeDownloadKeys.insert(key)
                     self?.downloadProgress[key] = .queued

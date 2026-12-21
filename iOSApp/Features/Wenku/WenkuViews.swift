@@ -851,34 +851,12 @@ private struct WenkuDownloadSheet: View {
                                 translators: filenameTranslators,
                                 authors: detail.authors
                             )
-                            let downloadAPI = api
-                            let novelId = detail.id
-                            let volumeId = volume.volumeId
-                            let selectedMode = mode
-                            let selectedTranslator = translator
-                            let authors = detail.authors
-                            let packagingMode = translationsMode
-                            localLibrary.startDownload(
-                                key: downloadKey,
-                                filename: filename,
-                                title: "\(detail.displayTitle) · \(volume.volumeId)",
-                                parentWenkuID: detail.id,
-                                parentWenkuTitle: detail.displayTitle,
-                                volumeID: volume.volumeId,
-                                fetch: { destination in
-                                    try await downloadAPI.downloadWenkuEPUB(
-                                        to: destination,
-                                        novelId: novelId,
-                                        volumeId: volumeId,
-                                        mode: selectedMode,
-                                        translator: selectedTranslator,
-                                        filenameTranslators: filenameTranslators,
-                                        filenameAuthors: authors,
-                                        translationsMode: packagingMode
-                                    )
-                                },
-                                prepareForIntake: { url in try await intake.preparedFile(at: url) }
-                            )
+                            let request = DownloadRequestSnapshot.Volume(
+                                parentID: detail.id, parentTitle: detail.displayTitle, volumeID: volume.volumeId,
+                                filename: filename, title: "\(detail.displayTitle) · \(volume.volumeId)",
+                                mode: mode.rawValue, translator: translator.rawValue, packaging: translationsMode.rawValue,
+                                translators: filenameTranslators.map(\.rawValue), authors: detail.authors)
+                            localLibrary.startVolume(request, api: api) { url in try await intake.preparedFile(at: url) }
                         } label: {
                             HStack {
                                 Spacer()
@@ -958,5 +936,26 @@ private struct VolumeArtPage: View {
             image = loaded
             failed = loaded == nil
         }
+    }
+}
+
+extension WenkuLocalLibraryStore {
+    /// 首次入队和恢复共用原始分卷 ID 与翻译配置。出版物封面不参与分卷定位。
+    func startVolume(_ volume: DownloadRequestSnapshot.Volume, api: any NovelDownloadService,
+                     prepareForIntake: @escaping @MainActor (URL) async throws -> URL? = { $0 }) {
+        let translators = volume.translators.compactMap(WenkuTranslator.init(rawValue:))
+        guard translators.count == volume.translators.count,
+              let mode = WenkuEPUBMode(rawValue: volume.mode),
+              let translator = WenkuTranslator(rawValue: volume.translator),
+              let packaging = WenkuTranslationsMode(rawValue: volume.packaging),
+              volume.filename == mode.websiteDownloadFilename(volumeId: volume.volumeID, translationsMode: packaging,
+                                                               translators: translators, authors: volume.authors) else { return }
+        startDownload(key: "\(volume.parentID)/\(volume.volumeID)", filename: volume.filename, title: volume.title,
+                      parentWenkuID: volume.parentID, parentWenkuTitle: volume.parentTitle, volumeID: volume.volumeID,
+                      recovery: volume, fetch: { destination in
+            try await api.downloadWenkuEPUB(to: destination, novelId: volume.parentID, volumeId: volume.volumeID,
+                                            mode: mode, translator: translator, filenameTranslators: translators,
+                                            filenameAuthors: volume.authors, translationsMode: packaging)
+        }, prepareForIntake: prepareForIntake)
     }
 }

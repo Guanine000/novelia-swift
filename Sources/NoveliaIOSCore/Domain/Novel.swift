@@ -85,6 +85,41 @@ public struct Novel: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+extension Novel {
+    /// 离线目录和下载恢复只保存元数据，正文及多译源段落由阅读缓存独立持有。
+    var catalogOnly: Novel {
+        let lightweightChapters = self.chapters.map { chapter in
+            NovelChapter(
+                id: chapter.id,
+                title: chapter.title,
+                originalText: "",
+                translatedText: "",
+                originalTitle: chapter.originalTitle,
+                volumeTitle: chapter.volumeTitle,
+                originalVolumeTitle: chapter.originalVolumeTitle,
+                updatedAt: chapter.updatedAt
+            )
+        }
+        return Novel(
+            id: self.id,
+            title: self.title,
+            author: self.author,
+            originalTitle: self.originalTitle,
+            summary: self.summary,
+            genres: self.genres,
+            chapters: lightweightChapters,
+            accent: self.accent,
+            providerId: self.providerId,
+            novelId: self.novelId,
+            wenkuId: self.wenkuId,
+            cloudFavoriteFolderID: self.cloudFavoriteFolderID,
+            translationChapterCounts: self.translationChapterCounts,
+            totalCharacters: self.totalCharacters,
+            publicationType: self.publicationType
+        )
+    }
+}
+
 public struct NovelChapter: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let title: String

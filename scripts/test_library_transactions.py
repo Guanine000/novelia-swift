@@ -230,7 +230,9 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let request = WebNovelFileDownload(mode: .bilingual, translations: [.gpt, .sakura],
       translationsMode: .parallel, bilingualOrder: .chineseThenJapanese, fileType: kind, filenameLanguage: .japanese)
   var validations = 0
-  let queue = DownloadQueue()
+  let snapshot = dir.appendingPathComponent("queue.plist")
+  let queue = DownloadQueue(snapshotURL: snapshot)
+  queue.restore(scope: "test") { _ in preconditionFailure() }
   let store = WebNovelDownloadStore(api: api, directory: dir, downloadQueue: queue, prepareEPUBUpdate: { _, old, new in
    let original = try Data(contentsOf: old), replacement = try Data(contentsOf: new)
    precondition(original != replacement)
@@ -244,10 +246,29 @@ func disk(_ directory: URL) throws -> [LocalWenkuEPUB] {
   let cancelled = Task { try await store.updateEPUB(old) }
   try await waitUntil { queue.queuedCount == 1 }
   precondition(store.progress[old.id] == .queued)
+  // 保存暂停时的独立副本，模拟进程退出后重建服务和书库。
+  let backup = dir.appendingPathComponent("relaunch.plist")
+  try FileManager.default.copyItem(at: snapshot, to: backup)
   cancelled.cancel()
   do { _ = try await cancelled.value; preconditionFailure("queued update survived cancellation") }
   catch is CancellationError {}
   precondition(store.progress.isEmpty && queue.activeCount == 0 && store.books == [old])
+  let resumedQueue = DownloadQueue(snapshotURL: backup)
+  let resumedAPI = UpdatingAPI()
+  var inspected = false
+  let resumed = WebNovelDownloadStore(api: resumedAPI, directory: dir, downloadQueue: resumedQueue,
+      prepareEPUBUpdate: { _, _, _ in inspected = true })
+  // 先模拟相同内容，恢复的更新不应产生替换或触发体检。
+  await resumedAPI.configure(data: try Data(contentsOf: store.fileURL(for: old)))
+  resumedQueue.restore(scope: "test") { request in
+   guard case let .update(book, mode, source) = request else { preconditionFailure() }
+   resumed.restoreUpdate(book, configuration: mode.map { WebNovelEPUBUpdateConfiguration(mode: $0, translationSource: source) })
+  }
+  precondition(resumedQueue.isPaused && resumedQueue.queuedCount == 1 && resumed.progress[old.id] == .queued)
+  resumedQueue.setPaused(false)
+  try await waitUntil { resumedQueue.activeCount == 0 }
+  let restoredRequest = await resumedAPI.receivedFile
+  precondition(restoredRequest == request && resumedQueue.failedCount == 0 && resumed.books == [old] && !inspected)
   let gate = await api.blockNextDownload()
   let task = Task { try await store.updateEPUB(old) }
   try await waitUntil { queue.queuedCount == 1 }

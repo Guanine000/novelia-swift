@@ -334,6 +334,7 @@ final class OfflineChapterBatch: ObservableObject {
                 title: book.title,
                 subtitle: subtitle,
                 accountScope: account,
+                request: .chapters(book.catalogOnly, indices, update, subtitle),
                 work: { [weak self] report in
                     guard let self else { return }
                     try await self.runBatch(

@@ -143,6 +143,37 @@ final class TapTests: XCTestCase {
   app.buttons["关闭"].tap()
   XCTAssertTrue(openLogin.waitForExistence(timeout: 10))
  }
+ func openDownloadQueue(_ app: XCUIApplication) {
+   app.buttons["书库"].firstMatch.tap()
+   app.buttons["书库菜单"].firstMatch.tap()
+   app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "下载队列")).firstMatch.tap()
+ }
+ func testDownloadQueueRelaunch() {
+  let app = start(); defer { app.terminate() }
+  openDownloadQueue(app)
+  app.buttons["暂停调度"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["恢复调度"].firstMatch.waitForExistence(timeout: 5))
+  app.navigationBars.buttons.element(boundBy: 0).tap()
+  openNovel(app)
+  app.buttons["下载"].firstMatch.tap()
+  app.buttons["离线章节"].firstMatch.tap()
+  app.buttons["下载所选章节"].firstMatch.tap()
+  let status = app.staticTexts["architecture-validation-status"]
+  XCTAssertTrue(status.label.contains("正文请求 0"), status.label)
+  app.terminate()
+  app.launchArguments = ["-architectureValidation"]
+  app.launch()
+  XCTAssertTrue(status.waitForExistence(timeout: 15))
+  openDownloadQueue(app)
+  let resume = app.buttons["恢复调度"].firstMatch
+  XCTAssertTrue(resume.waitForExistence(timeout: 8))
+  XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "等待 1")).firstMatch.exists)
+  XCTAssertTrue(status.label.contains("正文请求 0"), status.label)
+  resume.tap()
+  let done = NSPredicate(format: "label CONTAINS %@", "正文请求 2")
+  XCTAssertTrue(app.staticTexts.matching(done).firstMatch.waitForExistence(timeout: 15))
+  zeroExternalRequests(app)
+ }
  func testDownloadQueueControls() {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
@@ -1325,7 +1356,7 @@ final class TapTests: XCTestCase {
  func testWenkuPublicationGalleryIndependence() {
   let app = start(); defer { app.terminate() }
   app.buttons["发现"].firstMatch.tap()
-  let tab = app.segmentedControls.buttons["文库小说"].firstMatch
+  let tab = app.buttons["文库小说"].firstMatch
   XCTAssertTrue(tab.waitForExistence(timeout: 10)); tab.tap()
   let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "独立出版目录样本")).firstMatch
   XCTAssertTrue(work.waitForExistence(timeout: 10)); work.tap()
@@ -1359,10 +1390,9 @@ final class TapTests: XCTestCase {
   XCTAssertEqual(requested.label, "volume-two.epub")
   zeroExternalRequests(app)
  }
- func testWenkuWorkPage() {
-  let app = start(); defer { app.terminate() }
+ func openWenkuDownload(_ app: XCUIApplication) {
   app.buttons["发现"].firstMatch.tap()
-  let tab = app.segmentedControls.buttons["文库小说"].firstMatch
+  let tab = app.buttons["文库小说"].firstMatch
   XCTAssertTrue(tab.waitForExistence(timeout: 10)); tab.tap()
   let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "架构验证文库")).firstMatch
   XCTAssertTrue(work.waitForExistence(timeout: 10)); work.tap()
@@ -1374,6 +1404,31 @@ final class TapTests: XCTestCase {
   app.buttons["选择分卷"].firstMatch.tap()
   app.buttons["下载 EPUB"].firstMatch.tap()
   XCTAssertTrue(app.navigationBars["下载 EPUB"].waitForExistence(timeout: 10))
+  zeroExternalRequests(app)
+ }
+ func testWenkuWorkPage() {
+  let app = start(); defer { app.terminate() }
+  openWenkuDownload(app)
+ }
+ func testWenkuQueueRelaunch() {
+  let app = start(); defer { app.terminate() }
+  openDownloadQueue(app)
+  app.buttons["暂停调度"].firstMatch.tap()
+  app.navigationBars.buttons.element(boundBy: 0).tap()
+  openWenkuDownload(app)
+  let add = app.buttons["下载到本地"].firstMatch
+  reveal(add, app: app); add.tap()
+  XCTAssertTrue(app.buttons["取消下载"].firstMatch.waitForExistence(timeout: 8))
+  app.terminate()
+  app.launchArguments = ["-architectureValidation"]
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
+  openDownloadQueue(app)
+  let volume = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "volume-one.epub")).firstMatch
+  XCTAssertTrue(volume.waitForExistence(timeout: 8))
+  app.buttons["恢复调度"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已完成"].firstMatch.waitForExistence(timeout: 15))
+  XCTAssertTrue(volume.exists)
   zeroExternalRequests(app)
  }
  func testWorkNavigationAndShelfPreferences() {
@@ -1706,7 +1761,7 @@ final class TapTests: XCTestCase {
   XCTAssertLessThan(rankedBook.frame.maxX, title.frame.minX)
   let rankingBar = app.navigationBars["小说排行榜"]
   XCTAssertTrue(rankingBar.waitForExistence(timeout: 10)); rankingBar.buttons.element(boundBy: 0).tap()
-  let wenkuTab = app.segmentedControls.buttons["文库小说"].firstMatch
+  let wenkuTab = app.buttons["文库小说"].firstMatch
   XCTAssertTrue(wenkuTab.waitForExistence(timeout: 10)); wenkuTab.tap()
   let wenku = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "架构验证文库")).firstMatch
   XCTAssertTrue(wenku.waitForExistence(timeout: 15)); wenku.tap()

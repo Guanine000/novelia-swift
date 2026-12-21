@@ -84,6 +84,7 @@ final class WebNovelDownloadStore: ObservableObject {
                 lane: .file,
                 title: novel.title,
                 subtitle: formatText,
+                request: .web(novel.catalogOnly, mode, translationSource, file),
                 onQueued: { [weak self] in
                     self?.completedNovelIDs.remove(novel.id)
                     self?.errors[novel.id] = nil
@@ -239,35 +240,47 @@ final class WebNovelDownloadStore: ObservableObject {
         try Task.checkCancellation()
         let id = "web:\(book.id)"
         let result = UpdateResult()
-        let format = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 result.pending = continuation
-                let accepted = queue.enqueue(
-                    id: id, kind: .webNovel, lane: .file, title: book.novel.title, subtitle: "更新 " + format,
-                    onQueued: { [weak self] in
-                        self?.progress[book.id] = .queued
-                        self?.errors[book.id] = nil
-                    },
-                    onCancelWhileQueued: { [weak self] in
-                        self?.progress[book.id] = nil
-                        result.finish(.failure(CancellationError()))
-                    }
-                ) { [weak self] report in
-                    do {
-                        guard let self else { throw CancellationError() }
-                        let changed = try await self.performUpdate(book, request: request, report: report)
-                        result.finish(.success(changed))
-                    } catch {
-                        result.finish(.failure(error))
-                        throw error
-                    }
-                }
+                let accepted = enqueueUpdate(book, configuration: configuration, request: request, queue: queue, result: result)
                 if !accepted { result.finish(.failure(WebNovelEPUBUpdateError.busy)) }
             }
         } onCancel: {
             Task { @MainActor in
                 if result.pending != nil { queue.cancel(id: id) }
+            }
+        }
+    }
+
+    // 重启后不再持有原页面的等待者。执行时仍由 performUpdate 复核书库记录。
+    func restoreUpdate(_ book: DownloadedWebNovel, configuration: WebNovelEPUBUpdateConfiguration?) {
+        guard let queue = downloadQueue, let request = try? UpdateWebNovel.Request(book, configuration: configuration) else { return }
+        _ = enqueueUpdate(book, configuration: configuration, request: request, queue: queue, result: UpdateResult())
+    }
+
+    private func enqueueUpdate(_ book: DownloadedWebNovel, configuration: WebNovelEPUBUpdateConfiguration?,
+                               request: UpdateWebNovel.Request, queue: DownloadQueue, result: UpdateResult) -> Bool {
+        let format = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
+        return queue.enqueue(
+            id: "web:\(book.id)", kind: .webNovel, lane: .file, title: book.novel.title, subtitle: "更新 " + format,
+            request: .update(book, configuration?.mode, configuration?.translationSource),
+            onQueued: { [weak self] in
+                self?.progress[book.id] = .queued
+                self?.errors[book.id] = nil
+            },
+            onCancelWhileQueued: { [weak self] in
+                self?.progress[book.id] = nil
+                result.finish(.failure(CancellationError()))
+            }
+        ) { [weak self] report in
+            do {
+                guard let self else { throw CancellationError() }
+                let changed = try await self.performUpdate(book, request: request, report: report)
+                result.finish(.success(changed))
+            } catch {
+                result.finish(.failure(error))
+                throw error
             }
         }
     }

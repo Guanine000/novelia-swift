@@ -34,6 +34,90 @@ final class DownloadQueueTests: XCTestCase {
         }
     }
 
+    private func temporarySnapshot() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func addFile(_ id: String, to queue: DownloadQueue, work: @escaping DownloadQueue.WorkClosure = { _ in }) {
+        let book = Novel(id: id, title: id, author: "", summary: "", genres: [], chapters: [], accent: .ocean)
+        queue.enqueue(id: id, kind: .webNovel, lane: .file, title: id, subtitle: "EPUB",
+                      request: .web(book, .original, nil, nil), work: work)
+    }
+
+    func testRelaunchRestoresRealOrderPauseAndExcludesCancellations() async {
+        let url = temporarySnapshot()
+        let first = DownloadQueue(snapshotURL: url)
+        first.restore(scope: "alice") { _ in XCTFail() }
+        first.setPaused(true)
+        for id in ["a","b","c"] { addFile(id, to: first) }
+        first.move(first.items[0], by: nil)
+        first.cancel(id: "b")
+        let next = DownloadQueue(maxConcurrentFiles: 1, snapshotURL: url)
+        var started: [String] = []
+        next.restore(scope: "alice") { request in
+            guard case .web(let book, .original, nil, nil) = request else { return XCTFail() }
+            addFile(book.id, to: next) { _ in started.append(book.id) }
+        }
+        next.restore(scope: "alice") { _ in XCTFail("重复恢复") }
+        XCTAssertTrue(next.isPaused)
+        XCTAssertEqual(next.runningCount, 0)
+        XCTAssertEqual(next.waiting(in: .file).map(\.id), ["c", "a"])
+        next.setPaused(false)
+        await waitUntil { next.activeCount == 0 }
+        XCTAssertEqual(started, ["c", "a"])
+        DownloadQueue(snapshotURL: url).restore(scope: "alice") { _ in XCTFail("完成项不应恢复") }
+    }
+
+    func testInterruptedJobPrecedesWaitingAndFailureRequiresExplicitRetry() async throws {
+        let url = temporarySnapshot()
+        let first = DownloadQueue(maxConcurrentFiles: 1, snapshotURL: url)
+        first.restore(scope: "alice") { _ in XCTFail() }
+        addFile("failed", to: first) { _ in
+            throw NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "文件损坏"])
+        }
+        await waitUntil { first.failedCount == 1 }
+        let gate = Gate()
+        addFile("running", to: first) { _ in await gate.wait() }
+        addFile("waiting", to: first)
+        // 两个模拟进程分开写，避免旧任务退出时覆盖新快照。
+        let copy = temporarySnapshot()
+        try FileManager.default.copyItem(at: url, to: copy)
+        first.cancelAllActive()
+        gate.open()
+        await waitUntil { first.runningCount == 0 }
+        let next = DownloadQueue(maxConcurrentFiles: 1, snapshotURL: copy)
+        var started: [String] = []
+        next.restore(scope: "alice") { request in
+            guard case .web(let book, _, _, _) = request else { return XCTFail() }
+            addFile(book.id, to: next) { _ in started.append(book.id) }
+        }
+        XCTAssertEqual(next.failedItems.first?.detailText, "文件损坏")
+        await waitUntil { next.activeCount == 0 }
+        XCTAssertEqual(started, ["running", "waiting"])
+        XCTAssertTrue(next.retry(id: "failed"))
+        await waitUntil { next.activeCount == 0 }
+        XCTAssertEqual(started.last, "failed")
+    }
+
+    func testRelaunchRejectsOtherAccountAndDamagedSnapshot() throws {
+        let url = temporarySnapshot()
+        let first = DownloadQueue(snapshotURL: url)
+        first.restore(scope: "alice") { _ in XCTFail() }
+        first.setPaused(true)
+        addFile("private", to: first)
+        let next = DownloadQueue(snapshotURL: url)
+        next.restore(scope: "bob") { _ in XCTFail("跨账号") }
+        XCTAssertFalse(next.isPaused)
+        XCTAssertTrue(next.items.isEmpty)
+        try Data("broken".utf8).write(to: url)
+        let damaged = DownloadQueue(snapshotURL: url)
+        damaged.restore(scope: "bob") { _ in XCTFail() }
+        XCTAssertNotNil(damaged.recoveryNotice)
+        XCTAssertTrue(damaged.items.isEmpty)
+    }
+
     func testFileLaneRespectsMaxConcurrencyAndPumpsNextTask() async {
         let queue = DownloadQueue(maxConcurrentFiles: 2, maxConcurrentOfflineChapters: 1)
         let g1 = Gate()
