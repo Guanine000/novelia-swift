@@ -287,11 +287,8 @@ private struct ReadiumEPUBReaderViewContent: View {
             }
         }
         .sheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
-        .sheet(item: $model.activeAnnotation) { annotation in
-            AnnotationEditorSheet(
-                target: AnnotationEditorTarget(range: nil, quote: annotation.quote, annotation: annotation),
-                onSave: { color, note in model.updateAnnotation(annotation, color: color, note: note) },
-                onDelete: { model.deleteAnnotation(annotation) })
+        .sheet(item: $model.activeAnnotation) { target in
+            AnnotationEditorSheet(target: target, store: model.settings.annotations)
         }
         .alert("无法添加标注", isPresented: Binding(
             get: { model.annotationError != nil },

@@ -78,7 +78,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     var lastTapWindowRect: CGRect?
     var lastAnnotationDecorationTap = Date.distantPast
     /// 点按正文高亮时打开的标注编辑面板；保存/删除都写回同一份 ReaderAnnotationStore。
-    @Published var activeAnnotation: ReaderAnnotation?
+    @Published var activeAnnotation: ReaderAnnotationStore.Draft?
     @Published var annotationError: String?
 #if DEBUG
     /// 独立验证 App 检查重开书后标注装饰是否重新套用。

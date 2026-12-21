@@ -10,6 +10,7 @@ struct ReaderAnnotationsSheet: View {
     let onJump: (ReaderAnnotation) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var pendingDelete: ReaderAnnotation?
+    @State private var removalError: String?
 
     private var annotations: [ReaderAnnotation] {
         store.annotations(for: bookKey)
@@ -68,11 +69,18 @@ struct ReaderAnnotationsSheet: View {
             get: { pendingDelete != nil },
             set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let annotation = pendingDelete { try? store.remove(annotation.id) }
+                if let annotation = pendingDelete {
+                    do { try store.removeUnchanged(annotation) }
+                    catch { removalError = error.localizedDescription }
+                }
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
         }
+        .alert("未能删除标注", isPresented: Binding(get: { removalError != nil },
+                                                 set: { if !$0 { removalError = nil } })) {
+            Button("好") { removalError = nil }
+        } message: { Text(removalError ?? "") }
     }
 
     private func row(_ annotation: ReaderAnnotation) -> some View {
@@ -139,6 +147,7 @@ struct ReaderAnnotationsDrawerPane: View {
     let palette: ReaderPaperPalette
     let onJump: (ReaderAnnotation) -> Void
     @State private var pendingDelete: ReaderAnnotation?
+    @State private var removalError: String?
 
     private var annotations: [ReaderAnnotation] {
         store.annotations(for: bookKey)
@@ -195,11 +204,18 @@ struct ReaderAnnotationsDrawerPane: View {
             get: { pendingDelete != nil },
             set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let annotation = pendingDelete { try? store.remove(annotation.id) }
+                if let annotation = pendingDelete {
+                    do { try store.removeUnchanged(annotation) }
+                    catch { removalError = error.localizedDescription }
+                }
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
         }
+        .alert("未能删除标注", isPresented: Binding(get: { removalError != nil },
+                                                 set: { if !$0 { removalError = nil } })) {
+            Button("好") { removalError = nil }
+        } message: { Text(removalError ?? "") }
     }
 
     private func cardRow(_ annotation: ReaderAnnotation) -> some View {

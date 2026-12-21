@@ -355,7 +355,7 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 ### 摘录与笔记
 
-摘录与笔记由 Core 的 `ReaderAnnotation`、`ReaderAnnotationStore` 与 `ReaderAnnotationResolver`（`Features/Reader/`）实现，`ReaderSettings` 持有唯一 Store 并注入两种分页引擎。标注保存书籍键、章节序号、稳定章节 ID（网络小说）、资源路径（EPUB）、章内 UTF-16 范围、引文、前后文和章内比例；页码、视图矩形与分页偏移都不持久化。定位先尝试原范围是否仍匹配引文，否则按引文出现位置与前后文共同打分，仍有多个同分候选时用章内比例决定，无法区分则暂不显示。同一章内范围重叠只保留最新一条，完全相同范围更新颜色与笔记；每本最多 1000 条，引文 500 UTF-16、笔记 4000 UTF-16。
+摘录与笔记由 Core 的 `ReaderAnnotation`、`ReaderAnnotationStore` 与 `ReaderAnnotationResolver`（`Features/Reader/`）实现，`ReaderSettings` 持有唯一 Store 并注入两种分页引擎。标注保存书籍键、章节序号、稳定章节 ID（网络小说）、资源路径（EPUB）、章内 UTF-16 范围、引文、前后文和章内比例；页码、视图矩形与分页偏移都不持久化。定位先尝试原范围是否仍匹配引文，否则按引文出现位置与前后文共同打分，仍有多个同分候选时用章内比例决定，无法区分则暂不显示。两种引擎都先调用 ReaderAnnotationStore.prepare 固定选区与冲突快照。完全相同的选区复用原记录，快捷高亮不改笔记、颜色或时间戳。编辑面板只保留临时输入，取消不写入。部分重叠须逐条预览并明确确认，commit 复核预览期间的变更，将旧记录墓碑与新标注一次原子写入，成功后才发布并关闭编辑器。删除同样复核原记录。文件格式与同步协议不变；每本最多 1000 条，引文 500 UTF-16、笔记 4000 UTF-16。
 
 原生分页由 `EPUBReaderModel` 从 `EPUBPageBook.sourceText` 和 `selectionRects` 计算当前页矩形，`EPUBPagerView` 在选中菜单提供“高亮／添加笔记”，点按优先命中标注再处理链接；Readium 通过 `editingActions` 和 `ReadiumNavigatorContainer` 的选择器提交选中文字，在 `chapterPlainText` 中按引文求 UTF-16 偏移，再用 `Decoration.Style.highlight(tint:)` 在当前章的 `user-annotations` 分组渲染，点按高亮打开同一个编辑面板。两种引擎共用 `AnnotationEditor.swift` 与 `ReaderAnnotationsSheet`（列表、跳转、左滑删除、Markdown 导出）。TXT 滚动模式不创建标注；创建入口只在分页阅读。
 

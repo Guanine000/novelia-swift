@@ -331,26 +331,23 @@ extension EPUBReaderModel {
         return nsText.substring(with: NSRange(location: start, length: end - start))
     }
 
-    /// 把当前选中的章内范围保存为标注；位置以引文和 UTF-16 范围持久化，不保存页面坐标。
-    @discardableResult
-    func addAnnotation(range: NSRange, quote: String, color: ReaderAnnotation.Color = .yellow,
-                       note: String = "") -> ReaderAnnotation? {
+    /// 打开编辑器前固定选区，保存时不会误用翻页或重排后的章节。
+    func prepareAnnotation(range: NSRange, quote: String, edit: Bool) -> ReaderAnnotationStore.Draft? {
         guard let bookKey = bookmarkKey,
-              let text = pageBook?.sourceText(spineIndex: location.spineIndex),
-              NSMaxRange(range) <= (text as NSString).length else { return nil }
+              let text = pageBook?.sourceText(spineIndex: location.spineIndex) else {
+            annotationError = ReaderAnnotationError.invalidSelection.localizedDescription
+            return nil
+        }
         do {
-            let annotation = try settings.annotations.add(
+            let draft = try settings.annotations.prepare(
                 bookKey: bookKey, chapterIndex: location.spineIndex,
                 chapterID: webChapterID(location.spineIndex),
                 resourceHref: container.flatMap {
                     $0.spine.indices.contains(location.spineIndex) ? $0.spine[location.spineIndex].href : nil
                 },
                 progression: min(1, max(0, Double(range.location) / Double(max(1, text.utf16.count)))),
-                range: range, quote: quote, chapterText: text,
-                projectionIdentity: settings.projection.identity, color: color, note: note
-            )
-            refreshAnnotationHighlights()
-            return annotation
+                range: range, quote: quote, chapterText: text, projectionIdentity: settings.projection.identity)
+            return try annotationEditorTarget(draft, store: settings.annotations, edit: edit)
         } catch {
             annotationError = error.localizedDescription
             return nil

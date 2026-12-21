@@ -765,7 +765,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
     @Environment(\.aiContextExplain) private var aiContextExplain
     @State private var translateText: String?
     @State private var showsTranslate = false
-    @State private var annotationEditor: AnnotationEditorTarget?
+    @State private var annotationEditor: ReaderAnnotationStore.Draft?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.size == rhs.size && lhs.pageInsets == rhs.pageInsets && lhs.curlEnabled == rhs.curlEnabled && lhs.speechRects == rhs.speechRects && lhs.searchRects == rhs.searchRects && lhs.annotationHighlights == rhs.annotationHighlights
@@ -817,14 +817,14 @@ private struct EPUBReaderPageSurface: View, Equatable {
             annotationHitTest: { point in model.annotationID(at: point) },
             onAnnotationTap: { id in
                 if let annotation = settings.annotations.annotation(id: id) {
-                    annotationEditor = .init(range: nil, quote: annotation.quote, annotation: annotation)
+                    annotationEditor = .init(editing: annotation)
                 }
             },
             onHighlightSelection: { range, quote in
-                _ = model.addAnnotation(range: range, quote: quote)
+                annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: false)
             },
             onNoteSelection: { range, quote in
-                annotationEditor = .init(range: range, quote: quote, annotation: nil)
+                annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true)
             },
             curlEnabled: curlEnabled,
             isRightToLeft: model.isCurrentChapterRightToLeft,
@@ -855,18 +855,13 @@ private struct EPUBReaderPageSurface: View, Equatable {
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
         .sheet(item: $annotationEditor) { target in
-            AnnotationEditorSheet(target: target,
-                                  onSave: { color, note in
-                                      if let annotation = target.annotation {
-                                          try? settings.annotations.update(annotation.id, color: color, note: note)
-                                      } else if let range = target.range {
-                                          _ = model.addAnnotation(range: range, quote: target.quote, color: color, note: note)
-                                      }
-                                  },
-                                  onDelete: target.annotation.map { annotation in
-                                      { try? settings.annotations.remove(annotation.id) }
-                                  })
+            AnnotationEditorSheet(target: target, store: settings.annotations)
         }
+        .alert("无法添加标注", isPresented: Binding(
+            get: { model.annotationError != nil },
+            set: { if !$0 { model.annotationError = nil } })) {
+            Button("好") { model.annotationError = nil }
+        } message: { Text(model.annotationError ?? "") }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             Text("\(annotationHighlights.count)")

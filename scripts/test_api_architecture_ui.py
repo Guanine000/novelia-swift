@@ -709,6 +709,41 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["快捷暂停朗读"].waitForExistence(timeout: 5), "Tapping the highlighted sentence must resume")
   zeroExternalRequests(app)
  }
+ func testNativeNoteSafety() { checkNoteSafety(readium: false) }
+ func testReadiumNoteSafety() { checkNoteSafety(readium: true) }
+ func checkNoteSafety(readium: Bool) {
+  let app = openDownloadedNetworkBook(readium: readium, nativeCurl: !readium)
+  defer { app.terminate() }
+  let surface: XCUIElement = readium ? app.webViews.firstMatch : app
+  XCTAssertTrue(surface.waitForExistence(timeout: 20))
+  let point = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.27))
+  let count = app.staticTexts[readium ? "readium-annotation-count" : "native-annotation-count"].firstMatch
+  func select(_ title: String) {
+   point.press(forDuration: 1.2)
+   let action = app.descendants(matching: .any).matching(identifier: title).firstMatch
+   XCTAssertTrue(action.waitForExistence(timeout: 6)); action.tap()
+  }
+  select("添加笔记")
+  let field = app.textViews["笔记内容"].firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  field.tap(); field.typeText("discard")
+  app.buttons["取消"].firstMatch.tap()
+  app.alerts.buttons["放弃修改"].firstMatch.tap()
+  XCTAssertTrue(count.waitForExistence(timeout: 8))
+  XCTAssertEqual(count.label, "0")
+  select("添加笔记")
+  XCTAssertTrue(field.waitForExistence(timeout: 8))
+  field.tap(); field.typeText("keep-note")
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(count.waitForExistence(timeout: 8))
+  XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label != %@", count.identifier, "0")).firstMatch.waitForExistence(timeout: 8))
+  select("高亮")
+  select("添加笔记")
+  XCTAssertTrue(app.navigationBars["编辑标注"].waitForExistence(timeout: 8))
+  XCTAssertEqual(field.value as? String, "keep-note")
+  app.buttons["取消"].firstMatch.tap()
+  zeroExternalRequests(app)
+ }
  func testNativeAnnotationHighlight() {
   let app = openDownloadedNetworkBook(readium: false, nativeCurl: true); defer { app.terminate() }
   let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.27))

@@ -39,16 +39,33 @@ final class ReaderAnnotationStore: ObservableObject {
         records[id.uuidString].flatMap { $0.isDeleted ? nil : $0 }
     }
 
-    /// 新建标注。与已有标注范围重叠时，完全相同的范围更新原记录，其他重叠标注按最新操作替换。
-    @discardableResult
-    func add(bookKey: String, chapterIndex: Int, chapterID: String? = nil, resourceHref: String? = nil,
-             progression: Double? = nil, range: NSRange, quote: String, chapterText: String? = nil,
-             projectionIdentity: String, color: ReaderAnnotation.Color = .yellow,
-             note: String = "", now: Date = Date()) throws -> ReaderAnnotation {
+    /// 选区在打开面板时固定。预览不写文件，也不发出同步变更。
+    struct Draft: Identifiable {
+        let value: ReaderAnnotation
+        let editing: Bool
+        let conflicts: [ReaderAnnotation]
+        var id: UUID { value.id }
+
+        init(editing value: ReaderAnnotation) {
+            self.value = value
+            editing = true
+            conflicts = []
+        }
+
+        fileprivate init(new value: ReaderAnnotation, conflicts: [ReaderAnnotation]) {
+            self.value = value
+            editing = false
+            self.conflicts = conflicts
+        }
+    }
+
+    func prepare(bookKey: String, chapterIndex: Int, chapterID: String? = nil, resourceHref: String? = nil,
+                 progression: Double? = nil, range: NSRange, quote: String, chapterText: String? = nil,
+                 projectionIdentity: String, now: Date = Date()) throws -> Draft {
         guard ReaderAnnotation.isValidBookKey(bookKey),
               chapterIndex >= 0, range.location >= 0, range.length > 0,
               !quote.isEmpty, quote.utf16.count <= ReaderAnnotation.maxQuoteLength,
-              note.utf16.count <= ReaderAnnotation.maxNoteLength,
+              range.location <= Int.max - range.length,
               projectionIdentity.utf8.count <= 128
         else { throw ReaderAnnotationError.invalidSelection }
         if let chapterText {
@@ -69,48 +86,78 @@ final class ReaderAnnotationStore: ObservableObject {
             resourceHref: resourceHref, progression: progression,
             startUTF16: start, endUTF16: end,
             quote: quote, prefix: context.prefix, suffix: context.suffix,
-            projectionIdentity: projectionIdentity, color: color, note: note,
+            projectionIdentity: projectionIdentity, color: .yellow, note: "",
             createdAt: now, updatedAt: now
         )
-        var next = records
-        let existing = annotations(for: bookKey).filter { ReaderAnnotation.overlaps(candidate, $0) }
+        guard candidate.isValid else { throw ReaderAnnotationError.invalidSelection }
+        let existing = conflicts(for: candidate)
         if let same = existing.first(where: {
-            $0.startUTF16 == candidate.startUTF16 && $0.endUTF16 == candidate.endUTF16
-                && $0.chapterID == candidate.chapterID && $0.quote == candidate.quote
+            $0.range == candidate.range && $0.chapterID == candidate.chapterID && $0.quote == candidate.quote
         }) {
-            var updated = same
-            updated.color = color
-            updated.note = note
-            updated.updatedAt = now
-            next[same.id.uuidString] = updated
-            try save(next)
-            return updated
+            return Draft(editing: same)
         }
-        for item in existing {
-            guard var removed = next[item.id.uuidString] else { continue }
-            removed.deleted = true
-            removed.updatedAt = now
-            next[item.id.uuidString] = removed
+        return Draft(new: candidate, conflicts: existing)
+    }
+
+    private func conflicts(for candidate: ReaderAnnotation) -> [ReaderAnnotation] {
+        annotations(for: candidate.bookKey, chapter: candidate.chapterIndex)
+            .filter { ReaderAnnotation.overlaps(candidate, $0) }
+    }
+
+    /// 快捷高亮不传笔记，只有明确编辑时才允许把已有笔记清空。
+    @discardableResult
+    func add(bookKey: String, chapterIndex: Int, chapterID: String? = nil, resourceHref: String? = nil,
+             progression: Double? = nil, range: NSRange, quote: String, chapterText: String? = nil,
+             projectionIdentity: String, color: ReaderAnnotation.Color? = nil,
+             note: String? = nil, now: Date = Date()) throws -> ReaderAnnotation {
+        let draft = try prepare(bookKey: bookKey, chapterIndex: chapterIndex, chapterID: chapterID,
+                                resourceHref: resourceHref, progression: progression, range: range, quote: quote,
+                                chapterText: chapterText, projectionIdentity: projectionIdentity, now: now)
+        return try commit(draft, color: color ?? draft.value.color, note: note ?? draft.value.note, now: now)
+    }
+
+    /// 重新核对用户看到的完整记录，避免确认期间的同步修改或新重叠被覆盖。
+    @discardableResult
+    func commit(_ draft: Draft, color: ReaderAnnotation.Color, note: String,
+                replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
+        guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
+        var candidate = draft.value
+        if draft.editing {
+            guard annotation(id: candidate.id) == candidate else { throw ReaderAnnotationError.changed }
+            if candidate.color == color && candidate.note == note { return candidate }
+        } else {
+            guard draft.conflicts.isEmpty || replace else { throw ReaderAnnotationError.overlap }
+            guard records[candidate.id.uuidString] == nil, conflicts(for: candidate) == draft.conflicts else {
+                throw ReaderAnnotationError.changed
+            }
+            guard annotations(for: candidate.bookKey).count - draft.conflicts.count < Self.maxPerBook else {
+                throw ReaderAnnotationError.tooMany
+            }
         }
-        let liveCount = next.values.filter { $0.bookKey == bookKey && !$0.isDeleted }.count
-        guard liveCount < Self.maxPerBook else { throw ReaderAnnotationError.tooMany }
+        // 删除墓碑与新标注一次原子写入，写入失败时内存仍是原记录。
+        var next = records
+        for var item in draft.conflicts {
+            item.deleted = true
+            item.updatedAt = now
+            next[item.id.uuidString] = item
+        }
+        candidate.color = color
+        candidate.note = note
+        candidate.updatedAt = now
         next[candidate.id.uuidString] = candidate
         try save(next)
         return candidate
     }
 
+    func removeUnchanged(_ original: ReaderAnnotation) throws {
+        guard annotation(id: original.id) == original else { throw ReaderAnnotationError.changed }
+        try remove(original.id)
+    }
+
     func update(_ id: UUID, color: ReaderAnnotation.Color? = nil, note: String? = nil,
                 now: Date = Date()) throws {
-        guard var annotation = records[id.uuidString], !annotation.isDeleted else { return }
-        if let color { annotation.color = color }
-        if let note {
-            guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
-            annotation.note = note
-        }
-        annotation.updatedAt = now
-        var next = records
-        next[id.uuidString] = annotation
-        try save(next)
+        guard let value = annotation(id: id) else { throw ReaderAnnotationError.changed }
+        try commit(Draft(editing: value), color: color ?? value.color, note: note ?? value.note, now: now)
     }
 
     func remove(_ id: UUID, now: Date = Date()) throws {
@@ -143,10 +190,12 @@ final class ReaderAnnotationStore: ObservableObject {
 }
 
 enum ReaderAnnotationError: LocalizedError {
-    case invalidSelection, invalidNote, tooMany
+    case invalidSelection, invalidNote, tooMany, overlap, changed
 
     var errorDescription: String? {
         switch self {
+        case .overlap: "选区与已有标注重叠，请先确认要替换的内容。"
+        case .changed: "原标注已变更或被删除。请复制要保留的笔记，再重新打开标注。"
         case .invalidSelection: "无法保存这段标注，请重新选择正文。"
         case .invalidNote: "笔记过长，请缩短后重试。"
         case .tooMany: "本书的摘录与笔记数量已达上限。"

@@ -34,8 +34,12 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertEqual(first.prefix, "")
         XCTAssertEqual(first.suffix, "内容。第二段内容。")
 
-        let overlapping = try store.add(bookKey: "epub:a", chapterIndex: 0, range: NSRange(location: 1, length: 3),
+        let preview = try store.prepare(bookKey: "epub:a", chapterIndex: 0, range: NSRange(location: 1, length: 3),
                                         quote: "一段内", chapterText: text, projectionIdentity: "")
+        XCTAssertEqual(preview.conflicts, [first])
+        XCTAssertThrowsError(try store.commit(preview, color: .yellow, note: ""))
+        XCTAssertEqual(store.annotation(id: first.id), first)
+        let overlapping = try store.commit(preview, color: .yellow, note: "", replace: true)
         XCTAssertEqual(store.annotations(for: "epub:a").map(\.id), [overlapping.id])
         XCTAssertEqual(store.records[first.id.uuidString]?.isDeleted, true)
 
@@ -50,6 +54,68 @@ final class ReaderAnnotationTests: XCTestCase {
         _ = try store.add(bookKey: "epub:a", chapterIndex: 0, range: NSRange(location: 6, length: 3),
                           quote: "第二段", chapterText: text, projectionIdentity: "")
         XCTAssertEqual(store.annotations(for: "epub:a").count, 2)
+    }
+
+    func testDuplicateHighlightAndCancelledEditLeaveNoteUnchanged() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let range = NSRange(location: 0, length: 2)
+        let original = try store.add(bookKey: "txt:a", chapterIndex: 0, range: range, quote: "原文",
+                                     projectionIdentity: "", color: .pink, note: "保留这条")
+        let again = try store.add(bookKey: "txt:a", chapterIndex: 0, range: range, quote: "原文", projectionIdentity: "")
+        XCTAssertEqual(again, original)
+        let edit = try store.prepare(bookKey: "txt:a", chapterIndex: 0, range: range, quote: "原文", projectionIdentity: "")
+        XCTAssertTrue(edit.editing)
+        XCTAssertEqual(edit.value, original)
+        let other = try store.prepare(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 2, length: 1),
+                                      quote: "旁", projectionIdentity: "")
+        XCTAssertTrue(other.conflicts.isEmpty)
+        XCTAssertEqual(ReaderAnnotationStore(directory: directory).annotations(for: "txt:a"), [original])
+        try store.commit(edit, color: .blue, note: "")
+        XCTAssertEqual(store.annotation(id: original.id)?.note, "")
+    }
+
+    func testMultipleOverlapsRequireFreshConfirmation() throws {
+        let store = ReaderAnnotationStore()
+        let first = try store.add(bookKey: "txt:a", chapterIndex: 1, range: NSRange(location: 0, length: 2),
+                                  quote: "甲乙", projectionIdentity: "", note: "一")
+        let last = try store.add(bookKey: "txt:a", chapterIndex: 1, range: NSRange(location: 3, length: 2),
+                                 quote: "丁戊", projectionIdentity: "", note: "二")
+        func preview() throws -> ReaderAnnotationStore.Draft {
+            try store.prepare(bookKey: "txt:a", chapterIndex: 1, range: NSRange(location: 1, length: 3),
+                              quote: "乙丙丁", projectionIdentity: "")
+        }
+        let stale = try preview()
+        XCTAssertEqual(stale.conflicts, [first, last])
+        try store.update(last.id, note: "同步后")
+        let before = store.records
+        XCTAssertThrowsError(try store.commit(stale, color: .green, note: "新", replace: true))
+        XCTAssertThrowsError(try store.commit(.init(editing: last), color: .green, note: "过时"))
+        XCTAssertThrowsError(try store.removeUnchanged(last))
+        XCTAssertEqual(before, store.records)
+        let saved = try store.commit(preview(), color: .green, note: "新", replace: true)
+        XCTAssertEqual(store.annotations(for: "txt:a"), [saved])
+        XCTAssertEqual(store.records.values.filter(\.isDeleted).count, 2)
+        XCTAssertThrowsError(try store.commit(.init(editing: first), color: .yellow, note: "已删除"))
+    }
+
+    func testWriteFailureKeepsOldRecordsAndAllowsRetry() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let item = try store.add(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 0, length: 2),
+                                 quote: "甲乙", projectionIdentity: "", note: "原笔记")
+        let draft = try store.prepare(bookKey: "txt:a", chapterIndex: 0, range: NSRange(location: 1, length: 2),
+                                      quote: "乙丙", projectionIdentity: "")
+        let url = directory.appendingPathComponent("annotations.json")
+        let backup = directory.appendingPathComponent("old.json")
+        try FileManager.default.moveItem(at: url, to: backup)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try store.commit(draft, color: .blue, note: "新笔记", replace: true))
+        XCTAssertEqual(store.annotation(id: item.id), item)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: backup, to: url)
+        XCTAssertThrowsError(try store.commit(draft, color: .blue, note: String(repeating: "字", count: 4001), replace: true))
+        XCTAssertEqual(ReaderAnnotationStore(directory: directory).annotations(for: "txt:a"), [item])
+        let saved = try store.commit(draft, color: .blue, note: "新笔记", replace: true)
+        XCTAssertEqual(ReaderAnnotationStore(directory: directory).annotations(for: "txt:a"), [saved])
     }
 
     func testResolverUsesContextForRepeatedQuotes() {

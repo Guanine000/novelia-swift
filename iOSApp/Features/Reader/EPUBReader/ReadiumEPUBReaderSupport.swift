@@ -295,8 +295,7 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 保存当前选中文字。位置以章内纯文本 UTF-16 偏移与引文持久化，渲染时按引文重新定位。
-    func addAnnotation(selection: Selection, color: ReaderAnnotation.Color = .yellow,
-                       note: String = "", editAfter: Bool = false) {
+    func addAnnotation(selection: Selection, editAfter: Bool = false) {
         guard let bookKey = bookmarkKey, let publication else { return }
         let selected = selection.locator
         let index = navigationIndex?.resourceIndex(for: selected.href) ?? currentPageRange?.chapter ?? 0
@@ -313,34 +312,15 @@ extension ReadiumEPUBReaderModel {
                 return
             }
             do {
-                let annotation = try self.settings.annotations.add(
+                let draft = try self.settings.annotations.prepare(
                     bookKey: bookKey, chapterIndex: index, chapterID: self.webChapterID(index),
                     resourceHref: href, progression: Double(range.location) / Double(max(1, text.utf16.count)),
                     range: range, quote: (text as NSString).substring(with: range), chapterText: text,
-                    projectionIdentity: self.settings.projection.identity, color: color, note: note)
-                self.refreshAnnotationDecorations(force: true)
-                if editAfter { self.activeAnnotation = annotation }
+                    projectionIdentity: self.settings.projection.identity)
+                self.activeAnnotation = try annotationEditorTarget(draft, store: self.settings.annotations, edit: editAfter)
             } catch {
                 self.annotationError = error.localizedDescription
             }
-        }
-    }
-
-    func updateAnnotation(_ annotation: ReaderAnnotation, color: ReaderAnnotation.Color, note: String) {
-        do {
-            try settings.annotations.update(annotation.id, color: color, note: note)
-            refreshAnnotationDecorations(force: true)
-        } catch {
-            annotationError = error.localizedDescription
-        }
-    }
-
-    func deleteAnnotation(_ annotation: ReaderAnnotation) {
-        do {
-            try settings.annotations.remove(annotation.id)
-            refreshAnnotationDecorations(force: true)
-        } catch {
-            annotationError = error.localizedDescription
         }
     }
 
@@ -404,7 +384,7 @@ extension ReadiumEPUBReaderModel {
         navigator.observeDecorationInteractions(inGroup: group) { [weak self] event in
             guard let self, let id = UUID(uuidString: event.decoration.id) else { return }
             self.lastAnnotationDecorationTap = Date()
-            self.activeAnnotation = self.settings.annotations.annotation(id: id)
+            self.activeAnnotation = self.settings.annotations.annotation(id: id).map { .init(editing: $0) }
         }
     }
 
