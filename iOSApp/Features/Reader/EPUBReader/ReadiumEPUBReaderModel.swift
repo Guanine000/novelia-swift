@@ -565,21 +565,21 @@ final class ReadiumEPUBReaderModel: ObservableObject {
             preferences: preferences(),
             fontFamilyDeclarations: Self.importedFontDeclarations()
         )
-        // Readium 根据装饰 ID 比较变化，每种颜色/线型独立注册，换色后卷页预取也会刷新。
-        for color in ReaderAnnotation.Color.allCases {
-            for style in [ReaderAnnotation.MarkStyle.underline, .wavy] {
-                let key = "novelia-\(style.rawValue)-\(color.rawValue)"
-                let css: String
-                if style == .underline {
-                    css = "border-block-end: 2px solid \(color.lineCSS); box-sizing: border-box;"
-                } else {
-                    let tint = color.lineCSS.replacingOccurrences(of: "#", with: "%23")
-                    let wave = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 2 Q2 0 4 2 T8 2' stroke='\(tint)' stroke-width='1.6' fill='none'/%3E%3C/svg%3E"
-                    css = "background: url(\"\(wave)\") repeat-x left bottom;"
-                }
-                config.decorationTemplates[.init(rawValue: key)] = HTMLDecorationTemplate(
-                    layout: .boxes, element: "<span class='\(key)'></span>", stylesheet: ".\(key) { \(css) }")
+        // 模板只区分线型。每条装饰在渲染时取自己的经过校验的 RGB，选新色无需重建导航器。
+        for style in [ReaderAnnotation.MarkStyle.underline, .wavy] {
+            let key = "novelia-\(style.rawValue)"
+            let css: String
+            if style == .underline {
+                css = "border-block-end: 2px solid var(--ink); box-sizing: border-box;"
+            } else {
+                let wave = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 2 Q2 0 4 2 T8 2' stroke='black' stroke-width='1.6' fill='none'/%3E%3C/svg%3E"
+                css = "background-color: var(--ink); -webkit-mask: url(\"\(wave)\") repeat-x left bottom;"
             }
+            config.decorationTemplates[.init(rawValue: key)] = HTMLDecorationTemplate(
+                layout: .boxes, element: { decoration in
+                    let hex = ReaderAnnotation.normalizedHex(decoration.style.config?.base as? String) ?? "E9AD00"
+                    return "<span class='\(key)' style='--ink:#\(hex)'></span>"
+                }, stylesheet: ".\(key) { \(css) }")
         }
         config.decorationTemplates["novelia-search"] = HTMLDecorationTemplate(
             layout: .boxes, element: "<span class='novelia-search-current'></span>",

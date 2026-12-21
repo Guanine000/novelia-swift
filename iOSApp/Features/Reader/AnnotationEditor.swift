@@ -14,7 +14,7 @@ func annotationEditorTarget(_ draft: ReaderAnnotationStore.Draft, store: ReaderA
                             edit: Bool, quick: Bool = false) throws -> AnnotationPresentation? {
     if edit || !draft.conflicts.isEmpty || store.drafts.matching(draft) != nil
         || (!draft.editing && draft.value.style == .noteOnly) { return .init(draft: draft, quick: quick) }
-    try store.commit(draft, color: draft.value.color, note: draft.value.note)
+    try store.commit(draft, color: draft.value.color, note: draft.value.note, customHex: draft.value.customColorHex)
     return nil
 }
 
@@ -25,6 +25,8 @@ struct AnnotationEditorSheet: View {
     @State private var style: ReaderAnnotation.MarkStyle
     @State private var quick: Bool
     @State private var color: ReaderAnnotation.Color
+    @State private var customHex: String?
+    @State private var favoriteColors: [String]
     @State private var note: String
     @State private var prompt: Prompt?
     @Environment(\.scenePhase) private var scenePhase
@@ -48,11 +50,13 @@ struct AnnotationEditorSheet: View {
         _quick = State(initialValue: quick && saved == nil && target.conflicts.isEmpty)
         _style = State(initialValue: saved?.style ?? target.value.style)
         _color = State(initialValue: saved?.color ?? target.value.color)
+        _customHex = State(initialValue: saved == nil ? target.value.customColorHex : saved?.customColorHex)
+        _favoriteColors = State(initialValue: store.favoriteColors)
         _note = State(initialValue: saved?.note ?? target.value.note)
         _draftStatus = State(initialValue: saved == nil ? "" : "已恢复本机草稿")
     }
 
-    private var dirty: Bool { note != target.value.note || color != target.value.color || style != target.value.style }
+    private var dirty: Bool { note != target.value.note || customHex != target.value.customColorHex || color != target.value.color || style != target.value.style }
 
     var body: some View {
         CompatNavigationStack {
@@ -76,7 +80,7 @@ struct AnnotationEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { controls }
         }
-        .compatPresentationDetents(quick ? .height(384) : .large)
+        .compatPresentationDetents(quick ? .height(paletteHeight) : .large)
         .onValueChange(of: style) { _, _ in schedule() }
         .interactiveDismissDisabled(dirty)
         .fullScreenCover(isPresented: $fullScreen) {
@@ -97,6 +101,7 @@ struct AnnotationEditorSheet: View {
             .onValueChange(of: scenePhase) { _, phase in if phase != .active { _ = flush() } }
         }
         .onValueChange(of: scenePhase) { _, phase in if phase != .active { _ = flush() } }
+        .onValueChange(of: customHex) { _, _ in schedule() }
         .onValueChange(of: color) { _, _ in schedule() }
         .onDisappear { if !closing { _ = flush() } }
         .alert(item: $prompt) { action in
@@ -125,7 +130,7 @@ struct AnnotationEditorSheet: View {
             Section {
                 Button { expanded.toggle() } label: {
                     HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2).fill(color.swiftUIColor).frame(width: 3)
+                        RoundedRectangle(cornerRadius: 2).fill(selectedTint).frame(width: 3)
                         Text(target.value.quote).font(.subheadline).foregroundColor(Color.primary)
                             .lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,7 +144,7 @@ struct AnnotationEditorSheet: View {
                 Section {
                     ForEach(target.conflicts) { item in
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(item.color.title, systemImage: "highlighter")
+                            Label(item.customColorHex.map { "#" + $0 } ?? item.color.title, systemImage: "highlighter")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(item.quote)
                             if !item.note.isEmpty {
@@ -181,14 +186,62 @@ struct AnnotationEditorSheet: View {
         }
     }
 
+    private var paletteHeight: CGFloat {
+        // 编辑已有标注时底部还有删除工具栏，新增标注不为它留空。
+        322 + (target.editing ? 48 : 0) + (customHex == nil ? 0 : 52)
+            + (favoriteColors.isEmpty ? 0 : 52) + (style == .noteOnly ? 36 : 0)
+    }
+
+    private var selectedTint: Color { customHex.map(AppThemeColor.color(fromHex:)) ?? color.swiftUIColor }
+
+    @ViewBuilder private var customPalette: some View {
+        if let hex = customHex {
+            HStack(spacing: 12) {
+                ColorPicker("自定义颜色", selection: Binding(
+                    get: { selectedTint },
+                    set: { customHex = AppThemeColor.hex(from: $0) }
+                ), supportsOpacity: false).labelsHidden().accessibilityLabel("自定义颜色")
+                Text("#" + hex).font(.system(.subheadline, design: .monospaced))
+                Spacer()
+                let saved = favoriteColors.contains(hex)
+                Button {
+                    store.toggleFavorite(hex)
+                    favoriteColors = store.favoriteColors
+                } label: {
+                    Label(saved ? "已收藏" : "收藏此颜色", systemImage: saved ? "star.fill" : "star")
+                        .font(.subheadline).frame(minHeight: 44)
+                }.buttonStyle(.borderless)
+                .accessibilityLabel(saved ? "取消收藏此颜色" : "收藏此颜色")
+            }.padding(.horizontal, 10).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        }
+        if !favoriteColors.isEmpty {
+            HStack(spacing: 8) {
+                Text("收藏").font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(favoriteColors, id: \.self) { hex in
+                            Button { customHex = hex } label: {
+                                Circle().fill(AppThemeColor.color(fromHex: hex)).frame(width: 26, height: 26)
+                                    .overlay(Circle().stroke(Color.secondary.opacity(0.3)))
+                                    .padding(3).overlay(Circle().stroke(customHex == hex ? Color.primary : .clear, lineWidth: 1.5))
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel("收藏颜色 #" + hex)
+                                .accessibilityAddTraits(customHex == hex ? .isSelected : [])
+                        }
+                    }
+                }.frame(height: 44)
+            }
+        }
+    }
+
     private var palette: some View {
         VStack(spacing: 8) {
             HStack(spacing: 2) {
                 ForEach(ReaderAnnotation.Color.allCases, id: \.self) { value in
-                    Button { color = value } label: {
+                    Button { customHex = nil; color = value } label: {
                         Circle().fill(value.swiftUIColor).frame(width: 28, height: 28)
                             .overlay {
-                                if color == value {
+                                if customHex == nil && color == value {
                                     Image(systemName: "checkmark").font(.caption.bold())
                                         .foregroundColor(value == .yellow ? .black : .white)
                                 }
@@ -196,9 +249,18 @@ struct AnnotationEditorSheet: View {
                             .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityLabel(value.title)
-                    .accessibilityAddTraits(value == color ? .isSelected : [])
+                    .accessibilityAddTraits(customHex == nil && value == color ? .isSelected : [])
                 }
+                Button { customHex = customHex ?? store.lastCustomHex } label: {
+                    Image(systemName: "eyedropper").font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primary).frame(width: 26, height: 26)
+                        .background(Circle().stroke(AngularGradient(colors: [.red, .yellow, .green, .blue, .purple, .red], center: .center), lineWidth: 3))
+                        .padding(5).overlay(Circle().stroke(customHex == nil ? Color.clear : .primary, lineWidth: 1.5))
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("自定义标记颜色")
+                    .accessibilityAddTraits(customHex == nil ? [] : .isSelected)
             }
+            customPalette
             HStack(spacing: 4) {
                 ForEach(ReaderAnnotation.MarkStyle.allCases, id: \.self) { value in
                     Button {
@@ -212,8 +274,8 @@ struct AnnotationEditorSheet: View {
                                 Text("Aa").font(.body.weight(.medium)).frame(width: 32, height: 22)
                                     .background {
                                         let path = Path(value.annotationPath(in: CGRect(x: 0, y: 0, width: 32, height: 22), vertical: false))
-                                        if value == .highlight { path.fill(color.swiftUIColor.opacity(0.42)) }
-                                        else { path.stroke(color.swiftUIColor, lineWidth: 1.6) }
+                                        if value == .highlight { path.fill(selectedTint.opacity(0.42)) }
+                                        else { path.stroke(selectedTint, lineWidth: 1.6) }
                                     }
                             }
                             Text(value.title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
@@ -298,7 +360,7 @@ struct AnnotationEditorSheet: View {
         pending?.cancel()
         guard !closing else { return true }
         do {
-            try store.drafts.save(target, note: note, color: color, style: style)
+            try store.drafts.save(target, note: note, color: color, style: style, customHex: customHex)
             draftFailed = false
             draftStatus = dirty ? "草稿已存本机" : ""
             return true
@@ -324,13 +386,20 @@ struct AnnotationEditorSheet: View {
     private func persist(replace: Bool = false, delete: Bool = false) {
         do {
             if delete { try store.removeUnchanged(target.value) }
-            else { try store.commit(target, color: color, note: note, style: style, replace: replace) }
+            else { try store.commit(target, color: color, note: note, style: style, customHex: customHex, replace: replace) }
             discard()
         } catch {
             _ = flush()
             prompt = .failure(error.localizedDescription)
         }
     }
+}
+
+extension ReaderAnnotation {
+    var markTint: SwiftUI.Color {
+        customColorHex.map(AppThemeColor.color(fromHex:)) ?? color.swiftUIColor
+    }
+    var markUIColor: UIColor { customColorHex == nil ? color.uiColor : UIColor(markTint) }
 }
 
 extension ReaderAnnotation.Color {

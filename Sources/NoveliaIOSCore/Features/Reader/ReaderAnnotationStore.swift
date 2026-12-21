@@ -20,6 +20,24 @@ final class ReaderAnnotationStore: ObservableObject {
 
     private let preferences: UserDefaults?
 
+    var lastCustomHex: String {
+        ReaderAnnotation.normalizedHex(preferences?.string(forKey: SettingsKey.annotationCustomColorHex)) ?? "559775"
+    }
+
+    var favoriteColors: [String] {
+        var seen = Set<String>()
+        return (preferences?.stringArray(forKey: SettingsKey.annotationFavoriteColors) ?? [])
+            .compactMap(ReaderAnnotation.normalizedHex).filter { seen.insert($0).inserted }
+    }
+
+    func toggleFavorite(_ raw: String) {
+        guard let hex = ReaderAnnotation.normalizedHex(raw) else { return }
+        var favorites = favoriteColors
+        if let index = favorites.firstIndex(of: hex) { favorites.remove(at: index) }
+        else { favorites.insert(hex, at: 0) }
+        preferences?.set(favorites, forKey: SettingsKey.annotationFavoriteColors)
+    }
+
     init(directory: URL? = nil, preferences: UserDefaults? = nil) {
         self.preferences = preferences
         drafts = AnnotationDraftLibrary(directory: directory?.appendingPathComponent("Drafts", isDirectory: true))
@@ -97,6 +115,8 @@ final class ReaderAnnotationStore: ObservableObject {
         )
         if let name = preferences?.string(forKey: SettingsKey.annotationColor), let color = ReaderAnnotation.Color(rawValue: name) {
             candidate.color = color
+        } else if preferences?.string(forKey: SettingsKey.annotationColor) == "custom" {
+            candidate.customColorHex = lastCustomHex
         }
         if let name = preferences?.string(forKey: SettingsKey.annotationStyle), let style = ReaderAnnotation.MarkStyle(rawValue: name), style != .highlight {
             candidate.markStyle = style
@@ -125,13 +145,13 @@ final class ReaderAnnotationStore: ObservableObject {
         let draft = try prepare(bookKey: bookKey, chapterIndex: chapterIndex, chapterID: chapterID,
                                 resourceHref: resourceHref, progression: progression, range: range, quote: quote,
                                 chapterText: chapterText, projectionIdentity: projectionIdentity, now: now)
-        return try commit(draft, color: color ?? draft.value.color, note: note ?? draft.value.note, now: now)
+        return try commit(draft, color: color ?? draft.value.color, note: note ?? draft.value.note, customHex: color == nil ? draft.value.customColorHex : nil, now: now)
     }
 
     /// 重新核对用户看到的完整记录，避免确认期间的同步修改或新重叠被覆盖。
     @discardableResult
     func commit(_ draft: Draft, color: ReaderAnnotation.Color, note: String,
-                style: ReaderAnnotation.MarkStyle? = nil, replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
+                style: ReaderAnnotation.MarkStyle? = nil, customHex: String? = nil, replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
         guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
         guard draft.value.isValid, !draft.value.isDeleted,
               !draft.editing || draft.conflicts.isEmpty else { throw ReaderAnnotationError.invalidSelection }
@@ -139,10 +159,12 @@ final class ReaderAnnotationStore: ObservableObject {
         guard chosen != .noteOnly || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ReaderAnnotationError.emptyNote
         }
+        let hex = ReaderAnnotation.normalizedHex(customHex)
+        guard customHex == nil || hex != nil else { throw ReaderAnnotationError.invalidSelection }
         var candidate = draft.value
         if draft.editing {
             guard annotation(id: candidate.id) == candidate else { throw ReaderAnnotationError.changed }
-            if candidate.color == color && candidate.note == note && candidate.style == chosen { return candidate }
+            if candidate.color == color && candidate.customColorHex == hex && candidate.note == note && candidate.style == chosen { return candidate }
         } else {
             guard draft.conflicts.isEmpty || replace else { throw ReaderAnnotationError.overlap }
             guard records[candidate.id.uuidString] == nil, conflicts(for: candidate) == draft.conflicts else {
@@ -160,14 +182,16 @@ final class ReaderAnnotationStore: ObservableObject {
             next[item.id.uuidString] = item
         }
         candidate.color = color
+        candidate.customColorHex = hex
         candidate.markStyle = chosen == .highlight ? nil : chosen
         candidate.note = note
         candidate.updatedAt = now
         next[candidate.id.uuidString] = candidate
         try save(next)
         // 只有成功创建或主动调整样式时才记忆，单纯修改旧笔记不影响下一次选择。
-        if !draft.editing || color != draft.value.color || chosen != draft.value.style {
-            preferences?.set(color.rawValue, forKey: SettingsKey.annotationColor)
+        if !draft.editing || color != draft.value.color || hex != draft.value.customColorHex || chosen != draft.value.style {
+            if let hex { preferences?.set(hex, forKey: SettingsKey.annotationCustomColorHex) }
+            preferences?.set(hex == nil ? color.rawValue : "custom", forKey: SettingsKey.annotationColor)
             preferences?.set(chosen.rawValue, forKey: SettingsKey.annotationStyle)
         }
         return candidate
@@ -181,7 +205,7 @@ final class ReaderAnnotationStore: ObservableObject {
     func update(_ id: UUID, color: ReaderAnnotation.Color? = nil, note: String? = nil,
                 now: Date = Date()) throws {
         guard let value = annotation(id: id) else { throw ReaderAnnotationError.changed }
-        try commit(Draft(editing: value), color: color ?? value.color, note: note ?? value.note, now: now)
+        try commit(Draft(editing: value), color: color ?? value.color, note: note ?? value.note, customHex: color == nil ? value.customColorHex : nil, now: now)
     }
 
     func remove(_ id: UUID, now: Date = Date()) throws {
@@ -238,6 +262,7 @@ final class AnnotationDraftLibrary: ObservableObject {
         let color: ReaderAnnotation.Color
         let modified: Date
         var style: ReaderAnnotation.MarkStyle? = nil
+        var customColorHex: String? = nil
         var id: UUID { target.id }
     }
 
@@ -275,14 +300,15 @@ final class AnnotationDraftLibrary: ObservableObject {
     }
 
     func save(_ target: ReaderAnnotationStore.Draft, note: String, color: ReaderAnnotation.Color,
-              style: ReaderAnnotation.MarkStyle? = nil) throws {
+              style: ReaderAnnotation.MarkStyle? = nil, customHex: String? = nil) throws {
+        let hex = ReaderAnnotation.normalizedHex(customHex)
         let chosen = style ?? target.value.style
-        if note == target.value.note && color == target.value.color && chosen == target.value.style {
+        if note == target.value.note && color == target.value.color && hex == target.value.customColorHex && chosen == target.value.style {
             try discard(target.id)
             return
         }
-        if let saved = entries[target.id], saved.note == note, saved.color == color, saved.style == chosen, saved.target == target { return }
-        let item = Entry(target: target, note: note, color: color, modified: Date(), style: chosen)
+        if let saved = entries[target.id], saved.note == note, saved.color == color, saved.customColorHex == hex, saved.style == chosen, saved.target == target { return }
+        let item = Entry(target: target, note: note, color: color, modified: Date(), style: chosen, customColorHex: hex)
         if let directory {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(item).write(to: directory.appendingPathComponent(item.id.uuidString + ".json"), options: .atomic)

@@ -209,11 +209,15 @@ extension ReadiumEPUBReaderModel {
 
     /// 一章的纯文本：TXT 取生成的章节，EPUB 读取资源 HTML。
     func chapterPlainText(_ index: Int) async throws -> String {
-        if let source = textBook?.source { return BookTextSearch.plainText(html: try await source.chapterHTML(at: index)) }
+        BookTextSearch.plainText(html: try await chapterMarkup(index))
+    }
+
+    private func chapterMarkup(_ index: Int) async throws -> String {
+        if let source = textBook?.source { return try await source.chapterHTML(at: index) }
         guard let publication, publication.readingOrder.indices.contains(index),
               let resource = publication.get(publication.readingOrder[index]),
               case .success(let html) = await resource.read().asString() else { throw CancellationError() }
-        return BookTextSearch.plainText(html: html)
+        return html
     }
 
     func rememberReadingPoint() { if readingReturnPoint == nil { readingReturnPoint = locator } }
@@ -299,7 +303,14 @@ extension ReadiumEPUBReaderModel {
         guard let bookKey = bookmarkKey, let publication else { return }
         let selected = selection.locator
         let index = navigationIndex?.resourceIndex(for: selected.href) ?? currentPageRange?.chapter ?? 0
-        let quote = (selected.text.highlight ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var quote = (selected.text.highlight ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+#if DEBUG
+        // 独立验证 App 固定跨段选区，避免模拟器拖动系统选柄时受字号和屏幕尺寸干扰。
+        if Bundle.main.bundleIdentifier == "cc.novelia.ios.architecture-validation",
+           ProcessInfo.processInfo.arguments.contains("-architectureParagraphMark") {
+            quote = "远处的灯塔刚刚熄灭，潮水沿着石阶慢慢退去。邮差推着自行车穿过老街，在第一家开门的面包店前停下。他把信放在窗台上。收信人是个从来没有来过这里的旅客。那封信的背面画了一张地图"
+        }
+#endif
         guard !quote.isEmpty, publication.readingOrder.indices.contains(index) else { return }
         let progression = selected.locations.progression ?? 0
         let href = selected.href.string
@@ -360,35 +371,39 @@ extension ReadiumEPUBReaderModel {
     func annotationDecorations(chapter index: Int) async -> [Decoration] {
         guard let bookKey = bookmarkKey, let publication, publication.readingOrder.indices.contains(index) else { return [] }
         let annotations = settings.annotations.annotations(for: bookKey, chapter: index)
-        guard !annotations.isEmpty,
-              let text = try? await chapterPlainText(index),
+        guard !annotations.isEmpty, let html = try? await chapterMarkup(index),
               let base = await publication.locate(publication.readingOrder[index]) else { return [] }
-        let source = text as NSString
-        return annotations.compactMap { annotation -> Decoration? in
-            guard let range = ReaderAnnotationResolver.resolve(annotation, in: text),
-                  NSMaxRange(range) <= source.length else { return nil }
-            let start = max(0, range.location - 80)
-            let end = min(source.length, NSMaxRange(range) + 80)
-            let target = base.copy(locations: { $0.progression = annotation.progression }, text: {
-                $0.before = source.substring(with: NSRange(location: start, length: range.location - start))
-                $0.highlight = source.substring(with: range)
-                $0.after = source.substring(with: NSRange(location: NSMaxRange(range),
-                                                          length: end - NSMaxRange(range)))
-            })
+        let projection = BookTextSearch.AnnotationText(html: html)
+        let source = projection.text as NSString
+        var decorations: [Decoration] = []
+        for annotation in annotations {
+            guard let selection = ReaderAnnotationResolver.resolve(annotation, in: projection.text) else { continue }
             let style: Decoration.Style
             switch annotation.style {
-            case .noteOnly: return nil
-            case .highlight: style = .highlight(tint: annotation.color.uiColor)
+            case .noteOnly: continue
+            case .highlight: style = .highlight(tint: annotation.markUIColor)
             case .underline, .wavy:
-                style = .init(id: .init(rawValue: "novelia-\(annotation.style.rawValue)-\(annotation.color.rawValue)"))
+                let css = ReaderAnnotation.normalizedHex(annotation.customColorHex).map { "#" + $0 } ?? annotation.color.lineCSS
+                style = .init(id: .init(rawValue: "novelia-\(annotation.style.rawValue)"), config: css)
             }
-            return Decoration(id: annotation.id.uuidString, locator: target, style: style)
+            // 每段独立定位，命中任一片段都回到同一条摘录，避免整段框覆盖换行文字。
+            for range in projection.segments(in: selection) {
+                let start = max(0, range.location - 80)
+                let end = min(source.length, NSMaxRange(range) + 80)
+                let target = base.copy(locations: { $0.progression = Double(range.location) / Double(max(1, source.length)) }, text: {
+                    $0.before = source.substring(with: NSRange(location: start, length: range.location - start))
+                    $0.highlight = source.substring(with: range)
+                    $0.after = source.substring(with: NSRange(location: NSMaxRange(range), length: end - NSMaxRange(range)))
+                })
+                decorations.append(Decoration(id: "\(annotation.id.uuidString):\(range.location)", locator: target, style: style))
+            }
         }
+        return decorations
     }
 
     func observeAnnotationInteractions(in group: String, of navigator: EPUBNavigatorViewController) {
         navigator.observeDecorationInteractions(inGroup: group) { [weak self] event in
-            guard let self, let id = UUID(uuidString: event.decoration.id) else { return }
+            guard let self, let id = UUID(uuidString: String(event.decoration.id.prefix(36))) else { return }
             self.lastAnnotationDecorationTap = Date()
             self.activeAnnotation = self.settings.annotations.annotation(id: id).map { .init(draft: .init(editing: $0), quick: true) }
         }

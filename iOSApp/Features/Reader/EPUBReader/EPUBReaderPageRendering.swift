@@ -254,7 +254,7 @@ extension EPUBReaderModel {
                 let offsetX = leafOriginX(for: leaf, spineIndex: spineIndex)
                 for rect in pageBook.selectionRects(for: range, on: pageID(spineIndex, pageIndex + leaf)) {
                     result.append(.init(rect: rect.offsetBy(dx: offsetX, dy: 0),
-                                        color: annotation.color, style: annotation.style,
+                                        color: annotation.markUIColor, style: annotation.style,
                                         vertical: pageBook.writingMode(spineIndex: spineIndex) == .verticalRTL))
                 }
             }
@@ -376,7 +376,7 @@ extension EPUBReaderModel {
         for annotation in annotations {
             guard annotation.style != .noteOnly, let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }
             next.append(contentsOf: selectionRects(for: range).map {
-                AnnotationHighlight(id: annotation.id, rect: $0, color: annotation.color, style: annotation.style,
+                AnnotationHighlight(id: annotation.id, rect: $0, color: annotation.markUIColor, style: annotation.style,
                                     vertical: pageBook.writingMode(spineIndex: location.spineIndex) == .verticalRTL)
             })
         }

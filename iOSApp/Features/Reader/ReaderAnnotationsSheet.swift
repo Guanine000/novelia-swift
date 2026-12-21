@@ -99,7 +99,7 @@ struct ReaderAnnotationsSheet: View {
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(annotation.color.swiftUIColor)
+                    .fill(annotation.markTint)
                     .frame(width: 3)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(annotation.quote)
@@ -264,7 +264,7 @@ struct ReaderAnnotationsDrawerPane: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(annotation.color.swiftUIColor.opacity(annotation.style == .highlight ? (palette.isDark ? 0.22 : 0.18) : 0),
+                    .background(annotation.markTint.opacity(annotation.style == .highlight ? (palette.isDark ? 0.22 : 0.18) : 0),
                                 in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall))
                 if !annotation.note.isEmpty {
                     Text("笔记：\(annotation.note)")

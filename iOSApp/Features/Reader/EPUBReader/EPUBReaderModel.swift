@@ -39,7 +39,7 @@ final class EPUBReaderModel: ObservableObject {
     struct AnnotationHighlight: Identifiable, Equatable {
         let id: UUID
         let rect: CGRect
-        let color: ReaderAnnotation.Color
+        let color: UIColor
         let style: ReaderAnnotation.MarkStyle
         let vertical: Bool
     }

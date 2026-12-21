@@ -841,9 +841,9 @@ private struct EPUBReaderPageSurface: View, Equatable {
                 for mark in annotationHighlights {
                     let path = Path(mark.style.annotationPath(in: mark.rect, vertical: mark.vertical))
                     if mark.style == .highlight {
-                        context.fill(path, with: .color(mark.color.swiftUIColor.opacity(0.35)))
+                        context.fill(path, with: .color(Color(uiColor: mark.color).opacity(0.35)))
                     } else {
-                        context.stroke(path, with: .color(mark.color.swiftUIColor), lineWidth: 1.6)
+                        context.stroke(path, with: .color(Color(uiColor: mark.color)), lineWidth: 1.6)
                     }
                 }
             }

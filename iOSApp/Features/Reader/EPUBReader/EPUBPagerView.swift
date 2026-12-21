@@ -28,7 +28,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     /// 仿真卷页的纸面是位图快照，标注必须画进纸面才能随卷页一起移动。
     struct PageHighlight: Equatable {
         let rect: CGRect
-        let color: ReaderAnnotation.Color
+        let color: UIColor
         let style: ReaderAnnotation.MarkStyle
         let vertical: Bool
     }
@@ -1003,10 +1003,10 @@ final class EPUBPagerContainer: UIViewController {
                 let rect = highlight.rect.offsetBy(dx: x, dy: y)
                 let path = UIBezierPath(cgPath: highlight.style.annotationPath(in: rect, vertical: highlight.vertical))
                 if highlight.style == .highlight {
-                    highlight.color.uiColor.withAlphaComponent(0.35).setFill()
+                    highlight.color.withAlphaComponent(0.35).setFill()
                     path.fill()
                 } else {
-                    highlight.color.uiColor.setStroke()
+                    highlight.color.setStroke()
                     path.lineWidth = 1.6
                     path.stroke()
                 }

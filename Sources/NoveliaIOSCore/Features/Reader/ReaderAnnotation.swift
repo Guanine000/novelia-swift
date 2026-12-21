@@ -63,6 +63,14 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
     var deleted: Bool?
     /// 旧索引、草稿和 WebDAV 记录没有样式字段，继续按原有底色高亮展示。
     var markStyle: MarkStyle? = nil
+    // 保留原有五色枚举作为旧客户端的回退值，精确 RGB 独立随标注同步。
+    var customColorHex: String? = nil
+    static func normalizedHex(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let hex = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+        guard hex.utf8.count == 6, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return hex.uppercased()
+    }
     var style: MarkStyle { markStyle ?? .highlight }
 
     var isDeleted: Bool { deleted == true }
@@ -76,6 +84,7 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
 
     var isValid: Bool {
         guard Self.isValidBookKey(bookKey), chapterIndex >= 0,
+              customColorHex == nil || Self.normalizedHex(customColorHex) != nil,
               (chapterID?.count ?? 0) <= 1_000, (resourceHref?.utf8.count ?? 0) <= 2_048,
               startUTF16 >= 0, endUTF16 > startUTF16,
               !quote.isEmpty, quote.utf16.count <= Self.maxQuoteLength,
@@ -198,6 +207,7 @@ enum LibraryGlobalSearch {
         let quote: String
         let note: String
         let color: ReaderAnnotation.Color
+        let customColorHex: String?
         let updatedAt: Date
     }
 
@@ -232,7 +242,7 @@ enum LibraryGlobalSearch {
                     chapterIndex: item.chapterIndex,
                     quote: item.quote,
                     note: item.note,
-                    color: item.color,
+                    color: item.color, customColorHex: item.customColorHex,
                     updatedAt: item.updatedAt
                 )
             }

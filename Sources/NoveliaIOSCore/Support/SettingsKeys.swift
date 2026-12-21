@@ -5,6 +5,8 @@ import Foundation
 /// 仅供单个存储使用的键（阅读背景、标签屏蔽、收藏与历史缓存、
 /// TXT 规则、EPUB 阅读器样式）仍由对应存储内部管理。
 enum SettingsKey {
+    static let annotationCustomColorHex = "reader.annotation.lastCustomColorHex"
+    static let annotationFavoriteColors = "reader.annotation.favoriteColors"
     static let annotationColor = "reader.annotation.lastColor"
     static let annotationStyle = "reader.annotation.lastStyle"
     static let readerFontSize = "readerFontSize"

@@ -19,12 +19,67 @@ enum BookTextSearch {
     static let maxHits = 500
     private static let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]
 
+    /// Readium 的 DOM Range 包含完整段落时，段落外框会吞掉各行矩形。
+    /// 只在渲染前拆段，保留搜索、同步和历史标注使用的连续 UTF-16 坐标。
+    struct AnnotationText {
+        let text: String
+        let paragraphs: [NSRange]
+
+        init(html: String) {
+            let marker = UUID().uuidString
+            let cleaned = BookTextSearch.cleanedHTML(html)
+            let separated = cleaned.replacingOccurrences(
+                of: #"(?i)</?(?:p|div|li|h[1-6]|br|hr|section|article|blockquote|pre|tr|td|th|figure|figcaption)\b[^>]*>"#,
+                with: marker, options: .regularExpression)
+            let body = BookTextSearch.strippedText(separated)
+            var offset = 0
+            var ranges: [NSRange] = []
+            let parts = body.components(separatedBy: marker)
+            for part in parts where !part.isEmpty {
+                let length = part.utf16.count
+                ranges.append(NSRange(location: offset, length: length))
+                offset += length
+            }
+            text = parts.joined()
+            paragraphs = ranges
+        }
+
+        func segments(in selection: NSRange) -> [NSRange] {
+            let source = text as NSString
+            let ink = CharacterSet.whitespacesAndNewlines.inverted
+            var start = 0, end = paragraphs.count
+            while start < end {
+                let middle = (start + end) / 2
+                if NSMaxRange(paragraphs[middle]) <= selection.location { start = middle + 1 }
+                else { end = middle }
+            }
+            var result: [NSRange] = []
+            for paragraph in paragraphs.dropFirst(start) {
+                if paragraph.location >= NSMaxRange(selection) { break }
+                let part = NSIntersectionRange(selection, paragraph)
+                let first = source.rangeOfCharacter(from: ink, options: [], range: part)
+                guard first.location != NSNotFound else { continue }
+                let last = source.rangeOfCharacter(from: ink, options: .backwards, range: part)
+                result.append(NSRange(location: first.location, length: NSMaxRange(last) - first.location))
+            }
+            return result
+        }
+    }
+
     static func plainText(html: String) -> String {
+        strippedText(cleanedHTML(html))
+    }
+
+    private static func cleanedHTML(_ html: String) -> String {
         var text = html.replacingOccurrences(of: #">\s+<"#, with: "><", options: .regularExpression)
-        for pattern in [#"(?is)<head\b.*?</head\s*>"#, #"(?is)<(script|style)\b.*?</\1\s*>"#, #"(?s)<!--.*?-->"#, #"<[^>]*>"#] {
+        for pattern in [#"(?is)<head\b.*?</head\s*>"#, #"(?is)<(script|style)\b.*?</\1\s*>"#, #"(?s)<!--.*?-->"#] {
             text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        return decodeEntities(text)
+        return text
+    }
+
+    private static func strippedText(_ html: String) -> String {
+        decodeEntities(html.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression))
     }
 
     /// 实体解码为单个字符，与 `textLength` 的计数一致；无法识别的实体用占位字符。字数统计（`BookWordCount`）共用。

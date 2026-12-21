@@ -339,7 +339,8 @@ private enum ArchitectureWebEPUBFixture {
         try await add("nav.xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol>\(links)</ol></nav></body></html>")
         // 测试分卷必须有不同正文，否则相同字节会触发书库的重复导入保护。
         let volume = ProcessInfo.processInfo.arguments.contains("-architectureBatchIntake") ? UUID().uuidString : ""
-        let text = volume + String(repeating: "这是替代服务提供的阅读正文，章节获取不经过真实服务器。", count: 50)
+        let multi = ProcessInfo.processInfo.arguments.contains("-architectureParagraphMark")
+        let text = multi ? "清晨，海边的雾还没散。远处的灯塔刚刚熄灭，潮水沿着石阶慢慢退去。</p><p>邮差推着自行车穿过老街，在第一家开门的面包店前停下。他把信放在窗台上。</p><p>收信人是个从来没有来过这里的旅客。</p><p>那封信的背面画了一张地图，蓝色的细线一路延伸到山谷深处。</p><p>他看了看表，转身往回走。" : volume + String(repeating: "这是替代服务提供的阅读正文，章节获取不经过真实服务器。", count: 50)
         for index in 1...count {
             let title = title(index)
             try await add("Text/episode\(index).xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>\(title)</title></head><body><h1>\(title)</h1><p>\(text)</p></body></html>")

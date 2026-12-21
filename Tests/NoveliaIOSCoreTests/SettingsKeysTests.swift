@@ -16,6 +16,8 @@ final class SettingsKeysTests: XCTestCase {
     }
 
     func testPersistedKeysAreUnchanged() {
+        XCTAssertEqual(SettingsKey.annotationFavoriteColors, "reader.annotation.favoriteColors")
+        XCTAssertEqual(SettingsKey.annotationCustomColorHex, "reader.annotation.lastCustomColorHex")
         XCTAssertEqual(SettingsKey.annotationColor, "reader.annotation.lastColor")
         XCTAssertEqual(SettingsKey.annotationStyle, "reader.annotation.lastStyle")
         XCTAssertEqual(SettingsKey.readerFontSize, "readerFontSize")

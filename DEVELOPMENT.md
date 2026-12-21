@@ -359,7 +359,7 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 原生分页由 `EPUBReaderModel` 从 `EPUBPageBook.sourceText` 和 `selectionRects` 计算当前页矩形，`EPUBPagerView` 在选中菜单提供“高亮／添加笔记”，点按优先命中标注再处理链接；Readium 通过 `editingActions` 和 `ReadiumNavigatorContainer` 的选择器提交选中文字，在 `chapterPlainText` 中按引文求 UTF-16 偏移，再用 `Decoration.Style.highlight(tint:)` 在当前章的 `user-annotations` 分组渲染，点按高亮打开同一个编辑面板。两种引擎共用 `AnnotationEditor.swift` 与 `ReaderAnnotationsSheet`（列表、跳转、左滑删除、Markdown 导出）。TXT 滚动模式不创建标注；创建入口只在分页阅读。
 
-标注的可选 markStyle 与本机草稿的可选 style 兼容旧数据，缺省按底色高亮处理。已保存样式随原标注参与备份与 WebDAV 合并；旧应用重新写入可能丢失样式。ReaderAnnotationStore 用 App 注入的 UserDefaults 记忆成功保存的颜色与样式，首次默认为黄色底色，下一次新选区生效，偏好仅限本机。原生覆盖层与卷页位图共用 annotationPath，竖排在字列右侧画线。Readium 为每种线型和颜色注册独立装饰模板，主导航器与卷页共用。无高亮记录不生成可点按的正文装饰，保留摘录列表编辑、跳转及导出。重叠冲突与已有草稿优先进入完整编辑器。
+标注的可选 markStyle 与本机草稿的可选 style 兼容旧数据，缺省按底色高亮处理。已保存样式随原标注参与备份与 WebDAV 合并；旧应用重新写入可能丢失样式。ReaderAnnotationStore 用 App 注入的 UserDefaults 记忆成功保存的颜色与样式，首次默认为黄色底色，下一次新选区生效，偏好仅限本机。原生覆盖层与卷页位图共用 annotationPath，竖排在字列右侧画线。Readium 按线型注册装饰模板，从装饰配置读取校验后的 RGB。BookTextSearch.AnnotationText 保持原纯文本 UTF-16 偏移，按 HTML 块边界切分装饰，避免 WebKit 整段外框吞掉内部行矩形，主导航器与卷页共用。点击片段按原 UUID 回到同一标注。标注和草稿使用可选 customColorHex 保存六位 RGB，保留原 color 供旧客户端回退，旧客户端重写可能丢掉自定义色。本机偏好保存最近自定义色和去重的收藏列表，收藏不参与同步。无高亮记录不生成可点按的正文装饰，保留摘录列表编辑、跳转及导出。重叠冲突与已有草稿优先进入完整编辑器。
 
 编辑器用同一份输入状态切换普通编辑、全屏与行内 Markdown 预览。ReaderAnnotationStore 持有独立通知的 AnnotationDraftLibrary，按标注 UUID 原子写入 Annotations/Drafts 下的单条 JSON。输入停顿 300 毫秒、退后台或主动保留时保存。恢复时沿用开始编辑时的原记录与冲突快照；新选区核对书键、章节、资源路径、UTF-16 范围、引文和投影。正式提交、删除或明确放弃时取消待写任务并清理草稿。草稿只存本机，不写入 annotations.json、WebDAV、整库导出或 Markdown。旧版本没有草稿目录时按空列表处理。
 

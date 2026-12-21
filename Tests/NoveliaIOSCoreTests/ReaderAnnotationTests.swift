@@ -185,6 +185,49 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertTrue(store.records.isEmpty)
     }
 
+    func testParagraphDecorationKeepsSourceOffsetsAndIgnoresWhitespace() throws {
+        let html = "<head><title>忽略</title></head><p>前😀<b>甲</b>&amp;乙</p>\n<p>　中段</p><p> </p><div>尾段<br/>未选</div>"
+        let projection = BookTextSearch.AnnotationText(html: html)
+        XCTAssertEqual(projection.text, BookTextSearch.plainText(html: html))
+        let text = projection.text as NSString
+        let selected = text.range(of: "😀甲&乙　中段尾")
+        XCTAssertNotEqual(selected.location, NSNotFound)
+        guard selected.location != NSNotFound else { return }
+        XCTAssertEqual(projection.segments(in: selected).map(text.substring(with:)), ["😀甲&乙","中段","尾"])
+        XCTAssertEqual(projection.segments(in: text.range(of: "甲&乙")), [text.range(of: "甲&乙")])
+    }
+
+    func testCustomInkRoundTripDraftFavoritesAndPresetReset() throws {
+        let name = "test.ink." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let store = ReaderAnnotationStore(directory: directory, preferences: prefs)
+        let draft = try store.prepare(bookKey: "txt:ink", chapterIndex: 0, range: .init(location: 0, length: 2), quote: "原文", projectionIdentity: "")
+        XCTAssertNil(ReaderAnnotation.normalizedHex("00ff00;"))
+        XCTAssertNil(ReaderAnnotation.normalizedHex("ＦＦ００００"))
+        try store.drafts.save(draft, note: "草稿", color: .blue, style: .wavy, customHex: "#fa426a")
+        let next = ReaderAnnotationStore(directory: directory, preferences: prefs)
+        let saved = try XCTUnwrap(next.drafts.matching(draft))
+        XCTAssertEqual(saved.customColorHex, "FA426A")
+        let mark = try next.commit(draft, color: saved.color, note: saved.note, style: saved.style, customHex: saved.customColorHex)
+        XCTAssertEqual(ReaderAnnotation.mergedSync([:], next.records)[mark.id.uuidString]?.customColorHex, "FA426A")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(mark)) as? [String: Any])
+        XCTAssertEqual(json["color"] as? String, "blue")
+        next.toggleFavorite("fa426a")
+        next.toggleFavorite("#001122")
+        let reopened = ReaderAnnotationStore(directory: directory, preferences: prefs)
+        XCTAssertEqual(reopened.favoriteColors, ["001122", "FA426A"])
+        reopened.toggleFavorite("#fa426a")
+        XCTAssertEqual(reopened.favoriteColors, ["001122"])
+        try reopened.update(mark.id, note: "改笔记")
+        XCTAssertEqual(reopened.annotation(id: mark.id)?.customColorHex, "FA426A")
+        let fresh = try reopened.prepare(bookKey: "txt:b", chapterIndex: 0, range: .init(location: 0, length: 2), quote: "新文", projectionIdentity: "")
+        XCTAssertEqual(fresh.value.customColorHex, "FA426A")
+        try reopened.update(mark.id, color: .pink)
+        XCTAssertNil(reopened.annotation(id: mark.id)?.customColorHex)
+        XCTAssertEqual(reopened.lastCustomHex, "FA426A")
+    }
+
     func testMarkStylesRoundTripOldAndSyncedRecords() throws {
         let old = annotation()
         let data = try JSONEncoder().encode(old)

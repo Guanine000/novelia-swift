@@ -105,11 +105,12 @@ enum AppThemeColor: String, CaseIterable, Identifiable {
         guard uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
             return "559775"
         }
+        // 系统取色器可返回广色域分量，限制到 sRGB 字节，确保主题和标注都写入六位 RGB。
         return String(
             format: "%02X%02X%02X",
-            Int((red * 255).rounded()),
-            Int((green * 255).rounded()),
-            Int((blue * 255).rounded())
+            Int((min(1, max(0, red)) * 255).rounded()),
+            Int((min(1, max(0, green)) * 255).rounded()),
+            Int((min(1, max(0, blue)) * 255).rounded())
         )
     }
 }

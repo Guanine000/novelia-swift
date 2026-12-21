@@ -51,7 +51,7 @@ import UIKit
 final class TapTests: XCTestCase {
  let usesKeyboardActions = false
  let bundle = "cc.novelia.ios.architecture-validation"
- func start(readium: Bool = false, failSearch: Bool = false, txt: Bool = false, webUpdate: Bool = false, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false) -> XCUIApplication {
+ func start(readium: Bool = false, failSearch: Bool = false, txt: Bool = false, webUpdate: Bool = false, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false, paragraphMark: Bool = false) -> XCUIApplication {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
   app.launchArguments = ["-architectureValidation", "-resetArchitectureValidation"]
@@ -59,6 +59,7 @@ final class TapTests: XCTestCase {
   if speechAudio { app.launchArguments.append("-architectureSpeechAudio") }
   if txt { app.launchArguments.append("-architectureTXT") }
   if webUpdate { app.launchArguments.append("-architectureWebEPUBUpdate") }
+  if paragraphMark { app.launchArguments.append("-architectureParagraphMark") }
   if ambiguous { app.launchArguments.append("-architectureWebEPUBAmbiguous") }
   if large { app.launchArguments.append("-architectureLargeWebEPUB") }
   if failSearch { app.launchArguments.append("-architectureFailFirstSearch") }
@@ -255,8 +256,8 @@ final class TapTests: XCTestCase {
   issue.buttons["按原样直接入库"].tap()
   XCTAssertTrue(completed.waitForExistence(timeout: 30))
  }
- func openDownloadedNetworkBook(readium: Bool, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false) -> XCUIApplication {
-  let app = start(readium: readium, webUpdate: true, ambiguous: ambiguous, large: large, speechAudio: speechAudio, nativeCurl: nativeCurl)
+ func openDownloadedNetworkBook(readium: Bool, ambiguous: Bool = false, large: Bool = false, speechAudio: Bool = false, nativeCurl: Bool = false, paragraphMark: Bool = false) -> XCUIApplication {
+  let app = start(readium: readium, webUpdate: true, ambiguous: ambiguous, large: large, speechAudio: speechAudio, nativeCurl: nativeCurl, paragraphMark: paragraphMark)
   openNovel(app)
   app.buttons["下载"].firstMatch.tap()
   let download = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "下载全书 EPUB")).firstMatch
@@ -749,8 +750,9 @@ final class TapTests: XCTestCase {
  }
  func testNativeMarkPalette() { checkMarkPalette(readium: false) }
  func testReadiumMarkPalette() { checkMarkPalette(readium: true) }
- func checkMarkPalette(readium: Bool) {
-  let app = openDownloadedNetworkBook(readium: readium, nativeCurl: !readium)
+ func testReadiumParagraphMark() { checkMarkPalette(readium: true, paragraphMark: true) }
+ func checkMarkPalette(readium: Bool, paragraphMark: Bool = false) {
+  let app = openDownloadedNetworkBook(readium: readium, nativeCurl: !readium, paragraphMark: paragraphMark)
   defer { app.terminate() }
   let surface: XCUIElement = readium ? app.webViews.firstMatch : app
   XCTAssertTrue(surface.waitForExistence(timeout: 20))
@@ -770,19 +772,36 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(wave.waitForExistence(timeout: 8))
   app.buttons["蓝色"].firstMatch.tap()
   wave.tap()
+  if paragraphMark || !readium {
+   app.buttons["自定义标记颜色"].firstMatch.tap()
+   let favorite = app.buttons["收藏此颜色"].firstMatch
+   XCTAssertTrue(favorite.waitForExistence(timeout: 8)); favorite.tap()
+   let chip = app.buttons["收藏颜色 #559775"].firstMatch
+   XCTAssertTrue(chip.waitForExistence(timeout: 6))
+   app.buttons["粉色"].firstMatch.tap(); chip.tap()
+   XCTAssertTrue(chip.isSelected)
+   Thread.sleep(forTimeInterval: 0.6)
+  }
   let shot = XCTAttachment(screenshot: app.screenshot())
-  shot.name = readium ? "readium-palette" : "native-palette"; shot.lifetime = .keepAlways; add(shot)
+  shot.name = paragraphMark ? "paragraph-palette" : (readium ? "readium-palette" : "native-palette"); shot.lifetime = .keepAlways; add(shot)
   app.buttons["应用"].firstMatch.tap()
   let count = readium ? "readium-annotation-count" : "native-annotation-count"
   let active = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label != %@", count, "0")).firstMatch
   XCTAssertTrue(active.waitForExistence(timeout: 12))
   sleep(1)
   let page = XCTAttachment(screenshot: app.screenshot())
-  page.name = readium ? "readium-wave" : "native-wave"; page.lifetime = .keepAlways; add(page)
-  point.tap()
+  page.name = paragraphMark ? "paragraph-wave" : (readium ? "readium-wave" : "native-wave"); page.lifetime = .keepAlways; add(page)
+  if paragraphMark {
+   XCTAssertEqual(active.label, "4")
+   surface.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.32)).tap()
+  } else { point.tap() }
   XCTAssertTrue(wave.waitForExistence(timeout: 8))
   XCTAssertTrue(wave.isSelected)
-  XCTAssertTrue(app.buttons["蓝色"].firstMatch.isSelected)
+  if paragraphMark || !readium {
+   XCTAssertTrue(app.buttons["收藏颜色 #559775"].firstMatch.isSelected)
+   app.buttons["取消收藏此颜色"].firstMatch.tap()
+   XCTAssertFalse(app.buttons["收藏颜色 #559775"].firstMatch.exists)
+  } else { XCTAssertTrue(app.buttons["蓝色"].firstMatch.isSelected) }
   app.buttons["无高亮"].firstMatch.tap()
   let field = app.textViews["笔记内容"].firstMatch
   XCTAssertTrue(field.waitForExistence(timeout: 8))

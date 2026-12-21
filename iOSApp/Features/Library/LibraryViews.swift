@@ -708,7 +708,7 @@ struct LibraryView: View {
                     } label: {
                         HStack(alignment: .top, spacing: 10) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(annotationSwatchColor(hit.color))
+                                .fill(hit.customColorHex.map(AppThemeColor.color(fromHex:)) ?? annotationSwatchColor(hit.color))
                                 .frame(width: 3)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
