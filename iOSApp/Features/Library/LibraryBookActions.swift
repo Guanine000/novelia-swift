@@ -643,7 +643,7 @@ struct LibraryBookActionDialogs: ViewModifier {
                 if book.epubUpdateConfiguration == nil {
                     Text("这本书缺少历史下载设置，下一步请选择语言模式和译源。确认后才会下载，取消不会修改原书。")
                 } else if book.resolvedFileFormat == .txt {
-                    Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 TXT，成功后替换本机旧文件；失败或取消会保留旧文件。更新后可再进行 WebDAV 同步。")
+                    Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 TXT，保留阅读进度、书签和单书设置。无法定位进度或书签时保留旧文件。")
                 } else {
                     Text("将按原来的\(book.resolvedDownloadMode.title)模式和译源重新获取整本 EPUB，成功后替换本机旧文件；失败或取消会保留旧文件。阅读位置和书签按章节路径尝试承接，目录被改动时可能需要重新定位。更新后可再进行 WebDAV 同步。")
                 }
@@ -699,7 +699,7 @@ struct LibraryBookActionDialogs: ViewModifier {
                 let formatName = book.resolvedFileFormat == .txt ? "TXT" : "EPUB"
                 actions.epubUpdateMessage = changed
                     ? (book.resolvedFileFormat == .txt
-                       ? "已获取网站当前可下载的 TXT 并替换本机旧版。书库中的系列归属保留，可手动同步到 WebDAV。"
+                       ? "已更新整本 TXT，保留了阅读进度、书签、单书设置和系列归属。可手动同步到 WebDAV。"
                        : "已获取网站当前可下载的 EPUB 并替换本机旧版。书库中的系列归属保留；已确认章节的阅读状态保留；未核对的旧书可在阅读器“章节同步与更新”中核对。可手动同步到 WebDAV。")
                     : "下载文件与本机内容完全相同，已保留原文件和下载时间。"
                 _ = formatName

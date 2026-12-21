@@ -1104,6 +1104,41 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.staticTexts["architecture-validation-status"].label.contains("正文请求 0"))
   zeroExternalRequests(app)
  }
+ func testManualWebNovelTXTUpdate() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  defer { app.terminate() }
+  let args = ["-architectureValidation", "-architectureWebTXTUpdate"]
+  app.launchArguments = args + ["-resetArchitectureValidation"]
+  app.launch()
+  let shelf = app.buttons["书库"].firstMatch
+  XCTAssertTrue(shelf.waitForExistence(timeout: 15)); shelf.tap()
+  let more = app.buttons["更多操作：连载验证"].firstMatch
+  XCTAssertTrue(more.waitForExistence(timeout: 12)); more.tap()
+  app.buttons["同步与更新"].tap()
+  app.buttons["更新到最新章节"].tap()
+  app.buttons["重新获取并更新 TXT"].tap()
+  dismissSuccessfulBookUpdate(app)
+  zeroExternalRequests(app)
+  app.terminate()
+  app.launchArguments = args
+  app.launch()
+  XCTAssertTrue(shelf.waitForExistence(timeout: 15)); shelf.tap()
+  XCTAssertTrue(more.waitForExistence(timeout: 12)); more.tap()
+  app.buttons.matching(NSPredicate(format: "label IN %@", ["开始阅读", "继续阅读"])).firstMatch.tap()
+  // 只有旧书第二章且启用了单书文字替换，才显示这段文字。
+  let body = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "灯塔下的蓝色信笺")).firstMatch
+  XCTAssertTrue(body.waitForExistence(timeout: 15))
+  readerAction(app, "目录").tap()
+  let chapter = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第二章 重逢")).firstMatch
+  XCTAssertTrue(chapter.waitForExistence(timeout: 10)); XCTAssertTrue(chapter.isSelected)
+  XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第四章 新章")).firstMatch.exists)
+  app.buttons["关闭"].firstMatch.tap()
+  readerAction(app, "书签").tap()
+  let marks = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "第一章 出发"))
+  XCTAssertTrue(marks.firstMatch.waitForExistence(timeout: 10)); XCTAssertEqual(marks.count, 1)
+  zeroExternalRequests(app)
+ }
  func testManualWebNovelEPUBUpdate() {
   let app = start(); defer { app.terminate() }
   openNovel(app)

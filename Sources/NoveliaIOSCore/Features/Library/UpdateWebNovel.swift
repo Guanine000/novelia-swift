@@ -23,7 +23,7 @@ extension WebNovelDownloadMode {
 }
 
 /// 协调一次本地网络小说更新。复用 Store 的服务、文件队列和索引仓库，不持有界面状态。
-/// App 通过 prepareEPUBUpdate 注入 EPUB 完整性校验与阅读状态承接，TXT 不经过该步骤。
+/// App 按格式注入预提交检查和阅读状态承接，TXT 不经过 EPUB 校验。
 @MainActor
 struct UpdateWebNovel {
     let api: any NovelDownloadService
@@ -32,6 +32,8 @@ struct UpdateWebNovel {
     let fileCopier: LocalLibraryFileCopier
     let repository: LocalLibraryRepository<DownloadedWebNovel>
     let prepareEPUBUpdate: (DownloadedWebNovel, URL, URL) async throws -> Void
+
+    var prepareTXTUpdate: (URL, URL) async throws -> Void = { _, _ in }
 
     /// 在启动任务和展示进度前核对配置，旧记录缺少模式时必须等待用户选择。
     struct Request {
@@ -104,9 +106,12 @@ struct UpdateWebNovel {
             }
             return false
         }
-        if request.generated?.fileType != .txt {
+        if request.generated?.fileType == .txt {
+            try await prepareTXTUpdate(oldURL, downloaded)
+        } else {
             try await prepareEPUBUpdate(book, oldURL, downloaded)
         }
+        try Task.checkCancellation()
         let installed = try transaction.install(downloaded)
         let obsolete = try await replace(book, with: request.replacement(installed: installed), publish: publish)
         // 索引已经落盘，迟到的取消也不能触发新文件回滚。

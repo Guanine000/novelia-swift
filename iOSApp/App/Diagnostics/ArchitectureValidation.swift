@@ -136,8 +136,42 @@ extension AppServices {
         let failure = ProcessInfo.processInfo.arguments.contains("-architectureFailFirstSearch") ? "searchNovels" : nil
         let ambiguous = ProcessInfo.processInfo.arguments.contains("-architectureWebEPUBAmbiguous")
         let large = ProcessInfo.processInfo.arguments.contains("-architectureLargeWebEPUB")
+        // 独立验证 App 才能使用。只在首次重置时预置旧记录，重启必须读取真实更新结果。
+        let txtSample: URL?
+        if ProcessInfo.processInfo.arguments.contains("-architectureWebTXTUpdate") {
+            let dir = support.appendingPathComponent("WebNovelDownloads")
+            let text = "第一章 出发\n" + String(repeating: "离开旧港。\n", count: 25)
+                + "第二章 重逢\n" + String(repeating: "灯塔下的信件还在。\n", count: 25)
+                + "第三章 远航\n" + String(repeating: "再次出海。\n", count: 25)
+            if ProcessInfo.processInfo.arguments.contains("-resetArchitectureValidation") {
+                try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let novel = Novel(id: "remote/fixture/one", title: "连载验证", author: "合成作者", summary: "",
+                                  genres: [], chapters: [], accent: .ocean, providerId: "fixture", novelId: "one")
+                let record = DownloadedWebNovel(novel: novel, fileFilename: "old.txt", downloadedAt: Date(),
+                                                translationSource: nil, downloadMode: .original, fileFormat: .txt)
+                let data = Data(text.utf8)
+                try! data.write(to: dir.appendingPathComponent(record.fileFilename))
+                try! JSONEncoder().encode([record]).write(to: dir.appendingPathComponent("library.json"))
+                let hash = FileContentHash.sha256(data), key = "txt:" + hash
+                local.positions.recordTXT(hash: hash, position: .init(chapter: 1))
+                let settings = local.readerSettings
+                try! settings.bookmarks.add(bookKey: key, chapterIndex: 0, progression: 0,
+                                            chapterTitle: "第一章 出发", snippet: "离开旧港。")
+                settings.activateBook(key)
+                settings.setBookPreferencesEnabled(true)
+                settings.fontSize = 23
+                var projection = ReadingTextProjection()
+                projection.replacements = ["信件": "蓝色信笺"]
+                settings.setProjection(projection)
+                settings.deactivateBook(key)
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("updated-fixture.txt")
+            try! Data((text + "第四章 新章\n新的章节。").utf8).write(to: url)
+            txtSample = url
+        } else { txtSample = nil }
         let webUpdate = ProcessInfo.processInfo.arguments.contains("-architectureWebEPUBUpdate")
         let initialFile: @Sendable () async throws -> URL = {
+            if let txtSample { return txtSample }
             if webUpdate { return try await ArchitectureWebEPUBFixture.file(updated: false, ambiguous: ambiguous, countOverride: large ? 130 : nil) }
             return try await EPUBSampleBook.sampleURL()
         }

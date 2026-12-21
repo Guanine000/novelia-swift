@@ -30,7 +30,7 @@ final class ReaderSettings: ObservableObject {
     }
     var activePreferences: BookReadingPreferences? { activeBookID.flatMap { bookPreferences[$0] } }
     var projection: ReadingTextProjection { activePreferences?.projection ?? .init() }
-    var styleStorageKey: String { usesBookPreferences ? "reader.bookStyle.v1." + FileContentHash.sha256(Data((activeBookID ?? "").utf8)) : Self.epubStyleKey }
+    var styleStorageKey: String { usesBookPreferences ? Self.bookStyleKey(activeBookID ?? "") : Self.epubStyleKey }
     func activateBook(_ id: String) { if activeBookID != id { activeBookID = id } }
     func deactivateBook(_ id: String) { if activeBookID == id { activeBookID = nil } }
     func setBookPreferencesEnabled(_ enabled: Bool) {
@@ -42,7 +42,7 @@ final class ReaderSettings: ObservableObject {
             if let data = bookPreferences[id]?.layout { defaults.set(data, forKey: styleStorageKey) }
         } else if !enabled {
             bookPreferences[id]?.styleOverride = false
-            defaults.removeObject(forKey: "reader.bookStyle.v1." + FileContentHash.sha256(Data(id.utf8)))
+            defaults.removeObject(forKey: Self.bookStyleKey(id))
         }
         saveBookPreferences(); projectionRevision += 1
     }
@@ -414,5 +414,187 @@ final class OfflineChapterBatch: ObservableObject {
     func dismissResult() {
         guard !isRunning else { return }
         progress = nil
+    }
+}
+
+// MARK: - 网络小说整本 TXT 更新
+
+extension ReaderSettings {
+    /// 文件替换前以新内容哈希承接。只复制，不移动，索引提交失败时旧文件仍可照常阅读。
+    func prepareTXTUpdate(old: URL, new: URL, rules: TXTChapterRuleConfiguration) async throws {
+        let oldHash = try await TXTBookCache.shared.contentHash(of: old)
+        let oldKey = "txt:" + oldHash
+        guard positions.txtPosition(hash: oldHash) != nil || bookPreferences[oldKey] != nil ||
+                bookmarks.records.values.contains(where: { $0.bookKey == oldKey }) else { return }
+        let newHash = try await TXTBookCache.shared.contentHash(of: new)
+        guard oldHash != newHash else { return }
+        let newKey = "txt:" + newHash
+        let previous = try await TXTBookCache.shared.book(at: old, rules: rules, source: .open)
+        let updated = try await TXTBookCache.shared.book(at: new, rules: rules, source: .download)
+        let original = try await txtAdjustments.readingBook(previous, url: old).book
+        let replacement = try await txtAdjustments.readingBook(updated, url: new).book
+        guard original.contentHash == oldHash, replacement.contentHash == newHash else {
+            throw WebNovelEPUBUpdateError.changed
+        }
+        // 少于三章时解析器把整本书视为「全文」。连载跨过阈值后，
+        // 只有原文仍是新版前缀，才可以把旧单元位置换算到新目录。
+        let fullText = original.chapters.count == 1 && original.chapters.first?.title == "全文"
+        let document = fullText ? try await txtAdjustments.session(url: new, rules: rules).document : nil
+        let projection = bookPreferences[oldKey]?.projection ?? .init()
+        let map = try await Task.detached(priority: .utility) {
+            try TXTUpdateMap(old: original.chapters, new: replacement.chapters,
+                             document: document, projection: projection)
+        }.value
+        try Task.checkCancellation()
+        // 后台解析结束后再取最新状态。新版已有的较新进度和已删除书签优先。
+        var position: SyncedReadingPosition?
+        if let oldPosition = positions.txtPosition(hash: oldHash) {
+            let saved = positions.all()[oldKey]
+            if positions.txtPosition(hash: newHash) == nil ||
+                (saved?.updatedAt ?? .distantPast) > (positions.all()[newKey]?.updatedAt ?? .distantPast) {
+                position = try map.translate(oldPosition, date: saved?.updatedAt ?? Date(timeIntervalSince1970: 0))
+            }
+        }
+        var copies: [String: ReaderBookmark] = [:]
+        for mark in bookmarks.records.values where mark.bookKey == oldKey {
+            guard let target = map.bookmark(mark) else {
+                if mark.isDeleted { continue }
+                throw TXTUpdateMap.Failure.unmatched
+            }
+            // 对同一源书签和目标内容重复更新，始终合并到同一条记录。
+            let seed = FileContentHash.sha256(Data("\(mark.id.uuidString)|\(newKey)".utf8))
+            let uuid = "\(seed.prefix(8))-\(seed.dropFirst(8).prefix(4))-\(seed.dropFirst(12).prefix(4))-\(seed.dropFirst(16).prefix(4))-\(seed.dropFirst(20).prefix(12))"
+            let copy = ReaderBookmark(id: UUID(uuidString: uuid)!, bookKey: newKey, chapterIndex: target.index,
+                chapterProgression: target.progress, chapterTitle: target.title,
+                snippet: mark.snippet, createdAt: mark.createdAt, updatedAt: mark.updatedAt, deleted: mark.deleted)
+            copies[copy.id.uuidString] = copy
+        }
+        if !copies.isEmpty { try bookmarks.applySynced(copies) }
+        if let position { positions.mergePosition(key: newKey, position: position) }
+        if var prefs = bookPreferences[oldKey], bookPreferences[newKey] == nil {
+            // 排版面板直接写独立键，偏好内的 layout 可能还是刚启用单书设置时的快照。
+            if prefs.styleOverride ?? true {
+                prefs.layout = defaults.data(forKey: Self.bookStyleKey(oldKey)) ?? prefs.layout
+                if let layout = prefs.layout { defaults.set(layout, forKey: Self.bookStyleKey(newKey)) }
+            }
+            bookPreferences[newKey] = prefs
+            saveBookPreferences()
+            projectionRevision += 1
+        }
+    }
+
+    private static func bookStyleKey(_ id: String) -> String {
+        "reader.bookStyle.v1." + FileContentHash.sha256(Data(id.utf8))
+    }
+}
+
+/// 滚动模式使用目录章号，分页模式按长章拆分后的单元编号保存位置，二者不能直接互换。
+private struct TXTUpdateMap {
+    enum Failure: LocalizedError {
+        case unmatched
+        var errorDescription: String? { "无法可靠定位旧版 TXT 的阅读进度或书签，已保留旧文件。请先核对新旧目录。" }
+    }
+
+    struct Layout {
+        let chapters: [TXTChapter]
+        let ranges: [Range<Int>]
+        let units: [Int]
+
+        init(_ chapters: [TXTChapter]) {
+            self.chapters = chapters
+            var units = [Int]()
+            ranges = chapters.enumerated().map { index, chapter in
+                let start = units.count
+                let count = TXTTextUnitCuts.cuts(utf8: chapter.body.utf8, maximumUTF8: 36_000).count - 1
+                units.append(contentsOf: repeatElement(index, count: count))
+                return start..<units.count
+            }
+            self.units = units
+        }
+    }
+
+    let old: Layout
+    let new: Layout
+    let mapping: [Int: Int]
+
+    let split: (before: TXTAdjustmentCoordinates, after: TXTAdjustmentCoordinates)?
+
+    init(old: [TXTChapter], new: [TXTChapter], document: TXTAdjustmentDocument?,
+         projection: ReadingTextProjection) throws {
+        if let document, let first = old.first, !first.body.isEmpty,
+           document.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(first.body),
+           document.boundaries.count == new.count {
+            split = (try TXTAdjustmentCoordinates(text: document.text, chapters: old, projection: projection),
+                     try TXTAdjustmentCoordinates(text: document.text, chapters: new, projection: projection,
+                                                  boundaries: document.boundaries))
+        } else {
+            split = nil
+        }
+        self.old = Layout(old)
+        self.new = Layout(new)
+        let original = Dictionary(grouping: old.indices, by: { old[$0].title })
+        let candidates = Dictionary(grouping: new.indices, by: { new[$0].title })
+        var result = [Int: Int]()
+        // 连载只追加时，即使多卷都有同名章节，也可按完整的未变前缀承接。
+        let appended = old.count <= new.count && zip(old, new).allSatisfy { $0 == $1 }
+        for (index, chapter) in old.enumerated() {
+            if appended { result[index] = index; continue }
+            guard let matches = candidates[chapter.title] else { continue }
+            if matches.count == 1, original[chapter.title]?.count == 1 {
+                result[index] = matches[0]
+            } else {
+                let exact = matches.filter { new[$0].volumeTitle == chapter.volumeTitle && new[$0].body == chapter.body }
+                if exact.count == 1 { result[index] = exact[0] }
+            }
+        }
+        let counts = Dictionary(grouping: result.values, by: { $0 })
+        mapping = result.filter { counts[$0.value]?.count == 1 }
+    }
+
+    func translate(_ saved: TXTReadingPosition, date: Date) throws -> SyncedReadingPosition {
+        if let split, saved.chapter == 0 {
+            let unit = saved.unitCount == split.before.units.count ? saved.unit ?? 0 : 0
+            guard let raw = split.before.rawOffset(unit: unit, offset: saved.offset ?? 0),
+                  let target = split.after.location(rawOffset: raw) else { throw Failure.unmatched }
+            let next = split.after.units[target.unit]
+            return SyncedReadingPosition(chapterIndex: next.chapter, fraction: nil, updatedAt: date,
+                chapterOffset: target.offset, unit: target.unit, unitCount: split.after.units.count,
+                chapterCount: new.chapters.count)
+        }
+        guard let chapter = mapping[saved.chapter] else { throw Failure.unmatched }
+        var result = SyncedReadingPosition(chapterIndex: chapter, fraction: nil, updatedAt: date,
+            chapterProgression: saved.chapterProgression, chapterCount: new.chapters.count)
+        if let unit = saved.unit, saved.unitCount == old.units.count, old.ranges[saved.chapter].contains(unit) {
+            let target = new.ranges[chapter]
+            result.unit = target.lowerBound + min(unit - old.ranges[saved.chapter].lowerBound, target.count - 1)
+            result.unitCount = new.units.count
+            if new.chapters[chapter].body.hasPrefix(old.chapters[saved.chapter].body) {
+                result.chapterOffset = saved.offset
+            }
+        }
+        return result
+    }
+
+    func bookmark(_ mark: ReaderBookmark) -> (index: Int, progress: Double, title: String?)? {
+        let index = mark.chapterIndex
+        if let split {
+            guard split.before.units.indices.contains(index) else { return nil }
+            let offset = Int(Double(split.before.units[index].length) * mark.chapterProgression)
+            guard let raw = split.before.rawOffset(unit: index, offset: offset),
+                  let target = split.after.location(rawOffset: raw) else { return nil }
+            let unit = split.after.units[target.unit]
+            return (target.unit, Double(target.offset) / Double(max(1, unit.length)), new.chapters[unit.chapter].title)
+        }
+        // 滚动书签位于章首。历史记录无引擎标记，用保存的标题区分章号和分页单元号。
+        if old.chapters.indices.contains(index), old.chapters[index].title == mark.chapterTitle,
+           mark.chapterProgression == 0, let chapter = mapping[index] {
+            return (chapter, 0, new.chapters[chapter].title)
+        }
+        guard old.units.indices.contains(index) else { return nil }
+        let chapter = old.units[index]
+        guard let next = mapping[chapter] else { return nil }
+        let target = new.ranges[next]
+        let unit = target.lowerBound + min(index - old.ranges[chapter].lowerBound, target.count - 1)
+        return (unit, mark.chapterProgression, new.chapters[next].title)
     }
 }

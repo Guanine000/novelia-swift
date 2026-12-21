@@ -18,6 +18,7 @@ final class WebNovelDownloadStore: ObservableObject {
     private let repository: LocalLibraryRepository<DownloadedWebNovel>
     /// App 集成层校验新 EPUB 并尝试承接阅读状态；默认无操作，供独立存储验证使用。
     private let prepareEPUBUpdate: (DownloadedWebNovel, URL, URL) async throws -> Void
+    private let prepareTXTUpdate: (URL, URL) async throws -> Void
     private let downloadQueue: DownloadQueue?
     private var hasLoaded = false
     var isReady: Bool { hasLoaded }
@@ -28,11 +29,13 @@ final class WebNovelDownloadStore: ObservableObject {
          indexWriter: LocalLibraryIndexWriter = LocalLibraryIndexWriter(),
          fileCopier: LocalLibraryFileCopier = LocalLibraryFileCopier(),
          downloadQueue: DownloadQueue? = nil,
+         prepareTXTUpdate: @escaping (URL, URL) async throws -> Void = { _, _ in },
          prepareEPUBUpdate: @escaping (DownloadedWebNovel, URL, URL) async throws -> Void = { _, _, _ in }) {
         self.api = api
         self.fileManager = fileManager
         self.syncFileCopier = fileCopier
         self.downloadQueue = downloadQueue
+        self.prepareTXTUpdate = prepareTXTUpdate
         self.prepareEPUBUpdate = prepareEPUBUpdate
         let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = directory ?? support.appendingPathComponent("WebNovelDownloads", isDirectory: true)
@@ -187,6 +190,12 @@ final class WebNovelDownloadStore: ObservableObject {
             onProgress?(.preparing)
 
             guard let prepared = try await prepareForIntake(downloaded) else { return false }
+            // 作品页重新下载同一本 TXT 也会替换旧文件。首次下载或切换格式不承接。
+            if request.fileType == .txt, let original, original.resolvedFileFormat == .txt,
+               fileManager.fileExists(atPath: fileURL(for: original).path) {
+                try await prepareTXTUpdate(fileURL(for: original), prepared)
+                try Task.checkCancellation()
+            }
             let dataURL = try transaction.install(prepared)
 
             let record = DownloadedWebNovel(
@@ -234,7 +243,8 @@ final class WebNovelDownloadStore: ObservableObject {
         errors[book.id] = nil
         defer { progress[book.id] = nil }
         let update = UpdateWebNovel(api: api, directory: directory, fileManager: fileManager,
-                                    fileCopier: syncFileCopier, repository: repository, prepareEPUBUpdate: prepareEPUBUpdate)
+                                    fileCopier: syncFileCopier, repository: repository, prepareEPUBUpdate: prepareEPUBUpdate,
+                                    prepareTXTUpdate: prepareTXTUpdate)
         do {
             return try await update.run(request, current: { books.first { $0.id == book.id } },
                                         progress: { self.progress[book.id] = $0 },
