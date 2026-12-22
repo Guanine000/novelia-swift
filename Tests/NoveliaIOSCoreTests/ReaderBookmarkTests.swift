@@ -115,6 +115,8 @@ final class ReaderBookmarkTests: XCTestCase {
         // 按章序号与页范围匹配（包含 lowerBound，不包含 upperBound）
         XCTAssertTrue(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.25..<0.4))
         XCTAssertTrue(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.1..<0.3))
+        XCTAssertTrue(store.hasBookmark(for: "epub:b", chapter: 1, in: (0.25 + 1e-5)..<0.4))
+        XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 1, in: (0.25 + 1e-3)..<0.4))
         XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.1..<0.25))
         XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 2, in: 0.1..<0.4))
 

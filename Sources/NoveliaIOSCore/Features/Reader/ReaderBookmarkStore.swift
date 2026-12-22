@@ -37,10 +37,14 @@ final class ReaderBookmarkStore: ObservableObject {
     }
 
     /// 返回当前页范围内命中的全部未删除书签；提供稳定 `chapterID` 时优先按 `chapterID` 匹配，否则按章序号匹配。
+    /// 仅对下界保留微小浮点容差，吸收翻回同一页时 `locator.locations.progression` 的细微抖动，避免误吞上一页书签。
     func matchingBookmarks(for bookKey: String, chapter: Int, chapterID: String? = nil, in range: Range<Double>) -> [ReaderBookmark] {
-        bookmarks(for: bookKey).filter { mark in
+        let lowerTolerance = min(max(0, range.upperBound - range.lowerBound) * 0.005, 5e-5)
+        let minProgression = max(0, range.lowerBound - lowerTolerance)
+        return bookmarks(for: bookKey).filter { mark in
             (chapterID.map { mark.chapterID == $0 } ?? (mark.chapterIndex == chapter))
-                && (range.contains(mark.chapterProgression) || mark.chapterProgression == range.lowerBound)
+                && mark.chapterProgression >= minProgression
+                && (mark.chapterProgression < range.upperBound || mark.chapterProgression == range.lowerBound)
         }
     }
 

@@ -419,6 +419,7 @@ struct ReaderPullBookmark: ViewModifier {
     @State private var pullOffset: CGFloat = 0
     @State private var crossedThreshold = false
     @State private var defaultsRevision = 0
+    @State private var bookmarksRevision = 0
 
     private var currentPageHasBookmark: Bool {
         guard let page else { return false }
@@ -430,6 +431,7 @@ struct ReaderPullBookmark: ViewModifier {
             guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
             return ids.contains(online.chapters[page.chapter].id)
         }
+        _ = bookmarksRevision
         guard let key else { return false }
         return settings.bookmarks.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
     }
@@ -518,6 +520,9 @@ struct ReaderPullBookmark: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: settings.defaults)) { _ in
                 if online != nil { defaultsRevision &+= 1 }
+            }
+            .onReceive(settings.bookmarks.objectWillChange) { _ in
+                bookmarksRevision &+= 1
             }
     }
 

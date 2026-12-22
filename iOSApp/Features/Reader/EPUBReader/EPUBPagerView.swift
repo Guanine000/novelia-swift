@@ -193,6 +193,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
 
     private var pageSize: CGSize = .zero
     private var images: EPUBPagerView.PageImages = .init(previous: nil, current: nil, next: nil)
+    private var pendingImages: EPUBPagerView.PageImages?
     private var isAnimating = false
     private var isDragActive = false
     private var panBaseX: CGFloat = 0
@@ -258,9 +259,9 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     // MARK: 内容更新
 
     func apply(images: EPUBPagerView.PageImages) {
-        // 1) 拖动/吸附中不重放内容，缓存待动画结束再应用。
+        // 1) 拖动/吸附中不重放内容，暂存到 pendingImages 待动画结束再应用，避免覆盖 self.images 后被 imagesEqual 吞掉。
         if isDragActive || isAnimating {
-            self.images = images
+            pendingImages = images
             return
         }
         // 2) 内容未变化时不触碰布局（提交窗口内的旧内容重放不再重置 strip）。
@@ -441,7 +442,14 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
             strip.frame.origin.x = offset
 
         case .ended, .cancelled, .failed:
-            guard !isAnimating, isDragActive else { isDragActive = false; return }
+            guard !isAnimating, isDragActive else {
+                isDragActive = false
+                if !isAnimating, let pending = pendingImages {
+                    pendingImages = nil
+                    apply(images: pending)
+                }
+                return
+            }
             isDragActive = false
             let translation = gesture.translation(in: self).x
             let velocity = gesture.velocity(in: self).x
@@ -616,7 +624,10 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
         } completion: { _ in
             self.isAnimating = false
             self.animatingChangeHandler?(false)
-            self.apply(images: self.images)
+            if let pending = self.pendingImages {
+                self.pendingImages = nil
+                self.apply(images: pending)
+            }
         }
     }
 
@@ -636,9 +647,14 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
             self.isAnimating = false
             self.animatingChangeHandler?(false)
             self.commitHandler?(forward)
-            // 提交引发的 SwiftUI 更新随后带来新内容；在此之前先按缓存应用一次，
-            // 保证 strip 归零（新旧中间槽位像素一致，不会闪）。
-            self.apply(images: self.images)
+            // 提交引发的 SwiftUI 更新随后带来新内容；优先消费动画期间暂存的更新，
+            // 保证 strip 归零并及时刷新书签丝带／页图（新旧中间槽位像素一致，不会闪）。
+            if let pending = self.pendingImages {
+                self.pendingImages = nil
+                self.apply(images: pending)
+            } else {
+                self.layoutStripContent()
+            }
         }
     }
 
@@ -656,10 +672,15 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
             // 已有选区时禁用长按，让 panGesture 立即接管首尾边界手柄拖动，避免长按抢断或重置选区。
             return selectionInitialRange == nil && !isAnimating && !isDragActive
         }
-        if gestureRecognizer === panGesture, selectionInitialRange != nil {
-            // 已有选区时仅在首尾手柄热区内允许拖动边界；点按其他区域（即便手指轻微晃动）
-            // 必须让位给 tap 取消选择，避免 pan 抢走点击并把选区拖到点击处。
-            return isNearSelectionHandle(gestureRecognizer.location(in: self))
+        if gestureRecognizer === panGesture {
+            if selectionInitialRange != nil {
+                // 已有选区时仅在首尾手柄热区内允许拖动边界；点按其他区域（即便手指轻微晃动）
+                // 必须让位给 tap 取消选择，避免 pan 抢走点击并把选区拖到点击处。
+                return isNearSelectionHandle(gestureRecognizer.location(in: self))
+            }
+            // 竖直下拉让位给 SwiftUI 的下拉书签手势，避免同时触发平移翻页与 snapBack。
+            let velocity = panGesture.velocity(in: self)
+            return abs(velocity.x) > abs(velocity.y) * 0.65
         }
         return true
     }
