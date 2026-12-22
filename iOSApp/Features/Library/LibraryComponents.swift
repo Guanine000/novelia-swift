@@ -118,31 +118,18 @@ struct BookCover: View {
     var height: CGFloat = 100
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            LinearGradient(
-                colors: [NoveliaStyle.accent(for: novel.accent), NoveliaStyle.accent(for: novel.accent).opacity(0.72), NoveliaStyle.ink.opacity(0.92)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Circle()
-                .fill(.white.opacity(0.11))
-                .frame(width: width * 0.85)
-                .offset(x: width * 0.42, y: -height * 0.48)
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: novel.accent == .ocean ? "water.waves" : "moon.stars.fill")
-                    .font(.system(size: max(10, width * 0.16), weight: .light))
-                    .foregroundStyle(.white.opacity(0.75))
-                Spacer(minLength: 2)
-                Text(novel.title)
-                    .font(.system(size: max(9, width * 0.155), weight: .bold, design: .serif))
-                    .foregroundStyle(.white)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.75)
-            }
-            .padding(.leading, max(8, width * 0.14))
-            .padding(.trailing, max(6, width * 0.10))
-            .padding(.vertical, max(7, height * 0.10))
-        }
+        let theme = BunkoCoverTheme.theme(
+            forProvider: novel.providerId,
+            fallbackID: novel.id,
+            fallbackAccent: novel.accent
+        )
+        BunkoCoverArt(
+            title: novel.title,
+            author: novel.author,
+            theme: theme,
+            width: width,
+            height: height
+        )
         .frame(width: width, height: height)
         .noveliaBookCoverStyle(cornerRadius: NoveliaStyle.radiusSmall, elevated: false)
         .accessibilityLabel("\(novel.title) 封面")

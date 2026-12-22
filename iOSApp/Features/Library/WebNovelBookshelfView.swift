@@ -54,13 +54,295 @@ struct LibraryShelfSwitcherMenu: View {
     }
 }
 
-/// 网络小说书架封面：有可靠封面 URL 时展示原图，否则复用本地书库文字封面样式；
-/// 配色按稳定作品 ID 固定，确保同一本书在收藏、历史、已缓存与续读卡中一致。
+/// 日系文库腰封风格的封面主题色，按网络小说源一一对应，并兼作自定义封面配色预设（0..5）。
+/// 使用 `UIColor` 动态色提供器在浅色与深色/OLED 模式下切换同色相色板，避免深色背景上出现刺眼白块。
+struct BunkoCoverTheme {
+    let main: Color
+    let soft: Color
+    let sub: Color
+    let ink: Color
+    let dot: Color
+    let tagInk: Color
+    let obiInk: Color
+    let border: Color
+    let code: String
+    let label: String
+
+    private static func dynamic(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
+        Color(uiColor: UIColor { trait in
+            let isDark = trait.userInterfaceStyle == .dark
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: alpha
+            )
+        })
+    }
+
+    private static func make(
+        lightSoft: UInt32, lightMain: UInt32, lightSub: UInt32, lightInk: UInt32,
+        darkSoft: UInt32, darkMain: UInt32, darkSub: UInt32, darkInk: UInt32,
+        code: String, label: String
+    ) -> BunkoCoverTheme {
+        let main = dynamic(light: lightMain, dark: darkMain)
+        let soft = dynamic(light: lightSoft, dark: darkSoft)
+        let sub = dynamic(light: lightSub, dark: darkSub)
+        let ink = dynamic(light: lightInk, dark: darkInk)
+        let dot = dynamic(light: lightMain, dark: darkSub, lightAlpha: 0.22, darkAlpha: 0.32)
+        let tagInk = dynamic(light: lightMain, dark: darkInk, lightAlpha: 1, darkAlpha: 0.85)
+        let obiInk = dynamic(light: 0xFFFFFF, dark: darkInk, lightAlpha: 0.95, darkAlpha: 1)
+        let border = dynamic(light: lightMain, dark: 0xFFFFFF, lightAlpha: 0.34, darkAlpha: 0.14)
+        return BunkoCoverTheme(
+            main: main, soft: soft, sub: sub, ink: ink,
+            dot: dot, tagInk: tagInk, obiInk: obiInk, border: border,
+            code: code, label: label
+        )
+    }
+
+    static let all: [BunkoCoverTheme] = [
+        // 0: 成为小说家吧 — 晴蓝
+        make(
+            lightSoft: 0xEBF4FD, lightMain: 0x2E86DE, lightSub: 0x6AB0F3, lightInk: 0x132A42,
+            darkSoft:  0x162638, darkMain:  0x255D96, darkSub:  0x3B73A8, darkInk:  0xDDEBF9,
+            code: "SYO", label: "SYOSETU"
+        ),
+        // 1: Kakuyomu — 堇紫
+        make(
+            lightSoft: 0xF2EEFD, lightMain: 0x7C5CE6, lightSub: 0xB09CF5, lightInk: 0x24194A,
+            darkSoft:  0x221C38, darkMain:  0x57419C, darkSub:  0x6D58B0, darkInk:  0xEAE3FC,
+            code: "KKY", label: "KAKUYOMU"
+        ),
+        // 2: Hameln — 翡翠绿
+        make(
+            lightSoft: 0xE8F8F1, lightMain: 0x22A06B, lightSub: 0x6BD1A4, lightInk: 0x113626,
+            darkSoft:  0x142B22, darkMain:  0x1E6E4D, darkSub:  0x338562, darkInk:  0xDAF2E7,
+            code: "HML", label: "HAMELN"
+        ),
+        // 3: Pixiv — 青蓝
+        make(
+            lightSoft: 0xE6F7FA, lightMain: 0x0097B2, lightSub: 0x5CC8DB, lightInk: 0x0C353D,
+            darkSoft:  0x122A30, darkMain:  0x146A7A, darkSub:  0x2B8291, darkInk:  0xD9F0F5,
+            code: "PXV", label: "PIXIV"
+        ),
+        // 4: Novelup — 珊瑚橘
+        make(
+            lightSoft: 0xFEF0EC, lightMain: 0xEC6E4C, lightSub: 0xF6A68E, lightInk: 0x471D12,
+            darkSoft:  0x331F1A, darkMain:  0x9E4B35, darkSub:  0xB36049, darkInk:  0xFBE4DC,
+            code: "NUP", label: "NOVELUP"
+        ),
+        // 5: Alphapolis — 琥珀金
+        make(
+            lightSoft: 0xFDF5E6, lightMain: 0xE09A24, lightSub: 0xF2C672, lightInk: 0x422C08,
+            darkSoft:  0x302614, darkMain:  0x96681B, darkSub:  0xAB7D2E, darkInk:  0xF8EBD1,
+            code: "ALP", label: "ALPHAPOLIS"
+        ),
+    ]
+
+    static func index(forProvider providerId: String?) -> Int? {
+        switch providerId?.lowercased() {
+        case "syosetu": 0
+        case "kakuyomu": 1
+        case "hameln": 2
+        case "pixiv": 3
+        case "novelup": 4
+        case "alphapolis": 5
+        default: nil
+        }
+    }
+
+    static func theme(forProvider providerId: String?, fallbackID: String, fallbackAccent: NovelAccent? = nil) -> BunkoCoverTheme {
+        if let idx = index(forProvider: providerId) {
+            return all[idx]
+        }
+        if let fallbackAccent {
+            switch fallbackAccent {
+            case .ocean: return all[0]
+            case .plum: return all[1]
+            case .moss: return all[2]
+            }
+        }
+        return all[WebNovelBookshelfLogic.stablePaletteIndex(for: fallbackID, count: all.count)]
+    }
+}
+
+/// 斜切腰封主体与顶部高光带形状，用于纯 SwiftUI 绘制无图片的轻小说文库本封面。
+private struct BunkoObiShape: Shape {
+    var slantRatio: CGFloat = 0.22
+
+    func path(in rect: CGRect) -> Path {
+        let slant = rect.height * slantRatio
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: slant))
+        path.addLine(to: CGPoint(x: rect.width, y: 0))
+        path.addLine(to: CGPoint(x: rect.width, y: rect.height))
+        path.addLine(to: CGPoint(x: 0, y: rect.height))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct BunkoObiHighlightShape: Shape {
+    var slantRatio: CGFloat = 0.22
+    var bandHeight: CGFloat = 4
+
+    func path(in rect: CGRect) -> Path {
+        let slant = rect.height * slantRatio
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: slant))
+        path.addLine(to: CGPoint(x: rect.width, y: 0))
+        path.addLine(to: CGPoint(x: rect.width, y: bandHeight))
+        path.addLine(to: CGPoint(x: 0, y: slant + bandHeight))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// 轻小说文库腰封风纯色文字封面（发现页 `BookCover` 与书架/详情 `WebNovelCoverView` 共用）。
+struct BunkoCoverArt: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let author: String
+    let theme: BunkoCoverTheme
+    let width: CGFloat
+    let height: CGFloat
+
+    private var isCompact: Bool { width < 58 }
+    private var isLarge: Bool { width >= 92 }
+
+    var body: some View {
+        let obiHeight = max(12, min(44, height * 0.24))
+        let hPad = max(4, min(13, width * 0.095))
+        let topPad = max(4, min(13, height * 0.075))
+        let titleSize = max(7.5, min(15, width * 0.115))
+        let tagSize = max(5.5, min(9, width * 0.068))
+        let authorSize = max(7, min(10.5, width * 0.078))
+        let dotColor = theme.dot
+
+        ZStack(alignment: .topLeading) {
+            theme.soft
+
+            // 右上角轻量半色调网点，仅在卡片足够大时绘制以免小图显脏；读取 colorScheme 以确保深浅切换即时重绘。
+            if width >= 44 {
+                Canvas { context, size in
+                    let step: CGFloat = width >= 90 ? 6.5 : 5.5
+                    let maxRadius = max(size.width * 0.72, size.height * 0.44)
+                    let dotR: CGFloat = width >= 90 ? 1.05 : 0.85
+                    let origin = CGPoint(x: size.width, y: 0)
+                    var y: CGFloat = 2
+                    while y < size.height * 0.48 {
+                        var x: CGFloat = size.width * 0.24
+                        while x < size.width {
+                            let dx = x - origin.x
+                            let dy = y - origin.y
+                            let dist = (dx * dx + dy * dy).squareRoot()
+                            let t = max(0, 1 - dist / maxRadius)
+                            if t > 0.18 {
+                                let rect = CGRect(x: x - dotR, y: y - dotR, width: dotR * 2, height: dotR * 2)
+                                context.fill(
+                                    Path(ellipseIn: rect),
+                                    with: .color(dotColor.opacity(Double(t)))
+                                )
+                            }
+                            x += step
+                        }
+                        y += step
+                    }
+                }
+                .id(colorScheme)
+                .allowsHitTesting(false)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: max(3, height * 0.036)) {
+                    HStack(spacing: 4) {
+                        HStack(spacing: max(2, width * 0.025)) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(theme.main)
+                                .frame(width: isCompact ? 5 : 9, height: isCompact ? 2 : 3)
+                            if width >= 42 {
+                                Text(isCompact ? theme.code : theme.label)
+                                    .font(.system(size: tagSize, weight: .bold))
+                                    .tracking(0.4)
+                                    .foregroundStyle(theme.tagInk)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if !isCompact {
+                            Text("✦")
+                                .font(.system(size: max(6.5, tagSize)))
+                                .foregroundStyle(theme.tagInk.opacity(0.8))
+                        }
+                    }
+
+                    Text(title)
+                        .font(.system(size: titleSize, weight: .bold))
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(isCompact ? 3 : 4)
+                        .multilineTextAlignment(.leading)
+                        .minimumScaleFactor(0.72)
+                        .lineSpacing(isCompact ? 0.5 : 1.5)
+                }
+                .padding(.top, topPad)
+                .padding(.horizontal, hPad)
+
+                Spacer(minLength: 2)
+
+                ZStack(alignment: .bottomLeading) {
+                    BunkoObiShape()
+                        .fill(theme.main)
+                    BunkoObiHighlightShape(bandHeight: isCompact ? 2 : 4)
+                        .fill(theme.sub.opacity(0.65))
+                    HStack(alignment: .center, spacing: 4) {
+                        if !isCompact, !author.isEmpty {
+                            Text(author)
+                                .font(.system(size: authorSize, weight: .medium))
+                                .foregroundStyle(theme.obiInk)
+                                .lineLimit(1)
+                        } else {
+                            Text("WEB")
+                                .font(.system(size: max(5.5, min(7.5, width * 0.095)), weight: .bold, design: .monospaced))
+                                .tracking(0.4)
+                                .foregroundStyle(theme.obiInk)
+                        }
+                        Spacer(minLength: 0)
+                        if isLarge {
+                            Text("LN")
+                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(theme.obiInk.opacity(0.92))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .stroke(theme.obiInk.opacity(0.55), lineWidth: 1)
+                                )
+                        }
+                    }
+                    .padding(.horizontal, hPad)
+                    .padding(.bottom, max(2.5, obiHeight * 0.17))
+                }
+                .frame(height: obiHeight)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: NoveliaStyle.radiusSmall, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 网络小说书架封面：有可靠封面 URL 时展示原图，否则使用日系文库腰封风文字封面；
+/// 配色优先使用用户自定义预设，其次按源（providerId）固定对应，未知源按作品 ID 稳定哈希。
 struct WebNovelCoverView: View {
     @EnvironmentObject private var prefs: ShelfPreferences
     let previewPalette: Int?
     let previewDefault: Bool
     let novelID: String
+    let providerId: String?
     let title: String
     let author: String
     var coverURL: URL? = nil
@@ -69,22 +351,19 @@ struct WebNovelCoverView: View {
     var height: CGFloat? = 72
     var elevated = false
 
-    static let palettes: [(top: Color, bottom: Color, ink: Color)] = [
-        (Color(red: 0.24, green: 0.34, blue: 0.31), Color(red: 0.14, green: 0.21, blue: 0.19), Color(white: 0.95)), // 青瓷深绿
-        (Color(red: 0.25, green: 0.31, blue: 0.42), Color(red: 0.15, green: 0.19, blue: 0.28), Color(white: 0.95)), // 靛蓝纸
-        (Color(red: 0.44, green: 0.30, blue: 0.27), Color(red: 0.28, green: 0.18, blue: 0.16), Color(white: 0.96)), // 陶土红棕
-        (Color(red: 0.36, green: 0.29, blue: 0.40), Color(red: 0.22, green: 0.17, blue: 0.26), Color(white: 0.95)), // 暮紫
-        (Color(red: 0.38, green: 0.35, blue: 0.29), Color(red: 0.24, green: 0.22, blue: 0.18), Color(white: 0.95)), // 羊皮褐
-        (Color(red: 0.23, green: 0.26, blue: 0.29), Color(red: 0.14, green: 0.16, blue: 0.18), Color(white: 0.94)), // 墨灰
-    ]
+    /// 兼容「自定义封面」页色块选择与既有 `.palette(index)` 存储索引（0..5）。
+    static let palettes: [(top: Color, bottom: Color, ink: Color)] = BunkoCoverTheme.all.map {
+        (top: $0.main, bottom: $0.sub, ink: $0.ink)
+    }
 
-    private var palette: (top: Color, bottom: Color, ink: Color) {
-        if let previewPalette { return Self.palettes[previewPalette] }
-        if !previewDefault, case let .palette(index) = prefs.value.covers[novelID], Self.palettes.indices.contains(index) {
-            return Self.palettes[index]
+    private var theme: BunkoCoverTheme {
+        if let previewPalette, BunkoCoverTheme.all.indices.contains(previewPalette) {
+            return BunkoCoverTheme.all[previewPalette]
         }
-        let index = WebNovelBookshelfLogic.stablePaletteIndex(for: novelID, count: Self.palettes.count)
-        return Self.palettes[index]
+        if !previewDefault, case let .palette(index) = prefs.value.covers[novelID], BunkoCoverTheme.all.indices.contains(index) {
+            return BunkoCoverTheme.all[index]
+        }
+        return BunkoCoverTheme.theme(forProvider: providerId, fallbackID: novelID)
     }
 
     private var referenceWidth: CGFloat { width ?? 108 }
@@ -95,6 +374,7 @@ struct WebNovelCoverView: View {
         self.previewPalette = previewPalette
         self.previewDefault = previewDefault
         self.novelID = novel.id
+        self.providerId = novel.providerId
         self.title = novel.title
         self.author = novel.author
         self.coverURL = coverURL
@@ -127,44 +407,13 @@ struct WebNovelCoverView: View {
     }
 
     private var textCover: some View {
-        let theme = palette
-        let w = referenceWidth
-        let h = referenceHeight
-        return ZStack(alignment: .topLeading) {
-            LinearGradient(
-                colors: [theme.top, theme.bottom],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Rectangle()
-                .fill(theme.ink.opacity(0.18))
-                .frame(width: 1)
-                .padding(.leading, max(5, w * 0.12))
-            VStack(alignment: .leading, spacing: max(2, h * 0.03)) {
-                Text(title)
-                    .font(.system(size: max(8, min(14, w * 0.145)), weight: .semibold, design: .serif))
-                    .foregroundStyle(theme.ink)
-                    .lineLimit(w < 56 ? 2 : 3)
-                    .multilineTextAlignment(.leading)
-                    .minimumScaleFactor(0.75)
-                if w >= 62, !author.isEmpty {
-                    Text(author)
-                        .font(.system(size: max(7, min(10, w * 0.10)), weight: .regular))
-                        .foregroundStyle(theme.ink.opacity(0.68))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 2)
-                Text("WEB")
-                    .font(.system(size: max(7, min(9, w * 0.12)), weight: .bold, design: .monospaced))
-                    .foregroundStyle(theme.ink.opacity(0.82))
-                    .padding(.horizontal, max(3, w * 0.05))
-                    .padding(.vertical, 1.5)
-                    .background(theme.ink.opacity(0.14), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-            }
-            .padding(.leading, max(8, w * 0.18))
-            .padding(.trailing, max(4, w * 0.09))
-            .padding(.vertical, max(5, h * 0.09))
-        }
+        BunkoCoverArt(
+            title: title,
+            author: author,
+            theme: theme,
+            width: referenceWidth,
+            height: referenceHeight
+        )
     }
 }
 
