@@ -63,7 +63,7 @@ struct ReaderBookmarksSearchSheet: View {
         return List {
             if bookmarks.isEmpty {
                 CompatUnavailable("还没有书签", systemImage: "bookmark",
-                                       description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
+                                       description: Text("分页时下拉正文，滚动时在章首下拉，即可添加或删除书签。"))
                     .listRowBackground(Color.clear)
             }
             ForEach(bookmarks) { bookmark in
@@ -315,14 +315,14 @@ struct ReaderBookmarksDrawerPane: View {
         return List {
             if bookmarks.isEmpty {
                 CompatUnavailable("还没有书签", systemImage: "bookmark",
-                                  description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
+                                  description: Text("分页时下拉正文，滚动时在章首下拉，即可添加或删除书签。"))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             } else {
-                Text("下拉正文或章首即可新增书签 · 左滑删除")
+                Text("下拉正文或章首即可添加或删除书签 · 左滑删除")
                     .font(.caption)
                     .foregroundStyle(palette.muted)
                     .padding(.horizontal, 16)
@@ -396,8 +396,11 @@ struct ReaderBookmarksDrawerPane: View {
     }
 }
 
-/// 下拉只添加，已有书签时不删除。滚动阅读需额外判断正文是否已经到顶。
+/// 当前页无书签时下拉添加，已有书签时下拉删除；滚动阅读需额外判断正文是否已经到顶。
+/// 同时在右上角显示微信读书风格的书签丝带（分页引擎自带时传 `showsRibbon: false`），并在下拉过程中给出实时状态提示。
 struct ReaderPullBookmark: ViewModifier {
+    private static let pullThreshold: CGFloat = 88
+
     @EnvironmentObject private var settings: ReaderSettings
     var online: Novel? = nil
     var key: String?
@@ -405,48 +408,145 @@ struct ReaderPullBookmark: ViewModifier {
     var title: String?
     var chapterID: String? = nil
     var atTop: Bool = true
+    var chromeVisible: Bool = false
+    /// 分页引擎已把书签丝带直接画在页面/纸面快照上时传 false，避免重复叠加或翻页滞后。
+    var showsRibbon: Bool = true
+    /// 正文存在文字选区或正在调整选区手柄时返回 true，防止向下拖动选柄误触发下拉书签。
+    var isPullBlocked: () -> Bool = { false }
     var snippet: () async -> String
     @State private var message: String?
     @State private var startedAtTop: Bool?
+    @State private var pullOffset: CGFloat = 0
+    @State private var crossedThreshold = false
+    @State private var defaultsRevision = 0
+
+    private var currentPageHasBookmark: Bool {
+        guard let page else { return false }
+        if let online {
+            _ = defaultsRevision
+            guard online.chapters.indices.contains(page.chapter) else { return false }
+            let name = SettingsKey.bookmarks(novelID: online.id)
+            let json = settings.defaults.string(forKey: name) ?? "[]"
+            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
+            return ids.contains(online.chapters[page.chapter].id)
+        }
+        guard let key else { return false }
+        return settings.bookmarks.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
+    }
 
     func body(content: Content) -> some View {
+        let hasBookmark = currentPageHasBookmark
         content.simultaneousGesture(DragGesture(minimumDistance: 12)
-            .onChanged { _ in if startedAtTop == nil { startedAtTop = atTop } }
+            .onChanged { value in
+                if isPullBlocked() {
+                    startedAtTop = false
+                    if pullOffset != 0 { pullOffset = 0 }
+                    if crossedThreshold { crossedThreshold = false }
+                    return
+                }
+                if startedAtTop == nil { startedAtTop = atTop }
+                guard startedAtTop == true, atTop, page != nil,
+                      value.translation.height > 14,
+                      value.translation.height > abs(value.translation.width) * 1.5 else {
+                    if pullOffset != 0 { pullOffset = 0 }
+                    if crossedThreshold { crossedThreshold = false }
+                    return
+                }
+                pullOffset = value.translation.height
+                if value.translation.height >= Self.pullThreshold {
+                    if !crossedThreshold {
+                        crossedThreshold = true
+                        NoveliaHaptics.selection()
+                    }
+                } else if crossedThreshold {
+                    crossedThreshold = false
+                }
+            }
             .onEnded { value in
-                defer { startedAtTop = nil }
-                guard startedAtTop == true, atTop, value.translation.height > 88,
-                      value.translation.height > abs(value.translation.width) * 2, let page else { return }
-                save(page)
+                let shouldToggle = !isPullBlocked()
+                    && startedAtTop == true && atTop
+                    && value.translation.height > Self.pullThreshold
+                    && value.translation.height > abs(value.translation.width) * 2
+                startedAtTop = nil
+                pullOffset = 0
+                crossedThreshold = false
+                guard shouldToggle, let page else { return }
+                toggle(page)
             })
+            .overlay(alignment: .topTrailing) {
+                if showsRibbon {
+                    ReaderBookmarkRibbonOverlay(
+                        store: settings.bookmarks,
+                        defaults: settings.defaults,
+                        online: online,
+                        key: key,
+                        page: page,
+                        chapterID: chapterID,
+                        chromeVisible: chromeVisible
+                    )
+                }
+            }
             .overlay(alignment: .top) {
-                if let message {
+                if pullOffset > 0 {
+                    let reached = pullOffset >= Self.pullThreshold
+                    let (symbol, label, tint): (String, String, Color) = hasBookmark
+                        ? (reached ? "bookmark.slash.fill" : "bookmark.fill",
+                           reached ? "松手删除书签" : "下拉删除书签",
+                           reached ? NoveliaStyle.danger : NoveliaStyle.brandGreen)
+                        : (reached ? "bookmark.fill" : "bookmark",
+                           reached ? "松手添加书签" : "下拉添加书签",
+                           reached ? NoveliaStyle.brandGreen : .secondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: symbol)
+                            .foregroundStyle(tint)
+                        Text(label)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, (chromeVisible ? 64 : 16) + min(pullOffset - 14, 42) * 0.45)
+                    .allowsHitTesting(false)
+                } else if let message {
                     Text(message).font(.subheadline).padding(12).background(.regularMaterial, in: Capsule())
-                        .padding(.top, 64).allowsHitTesting(false)
+                        .padding(.top, chromeVisible ? 64 : 16).allowsHitTesting(false)
                         .task(id: message) {
                             try? await Task.sleep(nanoseconds: 1500000000)
                             if !Task.isCancelled { self.message = nil }
                         }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: settings.defaults)) { _ in
+                if online != nil { defaultsRevision &+= 1 }
+            }
     }
 
-    private func save(_ point: (chapter: Int, range: Range<Double>)) {
+    private func toggle(_ point: (chapter: Int, range: Range<Double>)) {
         if let online {
             guard online.chapters.indices.contains(point.chapter) else { return }
             let name = SettingsKey.bookmarks(novelID: online.id)
             let json = settings.defaults.string(forKey: name) ?? "[]"
             guard var ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { message = "书签读取失败"; return }
-            guard ids.insert(online.chapters[point.chapter].id).inserted else { message = "已有书签"; return }
-            guard let data = try? JSONEncoder().encode(ids.sorted()) else { message = "书签保存失败"; return }
+            let chapterKey = online.chapters[point.chapter].id
+            let removed = ids.remove(chapterKey) != nil
+            if !removed { ids.insert(chapterKey) }
+            guard let data = try? JSONEncoder().encode(ids.sorted()) else {
+                message = removed ? "书签删除失败" : "书签保存失败"
+                return
+            }
             settings.defaults.set(String(decoding: data, as: UTF8.self), forKey: name)
-            message = "已添加书签"
+            message = removed ? "已删除书签" : "已添加书签"
             return
         }
         guard let key else { return }
-        if settings.bookmarks.bookmarks(for: key).contains(where: { mark in
-            (chapterID.map { mark.chapterID == $0 } ?? (mark.chapterIndex == point.chapter))
-                && (point.range.contains(mark.chapterProgression) || mark.chapterProgression == point.range.lowerBound)
-        }) { message = "已有书签"; return }
+        let existing = settings.bookmarks.matchingBookmarks(for: key, chapter: point.chapter, chapterID: chapterID, in: point.range)
+        if !existing.isEmpty {
+            do {
+                try settings.bookmarks.remove(existing.map(\.id))
+                message = "已删除书签"
+            } catch { message = "书签删除失败" }
+            return
+        }
         Task {
             let text = await snippet()
             do {
@@ -454,6 +554,99 @@ struct ReaderPullBookmark: ViewModifier {
                                                chapterTitle: title, snippet: text, chapterID: chapterID)
                 message = "已添加书签"
             } catch { message = "书签保存失败" }
+        }
+    }
+}
+
+/// 微信读书风格的右上角燕尾书签丝带几何与 UIKit 绘制辅助（SwiftUI 浮层与卷页/平移纸面共用）。
+enum ReaderBookmarkRibbonMetrics {
+    static let width: CGFloat = 18
+    static let height: CGFloat = 28
+    static let trailingInset: CGFloat = 20
+
+    static func rect(containerWidth: CGFloat, topY: CGFloat) -> CGRect {
+        CGRect(x: max(0, containerWidth - trailingInset - width), y: topY, width: width, height: height)
+    }
+
+    static func cgPath(in rect: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        let notchDepth = min(rect.height * 0.24, rect.width * 0.36)
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - notchDepth))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+
+    static func draw(in context: CGContext, containerWidth: CGFloat, topY: CGFloat, color: UIColor) {
+        let frame = rect(containerWidth: containerWidth, topY: topY)
+        let path = cgPath(in: frame)
+        context.saveGState()
+        context.addPath(path)
+        context.setFillColor(color.cgColor)
+        context.fillPath()
+        context.addPath(path)
+        context.setStrokeColor(UIColor.white.withAlphaComponent(0.28).cgColor)
+        context.setLineWidth(0.5)
+        context.strokePath()
+        context.restoreGState()
+    }
+}
+
+/// 微信读书风格的右上角燕尾书签丝带形状（顶部平直、底部居中 V 形缺口）。
+private struct ReaderBookmarkRibbonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(ReaderBookmarkRibbonMetrics.cgPath(in: rect))
+    }
+}
+
+/// 独立观察本地 `ReaderBookmarkStore` 与在线小说 `UserDefaults`，让增删/同步后右上角丝带即时显隐。
+private struct ReaderBookmarkRibbonOverlay: View {
+    @ObservedObject var store: ReaderBookmarkStore
+    let defaults: UserDefaults
+    let online: Novel?
+    let key: String?
+    let page: (chapter: Int, range: Range<Double>)?
+    let chapterID: String?
+    let chromeVisible: Bool
+    @State private var defaultsRevision = 0
+
+    private var isBookmarked: Bool {
+        guard let page else { return false }
+        if let online {
+            _ = defaultsRevision
+            guard online.chapters.indices.contains(page.chapter) else { return false }
+            let name = SettingsKey.bookmarks(novelID: online.id)
+            let json = defaults.string(forKey: name) ?? "[]"
+            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
+            return ids.contains(online.chapters[page.chapter].id)
+        }
+        guard let key else { return false }
+        return store.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if isBookmarked {
+                ReaderBookmarkRibbonShape()
+                    .fill(NoveliaStyle.brandGreen)
+                    .overlay(
+                        ReaderBookmarkRibbonShape()
+                            .stroke(Color.white.opacity(0.28), lineWidth: 0.5)
+                    )
+                    .frame(width: ReaderBookmarkRibbonMetrics.width, height: ReaderBookmarkRibbonMetrics.height)
+                    .padding(.trailing, ReaderBookmarkRibbonMetrics.trailingInset)
+                    .padding(.top, chromeVisible ? 48 : 0)
+                    .accessibilityLabel("当前页已添加书签")
+                    .accessibilityIdentifier("reader-bookmark-indicator")
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: chromeVisible)
+        .allowsHitTesting(false)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)) { _ in
+            if online != nil { defaultsRevision &+= 1 }
         }
     }
 }

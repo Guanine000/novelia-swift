@@ -184,9 +184,14 @@ extension EPUBReaderModel {
     func pagerImages() -> EPUBPagerView.PageImages {
         guard let pageBook else { return .init(previous: nil, current: nil, next: nil) }
         if usesDoublePage {
-            var result = EPUBPagerView.PageImages(previous: spreadImage(at: turnLocation(forward: false)),
+            let previousLocation = turnLocation(forward: false)
+            let nextLocation = turnLocation(forward: true)
+            var result = EPUBPagerView.PageImages(previous: spreadImage(at: previousLocation),
                                                   current: spreadImage(at: location),
-                                                  next: spreadImage(at: turnLocation(forward: true)), size: viewportSize)
+                                                  next: spreadImage(at: nextLocation), size: viewportSize)
+            result.previousBookmarked = previousLocation.map { isPageBookmarked(spineIndex: $0.spineIndex, pageIndex: $0.pageIndex) } ?? false
+            result.currentBookmarked = isPageBookmarked(spineIndex: location.spineIndex, pageIndex: location.pageIndex)
+            result.nextBookmarked = nextLocation.map { isPageBookmarked(spineIndex: $0.spineIndex, pageIndex: $0.pageIndex) } ?? false
             if settings.nativePageCurlEnabled {
                 result.currentHighlights = pageHighlights(spineIndex: location.spineIndex,
                                                          pageIndex: location.pageIndex, leafCount: 2)
@@ -198,6 +203,8 @@ extension EPUBReaderModel {
         let size = viewportSize
         guard size.width > 0 else { return .init(previous: nil, current: nil, next: nil) }
         let background = pageBackground
+        let previousLocation = turnLocation(forward: false)
+        let nextLocation = turnLocation(forward: true)
 
         var result = EPUBPagerView.PageImages(
             previous: cachedImage(location.spineIndex, location.pageIndex - 1, background: background),
@@ -206,6 +213,9 @@ extension EPUBReaderModel {
             next: cachedImage(location.spineIndex, location.pageIndex + 1, background: background)
         )
         result.size = size
+        result.previousBookmarked = previousLocation.map { isPageBookmarked(spineIndex: $0.spineIndex, pageIndex: $0.pageIndex) } ?? false
+        result.currentBookmarked = isPageBookmarked(spineIndex: location.spineIndex, pageIndex: location.pageIndex)
+        result.nextBookmarked = nextLocation.map { isPageBookmarked(spineIndex: $0.spineIndex, pageIndex: $0.pageIndex) } ?? false
         // 跨章边界：上一章末页 / 下一章首页。
         if result.previous == nil, location.spineIndex > 0,
            pageCount(spineIndex: location.spineIndex - 1) > 0 {
@@ -223,12 +233,14 @@ extension EPUBReaderModel {
                 result.nextAhead = cachedImage(location.spineIndex, location.pageIndex + 2, background: background)
                 result.nextAheadHighlights = pageHighlights(spineIndex: location.spineIndex,
                                                             pageIndex: location.pageIndex + 2, leafCount: 1)
+                result.nextAheadBookmarked = isPageBookmarked(spineIndex: location.spineIndex, pageIndex: location.pageIndex + 2)
             } else if let source, location.spineIndex + 1 < source.chapterCount {
                 let offsetIntoNext = location.pageIndex + 2 - currentChapterPages
                 if offsetIntoNext >= 0, offsetIntoNext < pageCount(spineIndex: location.spineIndex + 1) {
                     result.nextAhead = cachedImage(location.spineIndex + 1, offsetIntoNext, background: background)
                     result.nextAheadHighlights = pageHighlights(spineIndex: location.spineIndex + 1,
                                                                 pageIndex: offsetIntoNext, leafCount: 1)
+                    result.nextAheadBookmarked = isPageBookmarked(spineIndex: location.spineIndex + 1, pageIndex: offsetIntoNext)
                 }
             }
             result.currentHighlights = pageHighlights(spineIndex: location.spineIndex,

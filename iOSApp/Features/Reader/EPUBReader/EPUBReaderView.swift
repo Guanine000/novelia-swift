@@ -110,7 +110,9 @@ private struct EPUBReaderViewContent: View {
                     EPUBReaderPageSurface(model: model, speech: speech, showChrome: $showChrome, size: geometry.size,
                                           pageInsets: geometry.safeAreaInsets, curlEnabled: settings.nativePageCurlEnabled,
                                           speechRects: model.speechHighlightRects, searchRects: model.searchHighlightRects,
-                                          annotationHighlights: model.annotationHighlights)
+                                          annotationHighlights: model.annotationHighlights,
+                                          annotationRevision: model.annotationRevision,
+                                          bookmarkRevision: model.bookmarkRevision)
                         .equatable()
                         // 底栏不再放上一页／下一页按钮，保留 VoiceOver 的翻页动作。
                         .accessibilityAdjustableAction { direction in
@@ -258,6 +260,9 @@ private struct EPUBReaderViewContent: View {
         .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
             page: model.status == .ready ? model.currentPageRange : nil, title: currentChapterTitle,
             chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
+            chromeVisible: showChrome,
+            showsRibbon: false,
+            isPullBlocked: { model.isSelectingText },
             snippet: { model.currentPageSnippet }))
         .sheet(isPresented: $isShowingBookmarks) {
             if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {
@@ -760,6 +765,8 @@ private struct EPUBReaderPageSurface: View, Equatable {
     let speechRects: [CGRect]
     let searchRects: [CGRect]
     let annotationHighlights: [EPUBReaderModel.AnnotationHighlight]
+    let annotationRevision: Int
+    let bookmarkRevision: Int
     @Environment(\.readerSpeechActions) private var speechActions
     @Environment(\.characterLookup) private var characterLookup
     @Environment(\.aiContextExplain) private var aiContextExplain
@@ -768,7 +775,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
     @State private var annotationEditor: AnnotationPresentation?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.model === rhs.model && lhs.size == rhs.size && lhs.pageInsets == rhs.pageInsets && lhs.curlEnabled == rhs.curlEnabled && lhs.speechRects == rhs.speechRects && lhs.searchRects == rhs.searchRects && lhs.annotationHighlights == rhs.annotationHighlights
+        lhs.model === rhs.model && lhs.size == rhs.size && lhs.pageInsets == rhs.pageInsets && lhs.curlEnabled == rhs.curlEnabled && lhs.speechRects == rhs.speechRects && lhs.searchRects == rhs.searchRects && lhs.annotationHighlights == rhs.annotationHighlights && lhs.annotationRevision == rhs.annotationRevision && lhs.bookmarkRevision == rhs.bookmarkRevision
     }
 
     var body: some View {
@@ -829,6 +836,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
             onNoteSelection: { range, quote in
                 annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true)
             },
+            onSelectionChange: { model.isSelectingText = $0 },
             curlEnabled: curlEnabled,
             isRightToLeft: model.isCurrentChapterRightToLeft,
             paperInsets: UIEdgeInsets(top: pageInsets.top, left: pageInsets.leading, bottom: pageInsets.bottom, right: pageInsets.trailing),

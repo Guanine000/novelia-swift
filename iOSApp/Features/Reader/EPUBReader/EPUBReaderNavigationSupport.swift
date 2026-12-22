@@ -197,13 +197,33 @@ extension EPUBReaderModel {
 
     /// 当前显示的页（双页时两页）在本章内的比例范围。
     var currentPageRange: (chapter: Int, range: Range<Double>)? {
-        guard status == .ready, let book = pageBook, let length = book.sourceLength(spineIndex: location.spineIndex), length > 0,
-              let start = book.sourceOffset(spineIndex: location.spineIndex, pageIndex: location.pageIndex) else { return nil }
-        let end = book.sourceOffset(spineIndex: location.spineIndex, pageIndex: location.pageIndex + pageStride) ?? length
+        pageRange(spineIndex: location.spineIndex, pageIndex: location.pageIndex)
+    }
+
+    func pageRange(spineIndex: Int, pageIndex: Int) -> (chapter: Int, range: Range<Double>)? {
+        guard status == .ready, let book = pageBook, let length = book.sourceLength(spineIndex: spineIndex), length > 0,
+              let start = book.sourceOffset(spineIndex: spineIndex, pageIndex: pageIndex) else { return nil }
+        let end = book.sourceOffset(spineIndex: spineIndex, pageIndex: pageIndex + pageStride) ?? length
         let lower = min(1, Double(start) / Double(length))
         // 本章最后一页包含比例 1。
         let upper = end >= length ? 1.000_001 : max(lower + 1e-9, Double(end) / Double(length))
-        return (location.spineIndex, lower..<upper)
+        return (spineIndex, lower..<upper)
+    }
+
+    /// 指定页面是否已添加书签（与 `ReaderPullBookmark` 使用同一判定口径）。
+    func isPageBookmarked(spineIndex: Int, pageIndex: Int) -> Bool {
+        guard let page = pageRange(spineIndex: spineIndex, pageIndex: pageIndex) else { return false }
+        if let online = onlineNovelForBookmarks {
+            guard online.chapters.indices.contains(page.chapter) else { return false }
+            let name = SettingsKey.bookmarks(novelID: online.id)
+            let json = settings.defaults.string(forKey: name) ?? "[]"
+            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
+            return ids.contains(online.chapters[page.chapter].id)
+        }
+        let chapterID = webChapterID(page.chapter)
+        let key = chapterID == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey
+        guard let key else { return false }
+        return settings.bookmarks.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
     }
 
     /// 当前页开头的一段正文，作为书签摘要。

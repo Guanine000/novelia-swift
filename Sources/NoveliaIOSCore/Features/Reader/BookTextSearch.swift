@@ -44,7 +44,13 @@ enum BookTextSearch {
             paragraphs = ranges
         }
 
-        func segments(in selection: NSRange) -> [NSRange] {
+        /// 单个段内片段及其所属段落范围，供装饰定位将 before/after 限制在同一 DOM 段落内。
+        struct SegmentContext: Equatable {
+            let range: NSRange
+            let paragraph: NSRange
+        }
+
+        func segmentContexts(in selection: NSRange) -> [SegmentContext] {
             let source = text as NSString
             let ink = CharacterSet.whitespacesAndNewlines.inverted
             var start = 0, end = paragraphs.count
@@ -53,16 +59,21 @@ enum BookTextSearch {
                 if NSMaxRange(paragraphs[middle]) <= selection.location { start = middle + 1 }
                 else { end = middle }
             }
-            var result: [NSRange] = []
+            var result: [SegmentContext] = []
             for paragraph in paragraphs.dropFirst(start) {
                 if paragraph.location >= NSMaxRange(selection) { break }
                 let part = NSIntersectionRange(selection, paragraph)
                 let first = source.rangeOfCharacter(from: ink, options: [], range: part)
                 guard first.location != NSNotFound else { continue }
                 let last = source.rangeOfCharacter(from: ink, options: .backwards, range: part)
-                result.append(NSRange(location: first.location, length: NSMaxRange(last) - first.location))
+                let range = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+                result.append(SegmentContext(range: range, paragraph: paragraph))
             }
             return result
+        }
+
+        func segments(in selection: NSRange) -> [NSRange] {
+            segmentContexts(in: selection).map(\.range)
         }
     }
 

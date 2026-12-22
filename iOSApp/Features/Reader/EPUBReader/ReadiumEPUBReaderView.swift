@@ -271,6 +271,9 @@ private struct ReadiumEPUBReaderViewContent: View {
         .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
             page: model.status == .ready ? model.currentPageRange : nil, title: model.currentChapterTitle,
             chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
+            chromeVisible: showChrome,
+            showsRibbon: !model.curlCoversLiveSurface,
+            isPullBlocked: { model.navigator?.currentSelection != nil },
             snippet: { await model.currentPageSnippet() }))
         .sheet(isPresented: $isShowingBookmarks) {
             if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {

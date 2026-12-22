@@ -24,6 +24,7 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
         }
         let previous = self.locator
         logLocationChange(from: previous, to: locator)
+        recordRealPageWidth(for: locator)
         self.locator = locator
         refreshReadiumTOCHighlight(for: locator, measure: true)
         if let chapter = navigationIndex?.resourceIndex(for: locator.href), chapter != annotationDecorationChapter {
@@ -144,9 +145,13 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
     func navigator(_ navigator: VisualNavigator, presentationDidChange presentation: VisualNavigatorPresentation) {
         guard (navigator as AnyObject) === self.navigator else { return }
         (navigator as? UIViewController)?.view.backgroundColor = .clear
-        // 字号、边距或滚动/分页切换会改变栏宽，旧的锚点前缘进度不能再和页首进度比较。
+        // 字号、边距或滚动/分页切换会改变栏宽，旧的锚点前缘进度与单屏页宽不能再沿用。
         invalidateTOCGeometry()
-        if let locator { refreshReadiumTOCHighlight(for: locator, measure: true) }
+        realPageWidthPerResource.removeAll()
+        if let locator {
+            recordRealPageWidth(for: locator)
+            refreshReadiumTOCHighlight(for: locator, measure: true)
+        }
         // 重开书时首次位置回报可能早于 WebView 完成排版，装饰会被随后加载的页面覆盖；排版变化后重套一次。
         refreshAnnotationDecorations(force: true)
     }
@@ -409,16 +414,26 @@ extension ReadiumEPUBReaderModel {
     }
     var curlAppearanceKey: String {
         // 缓存键必须稳定；未排序的 JSON 会让同一份样式反复失效并阻塞用户翻页。
+        // 末尾附带主导航器的标注装饰修订号与书签修订号，确保增删改完成后自动失效旧卷页快照。
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return ((try? encoder.encode(style).base64EncodedString()) ?? "")
-            + "|\(isDarkMode)|\(backgrounds.revision)|\(UserDefaults.standard.string(forKey: SettingsKey.readerBookBackgroundFollow) ?? "")"
+            + "|\(isDarkMode)|\(backgrounds.revision)|\(UserDefaults.standard.string(forKey: SettingsKey.readerBookBackgroundFollow) ?? "")|\(annotationDecorationRevision)|\(bookmarkRevision)"
     }
 
     func afterCurlRestores(_ action: @escaping @MainActor () -> Void) -> Bool {
         guard curlBusy, let cancelCurl else { return false }
         Task { await cancelCurl(); action() }
         return true
+    }
+
+    /// 影子导航器每次套用装饰都更换组名，再清空旧组，强制 Readium 重新注入 DOM 避免同组 diff 跳过。
+    private func applyCurlSnapshotDecorations(_ decorations: [Decoration], to snapshot: EPUBNavigatorViewController) {
+        let group = "user-annotations-preview-\(UUID().uuidString)"
+        let previous = curlSnapshotDecorationGroup
+        curlSnapshotDecorationGroup = group
+        snapshot.apply(decorations: decorations, in: group)
+        if previous != group { snapshot.apply(decorations: [], in: previous) }
     }
 
     /// 预取导航器由卷页宿主持有，仅复用 Publication 与配置，不参与模型进度或正文交互。
@@ -433,15 +448,17 @@ extension ReadiumEPUBReaderModel {
         // 卷页快照直接截取自这个导航器；先补上与主阅读器相同的标注，否则动画期间高亮会消失。
         let index = navigationIndex?.resourceIndex(for: locator.href) ?? 0
         if let cached = cachedChapterAnnotationDecorations[index] {
-            snapshot.apply(decorations: cached, in: "user-annotations-preview")
+            applyCurlSnapshotDecorations(cached, to: snapshot)
         } else if let cached = cachedAnnotationDecorations, cached.chapter == index {
-            snapshot.apply(decorations: cached.decorations, in: "user-annotations-preview")
+            applyCurlSnapshotDecorations(cached.decorations, to: snapshot)
         } else {
+            let generation = annotationRefreshGeneration
             Task { [weak self, weak snapshot] in
                 guard let self, let snapshot else { return }
                 let decorations = await self.annotationDecorations(chapter: index)
+                guard self.annotationRefreshGeneration == generation else { return }
                 self.cachedChapterAnnotationDecorations[index] = decorations
-                snapshot.apply(decorations: decorations, in: "user-annotations-preview")
+                self.applyCurlSnapshotDecorations(decorations, to: snapshot)
             }
         }
         return snapshot
@@ -507,17 +524,19 @@ extension ReadiumEPUBReaderModel {
     func syncCurlSnapshotAnnotations(in snapshot: EPUBNavigatorViewController, locator: Locator) async {
         guard let index = navigationIndex?.resourceIndex(for: locator.href) else { return }
         if let cached = cachedChapterAnnotationDecorations[index] {
-            snapshot.apply(decorations: cached, in: "user-annotations-preview")
+            applyCurlSnapshotDecorations(cached, to: snapshot)
         } else if let cached = cachedAnnotationDecorations, cached.chapter == index {
             cachedChapterAnnotationDecorations[index] = cached.decorations
-            snapshot.apply(decorations: cached.decorations, in: "user-annotations-preview")
+            applyCurlSnapshotDecorations(cached.decorations, to: snapshot)
         } else if let bookKey = bookmarkKey, !settings.annotations.annotations(for: bookKey, chapter: index).isEmpty {
+            let generation = annotationRefreshGeneration
             let decorations = await annotationDecorations(chapter: index)
+            guard annotationRefreshGeneration == generation else { return }
             cachedChapterAnnotationDecorations[index] = decorations
-            snapshot.apply(decorations: decorations, in: "user-annotations-preview")
+            applyCurlSnapshotDecorations(decorations, to: snapshot)
         } else {
             cachedChapterAnnotationDecorations[index] = []
-            snapshot.apply(decorations: [], in: "user-annotations-preview")
+            applyCurlSnapshotDecorations([], to: snapshot)
         }
     }
 

@@ -103,4 +103,50 @@ final class ReaderBookmarkTests: XCTestCase {
         let decoded = try? JSONDecoder().decode(ReaderBookmark.self, from: Data(#"{"id":"\#(id.uuidString)","bookKey":"txt:x","chapterIndex":0,"chapterProgression":0,"snippet":"","createdAt":0,"updatedAt":0}"#.utf8))
         XCTAssertEqual(decoded?.isDeleted, false, "records without the deleted flag decode")
     }
+
+    func testHasBookmarkMatchesChapterIDRangeAndTombstone() throws {
+        let store = ReaderBookmarkStore(directory: directory)
+        let now = Date(timeIntervalSince1970: 200)
+        let byIndex = try store.add(bookKey: "epub:b", chapterIndex: 1, progression: 0.25,
+                                    chapterTitle: "第一章", snippet: "段首", now: now)
+        let byID = try store.add(bookKey: "webepub:c", chapterIndex: 2, progression: 0.5,
+                                 chapterTitle: "第二章", snippet: "稳定章节", now: now, chapterID: "ch-stable-2")
+
+        // 按章序号与页范围匹配（包含 lowerBound，不包含 upperBound）
+        XCTAssertTrue(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.25..<0.4))
+        XCTAssertTrue(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.1..<0.3))
+        XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.1..<0.25))
+        XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 2, in: 0.1..<0.4))
+
+        // 提供稳定 chapterID 时优先按 chapterID 匹配（即使章序号不同）
+        XCTAssertTrue(store.hasBookmark(for: "webepub:c", chapter: 99, chapterID: "ch-stable-2", in: 0.4..<0.6))
+        XCTAssertFalse(store.hasBookmark(for: "webepub:c", chapter: 2, chapterID: "ch-other", in: 0.4..<0.6))
+
+        // 删除墓碑后不再视为当前页已有书签
+        try store.remove(byIndex.id, now: now.addingTimeInterval(5))
+        try store.remove(byID.id, now: now.addingTimeInterval(5))
+        XCTAssertFalse(store.hasBookmark(for: "epub:b", chapter: 1, in: 0.25..<0.4))
+        XCTAssertFalse(store.hasBookmark(for: "webepub:c", chapter: 99, chapterID: "ch-stable-2", in: 0.4..<0.6))
+    }
+
+    func testMatchingBookmarksReturnsAllInRangeForAtomicRemoval() throws {
+        let store = ReaderBookmarkStore(directory: directory)
+        let now = Date(timeIntervalSince1970: 300)
+        let first = try store.add(bookKey: "epub:m", chapterIndex: 0, progression: 0.2,
+                                  chapterTitle: "序章", snippet: "一", now: now)
+        let second = try store.add(bookKey: "epub:m", chapterIndex: 0, progression: 0.25,
+                                   chapterTitle: "序章", snippet: "二", now: now)
+        let other = try store.add(bookKey: "epub:m", chapterIndex: 0, progression: 0.6,
+                                  chapterTitle: "序章", snippet: "三", now: now)
+
+        let matched = store.matchingBookmarks(for: "epub:m", chapter: 0, in: 0.2..<0.3)
+        XCTAssertEqual(matched.map(\.id), [first.id, second.id])
+
+        try store.remove(matched.map(\.id), now: now.addingTimeInterval(5))
+        XCTAssertFalse(store.hasBookmark(for: "epub:m", chapter: 0, in: 0.2..<0.3))
+        XCTAssertEqual(store.records[first.id.uuidString]?.isDeleted, true)
+        XCTAssertEqual(store.records[second.id.uuidString]?.isDeleted, true)
+        XCTAssertTrue(store.hasBookmark(for: "epub:m", chapter: 0, in: 0.5..<0.7))
+        XCTAssertEqual(store.bookmarks(for: "epub:m").map(\.id), [other.id])
+    }
 }

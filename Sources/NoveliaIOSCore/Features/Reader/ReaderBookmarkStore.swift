@@ -36,6 +36,19 @@ final class ReaderBookmarkStore: ObservableObject {
         }
     }
 
+    /// 返回当前页范围内命中的全部未删除书签；提供稳定 `chapterID` 时优先按 `chapterID` 匹配，否则按章序号匹配。
+    func matchingBookmarks(for bookKey: String, chapter: Int, chapterID: String? = nil, in range: Range<Double>) -> [ReaderBookmark] {
+        bookmarks(for: bookKey).filter { mark in
+            (chapterID.map { mark.chapterID == $0 } ?? (mark.chapterIndex == chapter))
+                && (range.contains(mark.chapterProgression) || mark.chapterProgression == range.lowerBound)
+        }
+    }
+
+    /// 当前页范围内是否已有书签；提供稳定 `chapterID` 时优先按 `chapterID` 匹配，否则按章序号匹配。
+    func hasBookmark(for bookKey: String, chapter: Int, chapterID: String? = nil, in range: Range<Double>) -> Bool {
+        !matchingBookmarks(for: bookKey, chapter: chapter, chapterID: chapterID, in: range).isEmpty
+    }
+
     @discardableResult
     func add(bookKey: String, chapterIndex: Int, progression: Double, chapterTitle: String?, snippet: String,
              now: Date = Date(), chapterID: String? = nil) throws -> ReaderBookmark {

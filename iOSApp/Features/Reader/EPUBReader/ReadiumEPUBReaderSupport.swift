@@ -92,10 +92,48 @@ extension ReadiumEPUBReaderModel {
 
     /// 当前页在本章内的比例范围。Readium 不提供页尾位置，按该章位置数（约每 1024 字一个）估计页宽。
     var currentPageRange: (chapter: Int, range: Range<Double>)? {
-        guard let locator, let index = navigationIndex?.resourceIndex(for: locator.href) else { return nil }
+        guard let locator else { return nil }
+        return pageRange(for: locator)
+    }
+
+    /// 从真实 WebView 视口与内容总尺寸计算本章单屏页宽比例（与 Readium `utils.js` 进度口径一致）。
+    func recordRealPageWidth(for locator: Locator, webView: WKWebView? = nil) {
+        guard let index = navigationIndex?.resourceIndex(for: locator.href),
+              let page = webView ?? chapterPageSelection().page else { return }
+        let scroll = page.scrollView
+        let isVerticalScroll = navigator?.settings.scroll == true && navigator?.settings.verticalText != true
+        let viewport = isVerticalScroll ? scroll.bounds.height : scroll.bounds.width
+        let total = isVerticalScroll ? scroll.contentSize.height : scroll.contentSize.width
+        guard viewport > 1, total >= viewport - 1, viewport.isFinite, total.isFinite else { return }
+        let ratio = min(1, max(0.0001, Double(viewport / max(total, viewport))))
+        realPageWidthPerResource[index] = ratio
+    }
+
+    func pageRange(for locator: Locator) -> (chapter: Int, range: Range<Double>)? {
+        guard let index = navigationIndex?.resourceIndex(for: locator.href) else { return nil }
         let lower = min(1, max(0, locator.locations.progression ?? 0))
-        let width = 1 / Double(max(positionsPerResource[index] ?? 1, 1))
-        return (index, lower..<min(1.000_001, lower + width))
+        let width = realPageWidthPerResource[index] ?? (1 / Double(max(positionsPerResource[index] ?? 1, 1)))
+        // 非末页上界收窄微小余量，避免浮点误差把下一页起点的书签吞进上一页。
+        let upper = (lower + width >= 0.999)
+            ? 1.000_001
+            : max(lower + 1e-6, lower + width - min(width * 0.01, 1e-4))
+        return (index, lower..<upper)
+    }
+
+    /// 指定 Locator 所在页是否已添加书签（与 `ReaderPullBookmark` 判定口径一致）。
+    func isLocationBookmarked(_ locator: Locator) -> Bool {
+        guard let page = pageRange(for: locator) else { return false }
+        if let online = textBook?.onlineNovel {
+            guard online.chapters.indices.contains(page.chapter) else { return false }
+            let name = SettingsKey.bookmarks(novelID: online.id)
+            let json = settings.defaults.string(forKey: name) ?? "[]"
+            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
+            return ids.contains(online.chapters[page.chapter].id)
+        }
+        let chapterID = webChapterID(page.chapter)
+        let key = chapterID == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey
+        guard let key else { return false }
+        return settings.bookmarks.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
     }
 
     /// 当前页开头附近的正文，作为书签摘要。Readium 没有页内文本接口：按章内比例从章节纯文本中截取，
@@ -252,50 +290,9 @@ extension ReadiumEPUBReaderModel {
     // MARK: 标注
 
     /// 选中引文在章纯文本中的 UTF-16 范围。
-    /// WebKit 跨段落选择会在块之间带换行，而纯文本提取直接拼接标签；先精确匹配，失败时忽略空白再匹配。
+    /// WebKit 跨段落选择会在块之间带换行，而纯文本提取直接拼接标签；统一交由 Core 的去空白偏移映射处理。
     private static func annotationRange(quote: String, in text: String, near progression: Double) -> NSRange? {
-        let needle = quote.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return nil }
-        if let start = SpeechText.selectedOffset(needle, in: text, near: progression) {
-            return NSRange(location: start, length: (needle as NSString).length)
-        }
-        let compact = needle.filter { !$0.isWhitespace }
-        guard !compact.isEmpty else { return nil }
-
-        var scalars: [Unicode.Scalar] = []
-        var offsets: [Int] = []
-        /// 去空白字符串的 UTF-16 位置 → 标量下标，兼顾 BMP 以外的字符。
-        var unitToScalar: [Int: Int] = [:]
-        var utf16Offset = 0
-        for scalar in text.unicodeScalars {
-            if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                for unit in 0..<scalar.utf16.count {
-                    unitToScalar[utf16Offset + unit] = scalars.count
-                }
-                scalars.append(scalar)
-                offsets.append(utf16Offset)
-            }
-            utf16Offset += scalar.utf16.count
-        }
-        let stripped = String(String.UnicodeScalarView(scalars)) as NSString
-        let target = compact as NSString
-        guard stripped.length > 0 else { return nil }
-        var candidates: [(location: Int, distance: Double)] = []
-        var cursor = 0
-        while cursor < stripped.length {
-            let found = stripped.range(of: target as String,
-                                       options: [], range: NSRange(location: cursor, length: stripped.length - cursor))
-            guard found.location != NSNotFound else { break }
-            candidates.append((found.location, abs(Double(found.location)
-                - progression * Double(stripped.length))))
-            cursor = NSMaxRange(found)
-        }
-        guard let best = candidates.min(by: { $0.distance < $1.distance }),
-              let startIndex = unitToScalar[best.location] else { return nil }
-        let endUTF16 = best.location + target.length
-        let end = unitToScalar[endUTF16].map { offsets[$0] } ?? utf16Offset
-        let start = offsets[startIndex]
-        return end > start ? NSRange(location: start, length: end - start) : nil
+        ReaderAnnotationResolver.locateSelection(quote: quote, in: text, near: progression)
     }
 
     /// 保存当前选中文字。位置以章内纯文本 UTF-16 偏移与引文持久化，渲染时按引文重新定位。
@@ -386,10 +383,11 @@ extension ReadiumEPUBReaderModel {
                 let css = ReaderAnnotation.normalizedHex(annotation.customColorHex).map { "#" + $0 } ?? annotation.color.lineCSS
                 style = .init(id: .init(rawValue: "novelia-\(annotation.style.rawValue)"), config: css)
             }
-            // 每段独立定位，命中任一片段都回到同一条摘录，避免整段框覆盖换行文字。
-            for range in projection.segments(in: selection) {
-                let start = max(0, range.location - 80)
-                let end = min(source.length, NSMaxRange(range) + 80)
+            // 每段独立定位，before/after 限制在所属段落内，避免跨越 </p><p> 导致 DOM Locator.Text 匹配失败。
+            for context in projection.segmentContexts(in: selection) {
+                let range = context.range
+                let start = max(context.paragraph.location, range.location - 80)
+                let end = min(NSMaxRange(context.paragraph), NSMaxRange(range) + 80)
                 let target = base.copy(locations: { $0.progression = Double(range.location) / Double(max(1, source.length)) }, text: {
                     $0.before = source.substring(with: NSRange(location: start, length: range.location - start))
                     $0.highlight = source.substring(with: range)
@@ -406,6 +404,16 @@ extension ReadiumEPUBReaderModel {
             guard let self, let id = UUID(uuidString: String(event.decoration.id.prefix(36))) else { return }
             self.lastAnnotationDecorationTap = Date()
             self.activeAnnotation = self.settings.annotations.annotation(id: id).map { .init(draft: .init(editing: $0), quick: true) }
+        }
+    }
+
+    /// 通过同 WebView JS 队列串行等待前面的 apply(decorations:in:) 完成注入后再通知卷页失效。
+    private func notifyAnnotationDecorationsApplied(on navigator: EPUBNavigatorViewController, generation: UUID) {
+        Task { [weak self, weak navigator] in
+            guard let navigator else { return }
+            _ = await navigator.evaluateJavaScript("void 0")
+            guard let self, self.annotationRefreshGeneration == generation, self.navigator === navigator else { return }
+            self.bumpAnnotationDecorationRevision()
         }
     }
 
@@ -433,6 +441,7 @@ extension ReadiumEPUBReaderModel {
 #if DEBUG
             appliedAnnotationDecorationCount = 0
 #endif
+            notifyAnnotationDecorationsApplied(on: navigator, generation: generation)
             return
         }
         Task { [weak self, weak navigator] in
@@ -453,6 +462,7 @@ extension ReadiumEPUBReaderModel {
 #if DEBUG
             self.appliedAnnotationDecorationCount = decorations.count
 #endif
+            self.notifyAnnotationDecorationsApplied(on: navigator, generation: generation)
         }
     }
 

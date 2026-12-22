@@ -134,6 +134,60 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
 
 /// 把持久化引文重新定位到当前章文本；偏移仍匹配时直接使用，否则按引文和上下文查找。
 enum ReaderAnnotationResolver {
+    /// 将选区引文（可能含 WebKit 跨段换行）定位回章纯文本的 UTF-16 范围；
+    /// 先精确匹配，失败时按去空白文本匹配并严格用去空白 UTF-16 偏移反查原文本起止位置。
+    static func locateSelection(quote: String, in text: String, near progression: Double) -> NSRange? {
+        let needle = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        if let start = SpeechText.selectedOffset(needle, in: text, near: progression) {
+            return NSRange(location: start, length: (needle as NSString).length)
+        }
+        let compact = String(String.UnicodeScalarView(needle.unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0)
+        }))
+        guard !compact.isEmpty else { return nil }
+
+        var scalars: [Unicode.Scalar] = []
+        var offsets: [Int] = []
+        var scalarEndOffsets: [Int] = []
+        /// 去空白字符串的 UTF-16 位置 → 标量下标，兼顾 BMP 以外的字符。
+        var unitToScalar: [Int: Int] = [:]
+        var utf16Offset = 0
+        var strippedUTF16Offset = 0
+        for scalar in text.unicodeScalars {
+            let scalarLen = scalar.utf16.count
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                for unit in 0..<scalarLen {
+                    unitToScalar[strippedUTF16Offset + unit] = scalars.count
+                }
+                scalars.append(scalar)
+                offsets.append(utf16Offset)
+                scalarEndOffsets.append(utf16Offset + scalarLen)
+                strippedUTF16Offset += scalarLen
+            }
+            utf16Offset += scalarLen
+        }
+        let stripped = String(String.UnicodeScalarView(scalars)) as NSString
+        let target = compact as NSString
+        guard stripped.length > 0, target.length > 0 else { return nil }
+        var candidates: [(location: Int, distance: Double)] = []
+        var cursor = 0
+        while cursor < stripped.length {
+            let found = stripped.range(of: target as String,
+                                       options: [], range: NSRange(location: cursor, length: stripped.length - cursor))
+            guard found.location != NSNotFound else { break }
+            candidates.append((found.location, abs(Double(found.location)
+                - progression * Double(stripped.length))))
+            cursor = NSMaxRange(found)
+        }
+        guard let best = candidates.min(by: { $0.distance < $1.distance }),
+              let startIndex = unitToScalar[best.location],
+              let lastIndex = unitToScalar[best.location + target.length - 1] else { return nil }
+        let start = offsets[startIndex]
+        let end = scalarEndOffsets[lastIndex]
+        return end > start ? NSRange(location: start, length: end - start) : nil
+    }
+
     /// 返回章节 UTF-16 范围；找不到或有无法区分的多个候选时返回 nil，交给界面标记失效。
     static func resolve(_ annotation: ReaderAnnotation, in text: String) -> NSRange? {
         let source = text as NSString

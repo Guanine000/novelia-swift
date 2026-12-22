@@ -44,6 +44,13 @@ final class EPUBReaderModel: ObservableObject {
         let vertical: Bool
     }
     @Published var annotationHighlights: [AnnotationHighlight] = []
+    /// 每次持久化标注变化递增，保证相邻页标注变更时 SwiftUI 也会刷新仿真卷页缓存。
+    @Published private(set) var annotationRevision: Int = 0
+    /// 每次本地或在线书签变化递增，保证平移槽位与仿真卷页纸面同步刷新书签丝带。
+    @Published private(set) var bookmarkRevision: Int = 0
+    var onlineNovelForBookmarks: Novel?
+    /// 当前是否正在选择正文文字；非 Published，仅用于实时屏蔽下拉书签手势而不触发整页重绘。
+    var isSelectingText = false
     @Published var annotationError: String?
     @Published private(set) var readingTimePoint = ReadingTimePoint.start
     private var recapTXT: TXTParsedBook?
@@ -287,7 +294,22 @@ final class EPUBReaderModel: ObservableObject {
         self.webContext = webContext; self.onReachedEnd = onReachedEnd
         self.layoutCoordinator = layoutCoordinator
         annotationObservation = settings.annotations.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in self?.refreshAnnotationHighlights() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.annotationRevision &+= 1
+                self.refreshAnnotationHighlights()
+            }
+        }
+        bookmarkObservation = settings.bookmarks.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.bookmarkRevision &+= 1 }
+        }
+        onlineBookmarkObservation = NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification, object: settings.defaults
+        ).sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.onlineNovelForBookmarks != nil else { return }
+                self.bookmarkRevision &+= 1
+            }
         }
         EPUBLocalFonts.registerSavedFonts()
         if let data = settings.defaults.data(forKey: settings.styleStorageKey),
@@ -305,10 +327,14 @@ final class EPUBReaderModel: ObservableObject {
     deinit {
         if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
         annotationObservation?.cancel()
+        bookmarkObservation?.cancel()
+        onlineBookmarkObservation?.cancel()
     }
 
     private var memoryWarningObserver: NSObjectProtocol?
     private var annotationObservation: AnyCancellable?
+    private var bookmarkObservation: AnyCancellable?
+    private var onlineBookmarkObservation: AnyCancellable?
 
     /// 在 3× 分辨率下，每页位图约占 14 MB。保留可见页面和两侧各 `radius`
     /// 页（可跨越相邻章节）；其他页面再次进入可视范围时，
@@ -457,6 +483,7 @@ final class EPUBReaderModel: ObservableObject {
         recapTXT = textBook.localRecapBook
         textTimeMetrics = textBook.localTimeMetrics
         textBookmarkKey = textBook.bookmarkKey
+        onlineNovelForBookmarks = textBook.onlineNovel
         textTOCWordCounts = textBook.tocWordCounts
         openTask = Task { [weak self] in
             await self?.open(source: textBook.source, unit: textBook.startUnit,
@@ -844,6 +871,7 @@ final class EPUBReaderModel: ObservableObject {
         let book = EPUBPageBook(generation: generation, coordinator: layoutCoordinator,
                                 ignoresNearWhite: bookBackgroundFollow == .ignoreNearWhite)
         book.onPagesChanged = { [weak self] in
+            self?.refreshAnnotationHighlights()
             self?.objectWillChange.send()
         }
         pageBook = book

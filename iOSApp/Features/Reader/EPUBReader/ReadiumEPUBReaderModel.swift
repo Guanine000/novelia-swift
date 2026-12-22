@@ -92,8 +92,23 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     /// 按章节缓存已解析的摘录装饰（包含临近章尾/章首时后台预热的相邻章），跨章仿真翻页快照可直接同步命中。
     var cachedChapterAnnotationDecorations: [Int: [Decoration]] = [:]
     private var annotationObservation: AnyCancellable?
+    private var bookmarkObservation: AnyCancellable?
+    private var onlineBookmarkObservation: AnyCancellable?
+    /// 按章节记录从真实 WebView 测得的单屏页宽比例，避免用约 1024 字节/位的粗估宽度导致前翻多页误判有书签。
+    var realPageWidthPerResource: [Int: Double] = [:]
+    /// 每次本地或在线书签变化递增，使仿真卷页快照重新截取并绘制最新丝带状态。
+    @Published private(set) var bookmarkRevision: Int = 0
+    /// 仿真卷页纸面正在遮挡真实 WebView（动画中或后台提交未收敛）时为 true，用于零延迟交接书签丝带。
+    @Published var curlCoversLiveSurface: Bool = false
     /// 每次刷新使用新的装饰组名：Readium 按组内差异注入脚本，复用旧组名会因“内容相同”跳过注入。
     var annotationDecorationGroup = "user-annotations"
+    /// 影子导航器同样按轮次更换组名，避免首次注入早于 WebView 装载被丢弃后跳过重注。
+    var curlSnapshotDecorationGroup = "user-annotations-preview"
+    /// 主导航器完成标注装饰注入（或清空）后递增，通知仿真卷页控制器刷新缓存快照。
+    @Published private(set) var annotationDecorationRevision: Int = 0
+    func bumpAnnotationDecorationRevision() {
+        annotationDecorationRevision &+= 1
+    }
     /// 书内图片（点图查看与目录页“图片”）；EPUB 复用打开前预检的原生容器读取图片。
     let imageLibrary = ReaderImageLibrary()
     var imageContainer: EPUBContainer?
@@ -214,10 +229,23 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         annotationObservation = settings.annotations.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.refreshAnnotationDecorations(force: true) }
         }
+        bookmarkObservation = settings.bookmarks.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.bookmarkRevision &+= 1 }
+        }
+        onlineBookmarkObservation = NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification, object: settings.defaults
+        ).sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.textBook?.onlineNovel != nil else { return }
+                self.bookmarkRevision &+= 1
+            }
+        }
     }
 
     deinit {
         annotationObservation?.cancel()
+        bookmarkObservation?.cancel()
+        onlineBookmarkObservation?.cancel()
     }
 
     // MARK: 打开
@@ -667,6 +695,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         })
 
         self.navigator = navigator
+        realPageWidthPerResource.removeAll()
         annotationDecorationChapter = nil
         redirectedOperation = nil
         pendingLocationCause = nil

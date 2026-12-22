@@ -43,6 +43,10 @@ struct EPUBPagerView: UIViewControllerRepresentable {
         var currentHighlights: [PageHighlight] = []
         var nextHighlights: [PageHighlight] = []
         var nextAheadHighlights: [PageHighlight] = []
+        var previousBookmarked: Bool = false
+        var currentBookmarked: Bool = false
+        var nextBookmarked: Bool = false
+        var nextAheadBookmarked: Bool = false
     }
 
     /// 返回是否可以朝该方向翻页（目标页必须已排版；动画期间返回 false）。
@@ -84,6 +88,8 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     var onHighlightSelection: (NSRange, String) -> Void = { _, _ in }
     var onStyleSelection: (NSRange, String) -> Void = { _, _ in }
     var onNoteSelection: (NSRange, String) -> Void = { _, _ in }
+    /// 选区状态变化回调（供外层实时屏蔽下拉书签手势）。
+    var onSelectionChange: (Bool) -> Void = { _ in }
     /// 三页位图由宿主从同一份排版缓存派生；每次 SwiftUI 更新都会重放。
     var curlEnabled = false
     var isRightToLeft = false
@@ -125,6 +131,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
         view.highlightSelectionHandler = onHighlightSelection
         view.styleSelectionHandler = onStyleSelection
         view.noteSelectionHandler = onNoteSelection
+        view.selectionChangeHandler = onSelectionChange
         container.update(images: images, curl: curlEnabled, isRightToLeft: isRightToLeft,
                          insets: paperInsets, color: paperColor, background: paperBackground)
         view.applySpeechRects(speechRects)
@@ -167,6 +174,9 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     private let previousImageView = UIImageView()
     private let currentImageView = UIImageView()
     private let nextImageView = UIImageView()
+    private let previousRibbonLayer = CAShapeLayer()
+    private let currentRibbonLayer = CAShapeLayer()
+    private let nextRibbonLayer = CAShapeLayer()
     private let selectionLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
     private var adjustingStart = false
@@ -175,6 +185,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     private var panGesture: UIPanGestureRecognizer!
     var curlTurnHandler: ((Bool, CGFloat) -> Void)?
     var curlSelectionHandler: ((Bool) -> Void)?
+    var selectionChangeHandler: ((Bool) -> Void)?
     var speechTapHandler: (() -> Void)?
     var speakSelectionHandler: ((NSRange) -> Void)?
     private var spokenRects: [CGRect] = []
@@ -197,9 +208,17 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
         strip.frame = bounds
         addSubview(strip)
 
-        for imageView in [previousImageView, currentImageView, nextImageView] {
+        for (imageView, ribbon) in [
+            (previousImageView, previousRibbonLayer),
+            (currentImageView, currentRibbonLayer),
+            (nextImageView, nextRibbonLayer),
+        ] {
             imageView.contentMode = .topLeft
             imageView.clipsToBounds = true
+            ribbon.strokeColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            ribbon.lineWidth = 0.5
+            ribbon.isHidden = true
+            imageView.layer.addSublayer(ribbon)
             strip.addSubview(imageView)
         }
         speechLayer.fillColor = UIColor.systemYellow.withAlphaComponent(0.30).cgColor
@@ -268,6 +287,9 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
         sameImage(a.previous, b.previous)
             && sameImage(a.current, b.current)
             && sameImage(a.next, b.next)
+            && a.previousBookmarked == b.previousBookmarked
+            && a.currentBookmarked == b.currentBookmarked
+            && a.nextBookmarked == b.nextBookmarked
             && a.size == b.size
     }
 
@@ -283,15 +305,20 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     private func layoutStripContent() {
         let width = max(bounds.width, pageSize.width)
         let height = max(bounds.height, pageSize.height)
-        let imageViews: [(UIImageView, CGImage?)] = isRightToLeft ? [
-            (nextImageView, images.next),
-            (currentImageView, images.current),
-            (previousImageView, images.previous),
+        let ribbonColor = (tintColor ?? UIColor(NoveliaStyle.brandGreen)).cgColor
+        let ribbonRect = ReaderBookmarkRibbonMetrics.rect(containerWidth: width, topY: 0)
+        let ribbonPath = ReaderBookmarkRibbonMetrics.cgPath(in: ribbonRect)
+        let imageViews: [(UIImageView, CGImage?, CAShapeLayer, Bool)] = isRightToLeft ? [
+            (nextImageView, images.next, nextRibbonLayer, images.nextBookmarked),
+            (currentImageView, images.current, currentRibbonLayer, images.currentBookmarked),
+            (previousImageView, images.previous, previousRibbonLayer, images.previousBookmarked),
         ] : [
-            (previousImageView, images.previous),
-            (currentImageView, images.current),
-            (nextImageView, images.next),
+            (previousImageView, images.previous, previousRibbonLayer, images.previousBookmarked),
+            (currentImageView, images.current, currentRibbonLayer, images.currentBookmarked),
+            (nextImageView, images.next, nextRibbonLayer, images.nextBookmarked),
         ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for (index, item) in imageViews.enumerated() {
             let frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
             item.0.frame = frame
@@ -299,7 +326,12 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
             item.0.image = item.1.map {
                 UIImage(cgImage: $0, scale: UIScreen.main.scale, orientation: .up)
             }
+            item.2.frame = item.0.bounds
+            item.2.fillColor = ribbonColor
+            item.2.path = ribbonPath
+            item.2.isHidden = curlTurnHandler != nil || !item.3 || item.1 == nil
         }
+        CATransaction.commit()
         selectionLayer.frame = currentImageView.bounds
         handlesLayer.frame = currentImageView.bounds
         // 当前页始终位于中间槽位。
@@ -321,14 +353,23 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
         for image in [previousImageView, currentImageView, nextImageView] { image.isHidden = enabled }
         // 高亮图层挂在当前位图上，因此隐藏图片时改为只清空 UIImage，保留图层。
         currentImageView.isHidden = false
-        if enabled { previousImageView.image = nil; currentImageView.image = nil; nextImageView.image = nil }
+        if enabled {
+            previousImageView.image = nil; currentImageView.image = nil; nextImageView.image = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previousRibbonLayer.isHidden = true
+            currentRibbonLayer.isHidden = true
+            nextRibbonLayer.isHidden = true
+            CATransaction.commit()
+        }
         else { layoutStripContent() }
         updateCurlSelection()
     }
 
     private func updateCurlSelection() {
-        guard curlTurnHandler != nil else { panGesture.isEnabled = true; return }
         let selecting = selectionInitialRange != nil
+        selectionChangeHandler?(selecting)
+        guard curlTurnHandler != nil else { panGesture.isEnabled = true; return }
         panGesture.isEnabled = selecting
         curlSelectionHandler?(selecting)
     }
@@ -722,6 +763,7 @@ final class EPUBPagerContainer: UIViewController {
     private struct ComposedSheetEntry {
         let source: CGImage
         let highlights: [EPUBPagerView.PageHighlight]
+        let bookmarked: Bool
         let composed: UIImage
     }
 
@@ -762,8 +804,19 @@ final class EPUBPagerContainer: UIViewController {
 
     func update(images: EPUBPagerView.PageImages, curl: Bool, isRightToLeft: Bool, insets: UIEdgeInsets, color: UIColor, background: UIImage?) {
         if turning { deferred = (images, curl, isRightToLeft, insets, color, background); return }
-        // 已经显示目标快照时，等待模型提交，不能重放提交前的当前页。
-        if awaitingCommit, EPUBPagerUIView.sameImage(images.current, staleCurrent), self.curl == curl, self.isRightToLeft == isRightToLeft { return }
+        // 已经显示目标快照时，等待模型提交，不能重放提交前的当前页；若标注或书签发生变化则必须刷新。
+        if awaitingCommit,
+           EPUBPagerUIView.sameImage(images.current, staleCurrent),
+           self.curl == curl,
+           self.isRightToLeft == isRightToLeft,
+           images.currentHighlights == input.currentHighlights,
+           images.previousHighlights == input.previousHighlights,
+           images.nextHighlights == input.nextHighlights,
+           images.nextAheadHighlights == input.nextAheadHighlights,
+           images.currentBookmarked == input.currentBookmarked,
+           images.previousBookmarked == input.previousBookmarked,
+           images.nextBookmarked == input.nextBookmarked,
+           images.nextAheadBookmarked == input.nextAheadBookmarked { return }
         awaitingCommit = false
         let changed = input != images || self.curl != curl || self.isRightToLeft != isRightToLeft
             || paperInsets != (curl ? insets : .zero)
@@ -869,30 +922,33 @@ final class EPUBPagerContainer: UIViewController {
         }
 
         let backdrop = paperBackdrop(scale: scale)
+        let ribbonColor = view.tintColor ?? UIColor(NoveliaStyle.brandGreen)
         let pendingTargetSlot: Int? = pendingTapTurn.map { $0.forward ? 1 : -1 }
         // 复用相邻页与 +2 预热页已合成的纸面及 GPU 纹理；正常/快速翻页时前/当前/后三页均直接命中缓存，
         // 未命中的邻页与 +2 页交由后台线程离屏合成并在完成后推送至 Metal 预上传，不阻塞主线程起播。
         var result: [Int: UIImage] = [:]
         var nextCache: [ComposedSheetEntry] = []
-        var missingBackgroundSlots: [(slot: Int, image: CGImage, highlights: [EPUBPagerView.PageHighlight])] = []
+        var missingBackgroundSlots: [(slot: Int, image: CGImage, highlights: [EPUBPagerView.PageHighlight], bookmarked: Bool)] = []
         nextCache.reserveCapacity(4)
-        for (slot, image, highlights) in [(-1, input.previous, input.previousHighlights),
-                                          (0, input.current, input.currentHighlights),
-                                          (1, input.next, input.nextHighlights),
-                                          (2, input.nextAhead, input.nextAheadHighlights)] {
+        for (slot, image, highlights, bookmarked) in [
+            (-1, input.previous, input.previousHighlights, input.previousBookmarked),
+            (0, input.current, input.currentHighlights, input.currentBookmarked),
+            (1, input.next, input.nextHighlights, input.nextBookmarked),
+            (2, input.nextAhead, input.nextAheadHighlights, input.nextAheadBookmarked),
+        ] {
             guard let image else { continue }
-            if let existing = composedCache.first(where: { CFEqual($0.source, image) && $0.highlights == highlights }) {
+            if let existing = composedCache.first(where: { CFEqual($0.source, image) && $0.highlights == highlights && $0.bookmarked == bookmarked }) {
                 result[slot] = existing.composed
                 nextCache.append(existing)
             } else if slot == 0 || slot == pendingTargetSlot {
                 // 当前页（或即将立刻起播的冷连点目标页）同步合成，保证零白屏与立即可翻。
-                let composed = Self.composeSheet(image, highlights: highlights, backdrop: backdrop,
-                                                 viewSize: view.bounds.size, insets: paperInsets,
+                let composed = Self.composeSheet(image, highlights: highlights, bookmarked: bookmarked, ribbonColor: ribbonColor,
+                                                 backdrop: backdrop, viewSize: view.bounds.size, insets: paperInsets,
                                                  contentSize: input.size, scale: scale)
                 result[slot] = composed
-                nextCache.append(ComposedSheetEntry(source: image, highlights: highlights, composed: composed))
+                nextCache.append(ComposedSheetEntry(source: image, highlights: highlights, bookmarked: bookmarked, composed: composed))
             } else {
-                missingBackgroundSlots.append((slot, image, highlights))
+                missingBackgroundSlots.append((slot, image, highlights, bookmarked))
             }
         }
         composedCache = nextCache
@@ -916,23 +972,32 @@ final class EPUBPagerContainer: UIViewController {
             for item in orderedMissing {
                 if Task.isCancelled { return }
                 let composed = EPUBPagerContainer.composeSheet(
-                    item.image, highlights: item.highlights, backdrop: backdrop,
-                    viewSize: viewSize, insets: insets, contentSize: contentSize, scale: scale
+                    item.image, highlights: item.highlights, bookmarked: item.bookmarked, ribbonColor: ribbonColor,
+                    backdrop: backdrop, viewSize: viewSize, insets: insets, contentSize: contentSize, scale: scale
                 )
                 if Task.isCancelled { return }
                 await MainActor.run { [weak self] in
                     guard let self, self.cachedSurfaceSignature == signature, let pager = self.pager else { return }
-                    let entry = ComposedSheetEntry(source: item.image, highlights: item.highlights, composed: composed)
-                    if !self.composedCache.contains(where: { CFEqual($0.source, item.image) && $0.highlights == item.highlights }) {
+                    let entry = ComposedSheetEntry(source: item.image, highlights: item.highlights, bookmarked: item.bookmarked, composed: composed)
+                    if !self.composedCache.contains(where: { CFEqual($0.source, item.image) && $0.highlights == item.highlights && $0.bookmarked == item.bookmarked }) {
                         self.composedCache.append(entry)
                         if self.composedCache.count > 6 { self.composedCache.removeFirst() }
                     }
-                    // 仅当该页仍对应当前槽位时更新页面表并触发 Metal 异步纹理预热。
+                    // 仅当该页位图、标注高亮与书签状态均仍对应当前槽位时更新页面表并触发 Metal 异步纹理预热。
                     let slotMatches: Bool
                     switch item.slot {
-                    case -1: slotMatches = EPUBPagerUIView.sameImage(self.input.previous, item.image)
-                    case 1: slotMatches = EPUBPagerUIView.sameImage(self.input.next, item.image)
-                    case 2: slotMatches = EPUBPagerUIView.sameImage(self.input.nextAhead, item.image)
+                    case -1:
+                        slotMatches = EPUBPagerUIView.sameImage(self.input.previous, item.image)
+                            && self.input.previousHighlights == item.highlights
+                            && self.input.previousBookmarked == item.bookmarked
+                    case 1:
+                        slotMatches = EPUBPagerUIView.sameImage(self.input.next, item.image)
+                            && self.input.nextHighlights == item.highlights
+                            && self.input.nextBookmarked == item.bookmarked
+                    case 2:
+                        slotMatches = EPUBPagerUIView.sameImage(self.input.nextAhead, item.image)
+                            && self.input.nextAheadHighlights == item.highlights
+                            && self.input.nextAheadBookmarked == item.bookmarked
                     default: slotMatches = false
                     }
                     if slotMatches {
@@ -969,6 +1034,8 @@ final class EPUBPagerContainer: UIViewController {
     private nonisolated static func composeSheet(
         _ image: CGImage,
         highlights: [EPUBPagerView.PageHighlight],
+        bookmarked: Bool,
+        ribbonColor: UIColor,
         backdrop: UIImage,
         viewSize: CGSize,
         insets: UIEdgeInsets,
@@ -978,7 +1045,7 @@ final class EPUBPagerContainer: UIViewController {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
-        return UIGraphicsImageRenderer(size: viewSize, format: format).image { _ in
+        return UIGraphicsImageRenderer(size: viewSize, format: format).image { context in
             backdrop.draw(at: .zero)
             // 延展位图最外侧的背景像素，避免书籍彩色扉页或自定义背景在安全区出现异色带。
             let x = insets.left, y = insets.top
@@ -1011,6 +1078,10 @@ final class EPUBPagerContainer: UIViewController {
                     path.stroke()
                 }
             }
+            // 书签丝带直接画进纸面快照，随 3D 卷页一起翻入/翻出，消除落页提交延迟。
+            if bookmarked {
+                ReaderBookmarkRibbonMetrics.draw(in: context.cgContext, containerWidth: viewSize.width, topY: y, color: ribbonColor)
+            }
         }
     }
     private func beginTurn() {
@@ -1024,7 +1095,9 @@ final class EPUBPagerContainer: UIViewController {
         turning = false
         interaction.setCurlAnimating(false)
         if completed {
-            staleCurrent = input.current; awaitingCommit = true
+            if interaction.canTurnProvider?(forward) == true {
+                staleCurrent = input.current; awaitingCommit = true
+            }
             interaction.commitHandler?(forward)
         } else {
             // 取消拖动时三页内容并未改变，pager 已恢复 restingImage，无需重绘或重传纹理。
@@ -1054,13 +1127,15 @@ final class EPUBPagerContainer: UIViewController {
            view.bounds.width > 0, view.bounds.height > 0 {
             // 若后台合成尚未完成但用户已提前点按，原地兜底同步合成目标页，避免误判为无法翻页。
             let highlights = forward ? input.nextHighlights : input.previousHighlights
+            let bookmarked = forward ? input.nextBookmarked : input.previousBookmarked
+            let ribbonColor = view.tintColor ?? UIColor(NoveliaStyle.brandGreen)
             let scale = view.window?.screen.scale ?? UIScreen.main.scale
             let backdrop = paperBackdrop(scale: scale)
-            let composed = Self.composeSheet(rawImage, highlights: highlights, backdrop: backdrop,
-                                             viewSize: view.bounds.size, insets: paperInsets,
+            let composed = Self.composeSheet(rawImage, highlights: highlights, bookmarked: bookmarked, ribbonColor: ribbonColor,
+                                             backdrop: backdrop, viewSize: view.bounds.size, insets: paperInsets,
                                              contentSize: input.size, scale: scale)
             pages[targetSlot] = composed
-            composedCache.append(ComposedSheetEntry(source: rawImage, highlights: highlights, composed: composed))
+            composedCache.append(ComposedSheetEntry(source: rawImage, highlights: highlights, bookmarked: bookmarked, composed: composed))
             pager.setImages(previous: pages[-1], current: pages[0], next: pages[1], lookahead: pages[2])
         }
         guard pager.turn(forward: forward, touchYRatio: touchYRatio) else {

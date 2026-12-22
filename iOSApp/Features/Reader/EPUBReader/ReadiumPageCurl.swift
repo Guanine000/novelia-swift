@@ -128,6 +128,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     /// 这段时间 pager pan 与 coldPan 都必须保持关闭，否则同一次手势会被两套识别器重复处理。
     private var burstGestureActive = false
     private var speechObservation: AnyCancellable?
+    private var annotationObservation: AnyCancellable?
+    private var bookmarkObservation: AnyCancellable?
     private var boundPans = NSHashTable<UIPanGestureRecognizer>.weakObjects()
     private lazy var coldPan = UIPanGestureRecognizer(target: self, action: #selector(coldSwipe(_:)))
     private lazy var burstObserver = ReadiumCurlBurstObserver()
@@ -197,6 +199,12 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         model?.onCurlTurn = { [weak self] in self?.requestTurn(forward: $0) ?? false }
         model?.cancelCurl = { [weak self] in await self?.cancelAndWait() }
         speechObservation = model?.speech.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.refresh() }
+        }
+        annotationObservation = model?.$annotationDecorationRevision.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.refresh() }
+        }
+        bookmarkObservation = model?.$bookmarkRevision.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.refresh() }
         }
         memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -288,6 +296,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             if gesture.view === host?.view { host?.view.removeGestureRecognizer(gesture) }
         }
         model?.onCurlTurn = nil; model?.cancelCurl = nil
+        model?.curlCoversLiveSurface = false
         Task { [self] in await cancelAndWait() }
     }
 
@@ -361,6 +370,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         }
         let settled = !turning && aligned && pendingCommits.isEmpty && commitTask == nil
         pager.view.layer.mask = settled ? paperMask : nil
+        if let model, model.curlCoversLiveSurface != !settled {
+            model.curlCoversLiveSurface = !settled
+        }
     }
     /// 动画期间第二次触摸由被动观察器独占；不启用 coldPan，避免同一次手势被重复翻页。
     private func setBurstCapture(_ active: Bool) {
@@ -492,7 +504,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 guard available, key == self.key else { throw CancellationError() }
                 guard let origin = model.locator else { throw CurlError.notReady }
                 // 首屏刚通过 waitForWebPresentation(afterScreenUpdates: true) 屏障，跳过第二次强制提交可减少首屏准备耗时。
-                let current = try await snapshot(in: real, afterScreenUpdates: !alreadyPresented)
+                let current = try await snapshot(in: real, for: origin, afterScreenUpdates: !alreadyPresented)
                 result[0] = ReadiumCurlSheet(slot: 0, image: current, location: origin)
                 cover.image = current; cover.isHidden = true
                 model.warmAdjacentChapterAnnotations(around: origin)
@@ -508,7 +520,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 try await waitForPage(in: snapshotNav, maximumAttempts: reused ? 500 : 1000)
                 if let location = try await model.previewCurlNeighbor(forward: forward, transaction: token) {
                     try await waitForPage()
-                    result[forward ? 1 : -1] = ReadiumCurlSheet(slot: forward ? 1 : -1, image: try await snapshot(), location: location)
+                    result[forward ? 1 : -1] = ReadiumCurlSheet(slot: forward ? 1 : -1, image: try await snapshot(for: location), location: location)
                 }
                 resolvedDirections.insert(forward)
                 if forward != gaps.last {
@@ -673,7 +685,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         cachedPaperBackdrop = (key, backdrop)
         return backdrop
     }
-    private func snapshot(in source: EPUBNavigatorViewController? = nil, afterScreenUpdates: Bool = true) async throws -> UIImage {
+    private func snapshot(in source: EPUBNavigatorViewController? = nil, for locator: Locator? = nil, afterScreenUpdates: Bool = true) async throws -> UIImage {
         guard let model else { throw CurlError.notReady }
         let webs = visibleWebViews(in: source)
         guard !webs.isEmpty else { throw CurlError.notReady }
@@ -696,14 +708,24 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         let backdrop = paperBackdrop(model: model, scale: scale, bookColor: bookColor)
         let targetSize = view.bounds.size
         let capturedItems = captures
+        if let locator {
+            model.recordRealPageWidth(for: locator, webView: webs.first)
+        }
+        let bookmarked = locator.map { model.isLocationBookmarked($0) } ?? false
+        let ribbonTopY = view.safeAreaInsets.top
+        let ribbonColor = view.tintColor ?? UIColor(NoveliaStyle.brandGreen)
         // 把全屏纸面与 WebView 截图合成移至后台线程，避免快翻预热时阻塞主线程 120Hz 卷页动画。
         let image = await Task.detached(priority: .userInitiated) {
             let format = UIGraphicsImageRendererFormat()
             format.scale = scale
             format.opaque = true
-            return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            return UIGraphicsImageRenderer(size: targetSize, format: format).image { context in
                 backdrop.draw(at: .zero)
                 for (rect, captured) in capturedItems { captured.draw(in: rect) }
+                // 书签丝带直接合成进卷页纸面快照，随页翻入/翻出，与静止态丝带零延迟交接。
+                if bookmarked {
+                    ReaderBookmarkRibbonMetrics.draw(in: context.cgContext, containerWidth: targetSize.width, topY: ribbonTopY, color: ribbonColor)
+                }
             }
         }.value
         try Task.checkCancellation()
@@ -772,6 +794,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         turnStartedAt = CACurrentMediaTime()
 #endif
         model?.curlReady = false
+        model?.curlCoversLiveSurface = true
         canvas.blocksTouches = true; pager.view.layer.mask = nil
     }
     private func startLookahead(forward: Bool) {
@@ -825,7 +848,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                         let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: origin.location, forward: side, resetOrigin: filledSide || !previousLanded || needsWarmup)
                         if let location {
                             try await self.waitForPage(in: snapshotNav)
-                            page = ReadiumCurlSheet(slot: side ? 1 : -1, image: try await self.snapshot(in: snapshotNav), location: location)
+                            page = ReadiumCurlSheet(slot: side ? 1 : -1, image: try await self.snapshot(in: snapshotNav, for: location), location: location)
                         }
                         movedSnapshot = true
                     }
@@ -848,7 +871,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     return .boundary
                 }
                 try await self.waitForPage(in: snapshotNav)
-                let image = try await self.snapshot(in: snapshotNav)
+                let image = try await self.snapshot(in: snapshotNav, for: location)
                 try Task.checkCancellation()
                 guard self.available, self.renderingConfiguration == configuration else { return nil }
                 // 预热拍完 +2 页后立即异步上传至 Metal 纹理缓存，消除连翻首帧的同步纹理上传卡顿。
@@ -914,9 +937,17 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             case nil:
                 break
             }
+            let configurationStillValid = self.snapshotConfiguration == self.renderingConfiguration
             self.ahead = nil; self.carried = nil
-            self.sheets = pages; self.resolvedDirections = resolved
-            self.preparedKey = self.key; self.failedKey = nil
+            if configurationStillValid {
+                self.sheets = pages; self.resolvedDirections = resolved
+                self.preparedKey = self.key; self.failedKey = nil
+            } else {
+                // 动画期间标注修订号或外观配置已变化，丢弃旧截图交给 refresh 重截最新纸面。
+                self.sheets = [:]; self.resolvedDirections = []
+                self.preparedKey = nil; self.failedKey = nil
+                self.discardSnapshot()
+            }
             self.cover.isHidden = true
             model.curlReady = true
             self.syncPagerSheets()
@@ -1138,6 +1169,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         displayLocation = nil
         carried = nil; resolvedDirections = []; firstPresentedKey = nil
         if model?.curlReady == true { model?.curlReady = false }
+        model?.curlCoversLiveSurface = false
         discardSnapshot()
         pager.view.layer.mask = paperMask; cover.isHidden = true; stopLoadingIndicator(); canvas.blocksTouches = false
         updatePaperVisibility()

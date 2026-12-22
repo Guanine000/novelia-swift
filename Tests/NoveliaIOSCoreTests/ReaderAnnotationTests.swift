@@ -197,6 +197,59 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertEqual(projection.segments(in: text.range(of: "甲&乙")), [text.range(of: "甲&乙")])
     }
 
+    func testSegmentContextsKeepParagraphBoundaries() throws {
+        let html = "<p>上一段末尾。</p><p>本段开头目标词本段结尾。</p><p>下一段开头。</p>"
+        let projection = BookTextSearch.AnnotationText(html: html)
+        XCTAssertEqual(projection.text, BookTextSearch.plainText(html: html))
+        let text = projection.text as NSString
+
+        let single = text.range(of: "目标词")
+        XCTAssertNotEqual(single.location, NSNotFound)
+        let singleContexts = projection.segmentContexts(in: single)
+        XCTAssertEqual(singleContexts.count, 1)
+        let singleContext = singleContexts[0]
+        XCTAssertEqual(text.substring(with: singleContext.range), "目标词")
+        XCTAssertEqual(text.substring(with: singleContext.paragraph), "本段开头目标词本段结尾。")
+        let beforeStart = max(singleContext.paragraph.location, singleContext.range.location - 80)
+        let afterEnd = min(NSMaxRange(singleContext.paragraph), NSMaxRange(singleContext.range) + 80)
+        XCTAssertEqual(text.substring(with: NSRange(location: beforeStart, length: singleContext.range.location - beforeStart)), "本段开头")
+        XCTAssertEqual(text.substring(with: NSRange(location: NSMaxRange(singleContext.range), length: afterEnd - NSMaxRange(singleContext.range))), "本段结尾。")
+
+        let cross = text.range(of: "结尾。下一段")
+        XCTAssertNotEqual(cross.location, NSNotFound)
+        let crossContexts = projection.segmentContexts(in: cross)
+        XCTAssertEqual(crossContexts.map { text.substring(with: $0.range) }, ["结尾。", "下一段"])
+        XCTAssertEqual(crossContexts.map { text.substring(with: $0.paragraph) }, ["本段开头目标词本段结尾。", "下一段开头。"])
+    }
+
+    func testLocateSelectionCrossParagraphWithIndentationAndEmoji() throws {
+        let html = "<p>　　第一段很长用于制造缩进与空白偏移😀。</p>\n<p>　　重复句。这是跨段起点</p><p>　　这是跨段终点。</p><p>　　重复句。</p>"
+        let projection = BookTextSearch.AnnotationText(html: html)
+        let text = projection.text as NSString
+        // 模拟 WebKit 跨段选区：段间带换行，且末尾不带下一段缩进空白。
+        let webQuote = "这是跨段起点\n\n这是跨段终点。"
+        let range = try XCTUnwrap(ReaderAnnotationResolver.locateSelection(quote: webQuote, in: projection.text, near: 0.5))
+        let matched = text.substring(with: range)
+        XCTAssertEqual(matched, "这是跨段起点　　这是跨段终点。")
+        XCTAssertFalse(matched.hasSuffix("　"))
+
+        // 经持久化 resolver 与段内上下文拆分后仍能准确拆出两段，且不跨段。
+        let saved = annotation(start: range.location, quote: matched)
+        let resolved = try XCTUnwrap(ReaderAnnotationResolver.resolve(saved, in: projection.text))
+        XCTAssertEqual(resolved, range)
+        let contexts = projection.segmentContexts(in: resolved)
+        XCTAssertEqual(contexts.map { text.substring(with: $0.range) }, ["这是跨段起点", "这是跨段终点。"])
+
+        // 选区到达全文末尾边界时不会越界或丢失尾字符。
+        let tailRange = try XCTUnwrap(ReaderAnnotationResolver.locateSelection(quote: "重复句。", in: projection.text, near: 0.98))
+        XCTAssertEqual(NSMaxRange(tailRange), text.length)
+        XCTAssertEqual(text.substring(with: tailRange), "重复句。")
+
+        // 前后两处重复句按 near progression 消歧。
+        let headRange = try XCTUnwrap(ReaderAnnotationResolver.locateSelection(quote: "重复句。", in: projection.text, near: 0.25))
+        XCTAssertLessThan(headRange.location, tailRange.location)
+    }
+
     func testCustomInkRoundTripDraftFavoritesAndPresetReset() throws {
         let name = "test.ink." + UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
