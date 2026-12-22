@@ -8,10 +8,32 @@
 - [开始开发](#开始开发)
 - [目录与依赖方向](#目录与依赖方向)
 - [启动、导航和状态生命周期](#启动导航和状态生命周期)
+  - [iPad 窗口布局](#ipad-窗口布局)
+  - [iPad 硬件键盘与指针](#ipad-硬件键盘与指针)
 - [功能实现地图](#功能实现地图)
 - [API、数据模型与认证](#api数据模型与认证)
+  - [现有入口](#现有入口)
+  - [替换 API 的步骤](#替换-api-的步骤)
+  - [认证不可随意改变的约定](#认证不可随意改变的约定)
 - [本地状态与跨功能连接](#本地状态与跨功能连接)
 - [阅读器实现](#阅读器实现)
+  - [朗读实现](#朗读实现)
+  - [阅读器引擎与背景适配](#阅读器引擎与背景适配)
+  - [TXT 手工目录](#txt-手工目录)
+  - [文本分页与按需加载](#文本分页与按需加载)
+  - [单书偏好与文字投影](#单书偏好与文字投影)
+  - [阅读器界面共用组件](#阅读器界面共用组件)
+  - [书签与书内搜索](#书签与书内搜索)
+  - [摘录与笔记](#摘录与笔记)
+  - [字数统计与书内图片](#字数统计与书内图片)
+  - [进度恢复与设置兼容](#进度恢复与设置兼容)
+  - [原生分页、缓存与资源边界](#原生分页缓存与资源边界)
+  - [本地剩余阅读时间](#本地剩余阅读时间)
+- [AI 阅读辅助实现](#ai-阅读辅助实现)
+  - [AI 阅读辅助基础设施](#ai-阅读辅助基础设施)
+  - [AI 前情回顾](#ai-前情回顾)
+  - [跨卷人物词条](#跨卷人物词条)
+  - [世界观词条与选字 AI 解析](#世界观词条与选字-ai-解析)
 - [网络小说 EPUB 章节同步与更新](#网络小说-epub-章节同步与更新)
   - [手动更新事务](#手动更新事务)
   - [ID 阅读状态与同步](#id-阅读状态与同步)
@@ -19,6 +41,9 @@
   - [管理入口与核对性能](#管理入口与核对性能)
   - [旧下载配置确认](#旧下载配置确认)
 - [书库、文件与统计实现](#书库文件与统计实现)
+  - [EPUB 工具箱](#epub-工具箱)
+  - [网络小说书架与作品主页](#网络小说书架与作品主页)
+  - [统一下载队列](#统一下载队列)
 - [WebDAV 同步实现](#webdav-同步实现)
 - [网络、缓存与诊断约定](#网络缓存与诊断约定)
 - [新增、修改与删除功能](#新增修改与删除功能)
@@ -107,6 +132,22 @@ Root 还连接账号恢复、续期注册、账号变化后的收藏本地缓存
 
 API 失败时尝试同一仓库的 `/releases/latest` 网页重定向，只从最终 URL 读取标签；最终地址必须满足既有 HTTPS/仓库来源检查，标签必须可解析且没有预发布后缀。不解析 HTML，因此这条备用结果没有摘要。不使用第三方镜像、不内置 GitHub 令牌。API 和网页均失败时保留 API 原错误；403 且匿名剩余额度为零、或 429，会提示限流，其他失败提示暂时无法获取版本信息。回退与不可信重定向由 `ReleaseUpdateTests` 覆盖。
 
+### iPad 窗口布局
+
+`NovelDetailView` 在导航内容区通过 GeometryReader 读取实际可用宽度，800 点起并排作品资料和简介；辅助功能大字号保持纵排。只切换无状态展示片段，详情加载与导航仍由外层持有，旋转不重建业务实例。文库详情、论坛帖子详情、阅读设置和听书主面板限制内层内容可读宽度，不限制外层滚动容器、导航栏或阅读视口。阅读统计在常规水平尺寸且非无障碍大字号下将“阅读概览”四项排成双列网格，保留 `CompatLabeledContent` 可访问性标签。译源进度单独使用面板展示。书库支持 `.onDrop` 接收分屏拖入的书籍文件（`LibraryImportModel.handleDroppedProviders` 先复制到临时目录再走统一导入与 Kindle 转换确认，结束后清理临时目录；`isBusy` 覆盖暂存、转换确认和导入，接收拖放时同步占用入口，外部打开队列在忙碌结束后继续消费），人物卡头像区与编辑页支持拖入角色图片。原生分页引擎 `EPUBReaderModel.scheduleRelayout` 对 `.resize`（分屏或台前调度连续拖拽改变窗口尺寸）做 120ms 防抖，期间保留当前 `pageBook` 与锚点，避免逐帧清空页面重排。`test_api_architecture_ui.py` 的 `testAdaptiveNovelDetailRotation` 检查详情横竖屏编排和边界；`testNativeReaderPanelRotation`、`testReadiumReaderPanelRotation` 检查两种引擎旋转后设置面板的宽度及关闭操作。验证 runner 同时支持 iPhone/iPad；不替代分屏连续缩放和真机阅读位置验收。
+
+`DiscoverView` 以窗口宽度扣除边距并限制内容上限，计算 1–3 个等宽卡片列；大字号退为单列。查询、分页和 `ScrollViewReader` 仍由原层持有。书库 `libraryListRow` 只限制行内内容，不替换 `List` 或拖选坐标系；搜索栏与批量栏保持外层满宽。`LibrarySelectionBar` 默认把计数与四个操作放在同一行，仅在超窄宽度或较大字号下把计数换行到动作上方（四个操作仍保持同一排），在辅助功能字号下转为两列网格；动作共享同一选择状态。UI回归 `testAdaptiveDiscoveryAndLibrarySelection` 检查卡片宽度、导航、多选旋转和各操作可达性。Readium编号合成书的 `testReadiumRotationKeepsVisibleParagraph` 检查章中旋转后的同一正文标记实际可见性，不能外推至任意真实书籍、原生引擎或分屏连续缩放。
+
+Readium宿主在 `viewWillTransition` 调用父类前由模型捕获真实导航器的 Locator，尺寸过渡期间忽略临时位置回报，完成后恢复并等待稳定位置再提交。连续过渡复用最初锚点、取消较早恢复任务；显式翻页/跳转/朗读等通过 `markNavigation` 撤销旧恢复。后台窗口快照不发起恢复；失败时保留进度保护并显示重开入口。`testReadiumRotationKeepsVisibleParagraph` 在章中定位实际正文标记，检查横竖屏和重启恢复；不代表真机、复杂版式、连续分屏缩放或原生引擎已全部验收。
+
+Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内容区切为480点/compact或恢复宽度，检查收起展开与状态保持；仅在独立 bundle id 和架构验证组装同时满足时启用，按钮与标记均不进入 Release，由 `check_architecture_release.py` 检查。此测试改变内容宽度和尺寸类别，不能作为真实 Stage Manager/分屏拖拽验收。第三批UI方法覆盖双栏阅读返回、搜索保留、窄宽切换，以及300本合成书库中的阅读返回定位；截图与实际执行结果保存在仓库外。
+
+### iPad 硬件键盘与指针
+
+`Shared/KeyboardNavigation.swift` 的 `PageKeyAction` 由页面提供操作，`PageKeyboardButtons` 使用 focusedSceneValue 发布当前窗口操作，由 App 的 `PageKeyboardCommands` 在系统菜单中注册 keyboardShortcut 和快捷键说明，页面内的 UIKit 非文本 UIKeyInput 接收器只在当前页空闲时取得焦点，空 inputView 不显示软键盘；文本编辑、非空选区和控件焦点优先。锚点也用于读取本窗口的滚动视口；作用域随页面/窗口生命周期释放，不设全局键盘分发。SwiftUI 弹层在自身注册关闭快捷键，避免后方阅读页响应退出。文本输入或正文选字的 responder 优先，不能为翻页抢走编辑焦点。命令上下文每页稳定持有，只发布可比较的操作说明；回调随页面更新，避免把新闭包数组反复发布到焦点系统。iOS16+用focusedSceneValue，iOS15用非可空focusedValue和同一接收器兼容。书库、发现与社区通过 `browseKeyboardActions` 使用已筛选和排序的目标数组及原有选择/阅读环境动作，不建立第二份状态；云端书目不绕过下载确认。社区列表工具栏搜索图标与 `⌘F` 共用同一展开式搜索栏（复用 `LibrarySearchField`），由 `ForumStore.submitSearch` 提交检索、`clearSearch` 在清空或取消时按 `activeServerQuery` 自动恢复原列表；`⌘N` 打开新帖编辑页。
+
+分页快捷键调用原模型 `commitTurn` / `goForward` / `goBackward`，滚动快捷键移动当前视口的真实 UIScrollView 并暂停朗读跟随，沿用原进度观察；四个阅读面共用 `readerExtendedKeyboardActions` 提供 `⌘B`（书签）、`⌘I`（摘录与笔记）、`⌘L`（朗读）、`⌘[` / `⌘]`（上一章／下一章）与 `⌘-` / `⌘=`（缩小／增大字号）。滚动阅读设置仍使用注入的同一 ReaderSettings。`pointerBookMenu` 仅在悬停时提供菜单内容，触摸长按留给原拖选；拖选识别器拒绝 indirectPointer。UI回归用 XCTest 的实际 typeKey 输入，分别覆盖浏览焦点和各阅读引擎；不得把模拟器按键通过外推到真实硬件、VoiceOver 或旧系统运行。
+
 ## 功能实现地图
 
 下表路径除特别标明外均相对 `iOSApp/Features/`。
@@ -155,22 +196,6 @@ Root 随账号切换调用 `ReadingHistoryStore.syncAccount`。历史列表按�
 
 设置通过 `SettingsKeys.swift` 中的已有键及对应状态对象保存偏好。背景、字体、标签和分章规则有各自的存储/适配；设置界面负责用户操作，阅读器负责消费结果，同步通过 App 适配获取可同步部分。新增设置时明确默认值、已保存值、立即生效范围和是否同步。
 
-### iPad 窗口布局
-
-`NovelDetailView` 在导航内容区通过 GeometryReader 读取实际可用宽度，800 点起并排作品资料和简介；辅助功能大字号保持纵排。只切换无状态展示片段，详情加载与导航仍由外层持有，旋转不重建业务实例。文库详情、论坛帖子详情、阅读设置和听书主面板限制内层内容可读宽度，不限制外层滚动容器、导航栏或阅读视口。阅读统计在常规水平尺寸且非无障碍大字号下将“阅读概览”四项排成双列网格，保留 `CompatLabeledContent` 可访问性标签。译源进度单独使用面板展示。书库支持 `.onDrop` 接收分屏拖入的书籍文件（`LibraryImportModel.handleDroppedProviders` 先复制到临时目录再走统一导入与 Kindle 转换确认，结束后清理临时目录；`isBusy` 覆盖暂存、转换确认和导入，接收拖放时同步占用入口，外部打开队列在忙碌结束后继续消费），人物卡头像区与编辑页支持拖入角色图片。原生分页引擎 `EPUBReaderModel.scheduleRelayout` 对 `.resize`（分屏或台前调度连续拖拽改变窗口尺寸）做 120ms 防抖，期间保留当前 `pageBook` 与锚点，避免逐帧清空页面重排。`test_api_architecture_ui.py` 的 `testAdaptiveNovelDetailRotation` 检查详情横竖屏编排和边界；`testNativeReaderPanelRotation`、`testReadiumReaderPanelRotation` 检查两种引擎旋转后设置面板的宽度及关闭操作。验证 runner 同时支持 iPhone/iPad；不替代分屏连续缩放和真机阅读位置验收。
-
-`DiscoverView` 以窗口宽度扣除边距并限制内容上限，计算 1–3 个等宽卡片列；大字号退为单列。查询、分页和 `ScrollViewReader` 仍由原层持有。书库 `libraryListRow` 只限制行内内容，不替换 `List` 或拖选坐标系；搜索栏与批量栏保持外层满宽。`LibrarySelectionBar` 默认把计数与四个操作放在同一行，仅在超窄宽度或较大字号下把计数换行到动作上方（四个操作仍保持同一排），在辅助功能字号下转为两列网格；动作共享同一选择状态。UI回归 `testAdaptiveDiscoveryAndLibrarySelection` 检查卡片宽度、导航、多选旋转和各操作可达性。Readium编号合成书的 `testReadiumRotationKeepsVisibleParagraph` 检查章中旋转后的同一正文标记实际可见性，不能外推至任意真实书籍、原生引擎或分屏连续缩放。
-
-Readium宿主在 `viewWillTransition` 调用父类前由模型捕获真实导航器的 Locator，尺寸过渡期间忽略临时位置回报，完成后恢复并等待稳定位置再提交。连续过渡复用最初锚点、取消较早恢复任务；显式翻页/跳转/朗读等通过 `markNavigation` 撤销旧恢复。后台窗口快照不发起恢复；失败时保留进度保护并显示重开入口。`testReadiumRotationKeepsVisibleParagraph` 在章中定位实际正文标记，检查横竖屏和重启恢复；不代表真机、复杂版式、连续分屏缩放或原生引擎已全部验收。
-
-Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内容区切为480点/compact或恢复宽度，检查收起展开与状态保持；仅在独立 bundle id 和架构验证组装同时满足时启用，按钮与标记均不进入 Release，由 `check_architecture_release.py` 检查。此测试改变内容宽度和尺寸类别，不能作为真实 Stage Manager/分屏拖拽验收。第三批UI方法覆盖双栏阅读返回、搜索保留、窄宽切换，以及300本合成书库中的阅读返回定位；截图与实际执行结果保存在仓库外。
-
-### iPad 硬件键盘与指针
-
-`Shared/KeyboardNavigation.swift` 的 `PageKeyAction` 由页面提供操作，`PageKeyboardButtons` 使用 focusedSceneValue 发布当前窗口操作，由 App 的 `PageKeyboardCommands` 在系统菜单中注册 keyboardShortcut 和快捷键说明，页面内的 UIKit 非文本 UIKeyInput 接收器只在当前页空闲时取得焦点，空 inputView 不显示软键盘；文本编辑、非空选区和控件焦点优先。锚点也用于读取本窗口的滚动视口；作用域随页面/窗口生命周期释放，不设全局键盘分发。SwiftUI 弹层在自身注册关闭快捷键，避免后方阅读页响应退出。文本输入或正文选字的 responder 优先，不能为翻页抢走编辑焦点。命令上下文每页稳定持有，只发布可比较的操作说明；回调随页面更新，避免把新闭包数组反复发布到焦点系统。iOS16+用focusedSceneValue，iOS15用非可空focusedValue和同一接收器兼容。书库、发现与社区通过 `browseKeyboardActions` 使用已筛选和排序的目标数组及原有选择/阅读环境动作，不建立第二份状态；云端书目不绕过下载确认。社区列表工具栏搜索图标与 `⌘F` 共用同一展开式搜索栏（复用 `LibrarySearchField`），由 `ForumStore.submitSearch` 提交检索、`clearSearch` 在清空或取消时按 `activeServerQuery` 自动恢复原列表；`⌘N` 打开新帖编辑页。
-
-分页快捷键调用原模型 `commitTurn` / `goForward` / `goBackward`，滚动快捷键移动当前视口的真实 UIScrollView 并暂停朗读跟随，沿用原进度观察；四个阅读面共用 `readerExtendedKeyboardActions` 提供 `⌘B`（书签）、`⌘I`（摘录与笔记）、`⌘L`（朗读）、`⌘[` / `⌘]`（上一章／下一章）与 `⌘-` / `⌘=`（缩小／增大字号）。滚动阅读设置仍使用注入的同一 ReaderSettings。`pointerBookMenu` 仅在悬停时提供菜单内容，触摸长按留给原拖选；拖选识别器拒绝 indirectPointer。UI回归用 XCTest 的实际 typeKey 输入，分别覆盖浏览焦点和各阅读引擎；不得把模拟器按键通过外推到真实硬件、VoiceOver 或旧系统运行。
-
 ## API、数据模型与认证
 
 ### 现有入口
@@ -205,8 +230,6 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 该工具只适用于同一隔离域内仅接收最新结果的请求组。没有新请求接管时可显式 `invalidate()`，调用方负责复位相应加载状态。任务取消、账号或查询匹配、编辑重放及文件所有权由各业务单独处理。单元测试见 `RequestGenerationTests`，交错回归通过 `ControlledRequest` 控制服务的返回顺序。
 
 发现页的两个分类各自持有查询状态，筛选面板只编辑草稿，应用后才更新请求键。书库列表和网格共用页面级操作面板，需打开新弹窗或导航的动作等面板关闭后执行。详情按本地记录读取作者和简介，文库卷信息不与出版物画廊配对。
-
-分页与滚动共用 ReaderActionBar。目录负责定位当前章。点击目录跳转时以最近一次跳转前的位置更新临时返回点，分页分别记录章内比例和 Readium Locator，滚动阅读记录可见正文块。ReaderTOCReturnButton 的 15 秒计时只控制快捷入口，收起后阅读菜单仍可返回。书签入口只打开列表，书内搜索独立打开。ReaderPullBookmark 在分页正文或滚动章首处理下拉，在线复用原章节 ID 集合，本地沿用 ReaderBookmarkStore。外观由 ReaderSettings 的浅色、深色、跟随系统三态控制，不另设夜间开关。分页与滚动阅读设置（`ReaderStyleSheet`、`ScrollReaderKeyboardSettings`）及文字处理、阅读背景、字体选择子页统一采用 `NoveliaStyle` 纸面卡片（复用 `SettingsCardComponents`），面板根节点同步 `.preferredColorScheme(settings.appearance.preferredColorScheme)` 并跟随 `appPaperStyle` / `appDarkOLED` 更新；阅读设置共用 ReaderExtraSettings，AI 操作仍从阅读器发起，避免与设置面板同时展示。
 
 网络小说列表的类型、分级与排序由 Domain 的 `NovelCatalogFilter` 表达，发现页只传枚举，适配层原样转换为站点查询码（类型 0–3、分级 0–2、排序 0/1/2 对应更新/点击/相关）。默认值保持加入筛选前的行为（全部类型、一般向、按更新排序）；分级“全部”和“R18”依赖账号的 R18 权限，401 按原服务端错误呈现。
 
@@ -283,6 +306,8 @@ Debug 独立验证 App 可用 `-architectureBrowseResize` 将同一个 Root 内�
 
 支持双引擎时，可选的 Readium 开关可用于 EPUB、TXT 和在线分页，开关默认关闭，已有选择继续保留。TXT 和在线内容也支持滚动模式。引擎选择属于 Reader 内部，API 消费方不根据引擎切换后台实现。原生分页引擎支持“跟随书籍／横排／竖排”三档排版方向（保存在 `EPUBReaderStyle.writingDirection`，缺省按跟随书籍处理；仅原生引擎在设置面板展示，Readium 3.11.0 在 `EPUBSettings` 中强制竖排走滚动，因此 Readium 与 iOS 15 目标不提供竖排分页）：`EPUBBackgroundLayout` 按 `BrowserChapterDocument.principalWritingMode` 与 `EPUBContainer.isSpineRTL` 解析跟随书籍方向，必要时清理冲突的 `writing-mode` / 宽高约束，若竖排准入仍拒绝则单章自动回退横排并由模型在用户打开/翻入该章时弹窗提示（每代次每章一次）；`EPUBReaderModel` 按当前章实际生效方向驱动 `EPUBPagerView`、`MetalPageCurlViewController`、硬件键盘及 iPad 双页（RTL 时第 0 页在右、第 1 页在左）的绘制与命中坐标。
 
+### 朗读实现
+
 分页起播优先传递 `SpeechAnchor.sourceUTF16Offset` 并标记 `startsAtVisibleOffset`，长句页首在 `SpeechText` 拆分后起播，上一句仍可回退前缀。原生读取 pageBook 页首源偏移；Readium 的 Edge 起播读取实际可见 DOM 文本字符，按去空白 UTF-16 映射并核对引文，匹配失败明确报错，不用排版页比例猜字符位置。本地 Readium 保留官方可见 Locator。底部听书条（`ReaderSpeechBar`）由控制器的会话显示状态管理，准备/暂停/结束/失败均保留，明确停止或离开才收起；根视图另有跨页迷你条 `SpeechMiniBarHost`，观察 `AppServices.speechHandoff`，只在阅读器之外出现。
 
 朗读的文本准备由 Core 的 `SpeechText` 负责：把章节纯文本按中英文句末标点与换行切成片段，连续标点与闭合引号／括号归入当前句，段落内空白合并，无标点长文按 200 个 UTF-16 单元兜底切分；选句起播使用 `SpeechAnchor.sourceUTF16Offset`，章节加载后按真实长度解析；Readium官方TTS直接使用选区Locator，Edge按选区文本匹配原文最近重复位置，无法匹配不猜偏移。选区解析任务归同一控制器所有，停止/换引擎取消，迟到结果丢弃。原生选字菜单通过宿主意图回调起播，Readium编辑动作放在现有容器响应链；高亮点按使用原生矩形/Readium Decoration事件，滚动文本用仅覆盖高亮范围的内部链接，HTTP链接优先。片段记录每个合成 UTF-16 单元到原文的映射，保留折叠空白前的位置；页内跟读使用 `SpeechReadingPosition` 的原文句子范围与当前词偏移，与阅读器提供的文本同一口径，`startIndex` 按章内比例定位起播句。这里只做纯计算，不持有发声对象或音频会话；平台发声与音频焦点属于 App 层，两个目标共用同一实现。
@@ -303,6 +328,19 @@ Readium 阅读器的朗读实现在 `iOSApp/Features/Reader/Speech/ReadiumSpeech
 朗读偏好由 Core 的 `SpeechSettingsStore` 持久化到 `SettingsKey.Speech`：语音标识、归一化语速、跟读两个开关、引擎选择、Edge 独立音色和定时停止分钟数。键名已上设备，不可更改，`SettingsKeysTests` 会锁定。读取先取 `SpeechSettings.default` 再逐项覆盖，缺键、类型错误、无法识别的引擎 rawValue、NaN 与越界数值都安全回落；`SpeechSettings.clamped()` 同时把语速收敛到 0–1、把定时分钟数收敛到固定档位。`SpeechSleepTimer` 只做截止时间与剩余时间的纯计算。这些设置只存本机，不参与 WebDAV 同步；与设置页既有的 `@AppStorage` 简单偏好同一口径，`SpeechSettingsStore` 只是无状态的读写器，不新建共享对象、不恢复全局单例。云端引擎的凭据与音频缓存仍属于 Core 的 Infrastructure/API。`SpeechPlaybackController` 打开时加载、每次 `settings` 变化立即写回，并按书持有 `SpeechRemoteSession`，不设全局单例。
 
 后台与锁屏控制在 `iOSApp/Features/Reader/Speech/SpeechRemoteSession.swift`：两份 Info.plist 都开启 `UIBackgroundModes = audio`；会话注册 `MPRemoteCommandCenter` 的播放／暂停／切换与上一句／下一句、发布 `MPNowPlayingInfoCenter` 的书名与当前句，监听 `AVAudioSession` 的中断通知（`.began` 暂停、`.shouldResume` 继续）与路线变化（拔掉耳机暂停），并用主线程 `Timer` 驱动定时停止。回调只通过闭包接到控制器，引擎不认识该类；`stop()`、跨页移交回收与阅读器 `onDisappear` 会注销命令、观察者与锁屏信息，避免残留无效控件。“我的 → 阅读体验 → 朗读”（`SpeechSettingsView`）与朗读面板共用同一 `SpeechSettingsStore`；关闭面板只收起界面、朗读继续，正在播放时重新打开面板不重建引擎。停止不再绑定阅读器宿主退出（改为按引擎能力移交），也不能绑定会随顶栏隐藏而移除的入口。控制器持有并取消起播任务，控制器与引擎用会话代次丢弃迟到结果；系统合成回调另核对当前 utterance 身份，防止停止／跳句后旧回调继续推进队列。Readium 异步取得起播 Locator 后同样检查代次。远程“播放”在暂停时恢复，结束／失败时从上次起播位置重播，准备／播放中不重复起播；已注销会话的排队命令不再执行。
+
+迷你条返回通过直接订阅 `SpeechHandoffStore.$openRequest` 驱动根标签和书库导航，不依赖外层 `AppServices` 转发内部对象变化。导航身份由 `speechBookRoute` 环境传入，与正文哈希／书签键分离；在线阅读保留小说描述。书库加载完成或哈希缓存更新后重试未处理请求。新阅读器正文与引擎就绪后才消费请求：同书系统/Readium本地/云端优先移交既有合成器或播放器并改绑章节/高亮回调，不 stop/start、不重置音频时间；远程会话一并移交，保留定时截止时间。Readium 保留原 Publication 与 PublicationSpeechSynthesizer，只更换导航器、章节/锚点映射和高亮回调，取消旧导航器待执行的跟读任务；新页面按当前词范围定位，不调用合成器 start。准备阶段或引擎类型不匹配时才按瞬时句偏移/Locator 重建。空闲引擎不得释放其他会话持有的音频资源；远程会话未注册时注销不影响当前锁屏命令。此路径不改变持久化格式。
+
+续听由播放控制器接收真实句首源偏移／正文长度，Readium 通过当前 Locator 的资源路径映射到实际章节。记录扩展为可选源偏移与 Locator JSON，旧记录缺字段时仍按章内比例恢复；Locator 仅在当前出版物对应章节有效时使用。Readium 续听先异步定位并等待导航完成，再传入明确 Locator 起播，避免导航尚未完成时朗读旧可见页。播放过程中沿用写盘节流，暂停、停止、前后台与移交时补存，空闲控制器不覆盖已保存记录。
+
+朗读生命周期回归运行 `python3 scripts/test_speech_playback.py`：以可控平台桩运行实际 App 控制器、系统/Readium 引擎和远程会话，覆盖停止与迟到正文、跨章、旧回调、Readium 定位取消及锁屏命令路由；不会真实发声。测试组装将默认偏好与续听存储注入每次运行独立的临时 suite，退出时清理，避免跨次状态污染。入口/跟读控件接线有静态守卫。实际界面回归使用独立验证 App 的 `test_api_architecture_ui.py --only-testing TapTests/TapTests/testNativeSpeechPanelSurvivesChromeAndShowsCapabilities`（需按下文提供 `--device` 与 `--app`），检查系统 TTS 面板控件、关闭面板、顶栏隐藏/恢复后暂停状态保留以及显式停止。加 `--speech-regressions` 可同时运行原生跟读自动翻页、手动翻页挂起跟读与位置恢复、Readium 在线/TXT 可用性，以及在线/TXT 滚动跟读与拖动挂起的针对性 UI 场景。不据此声称真实发声、旧系统或后台音频通过；真实音频中断与后台仍需设备验收。
+
+跨页听书条由每个标签页导航容器的底部 `safeAreaInset` 承载，保留系统标签栏的点击区域并为正文预留高度；不要叠加到整个 `TabView` 的底部，以免在直板 iPhone 上遮挡底部导航。
+
+朗读只保留本地自动路由与Edge。`SpeechSettingsStore` 初始化时删除退役自备服务的旧地址/模型/音色键，并将旧引擎选择迁移为本地，保留语速、音量、Edge同意状态等其他偏好。生产组装通过 `RetiredSpeechServiceCleanup` 精确删除旧服务/账户的Keychain项，不读取密钥、不影响账号凭据；独立验证组装不操作真实Keychain。客户端与配置入口均已移除，不再实例化自备服务。
+
+### 阅读器引擎与背景适配
+
 `NoveliaLegacy` 定义 `NOVELIA_READIUM_ONLY`。它不编译 `EPUBLayoutCoordinator.swift`、`EPUBPageBook.swift`、`EPUBPagerView.swift`、`EPUBReaderModel.swift`、`EPUBReaderNavigationSupport.swift`、`EPUBReaderPageRendering.swift`，阅读入口只创建 Readium 阅读器，设置里没有切回原生分页的开关。字体注册与 `EPUBReaderStyle` 在 `EPUBSharedTypes.swift`，两个目标都编译。iOS 16/17 才有的 SwiftUI 调用集中在 `iOSApp/Shared/IOS15Compat.swift`：iOS 17 走原来的系统控件，更低版本走降级实现。两个目标都编译 Kindle 转换和整库备份源文件，`Vendor/CLibMobi` 的最低系统为 iOS 15。
 
 Readium 深浅色切换通过同一导航器的 `submitPreferences` 更新，不为主题重建导航器；默认文字色沿用 Readium，避免静态 RS 文字色导致切回浅色仍沿用深色默认值。主题变化后重用外层背景缓存。原书双向切换点按回归及 `testReadiumThemeSwitchPreservesCenterTap` 验证控件可隐藏/恢复；模拟器证据不代替真机验收。
@@ -345,13 +383,23 @@ Readium 分页使用两层横向滚动视图：章节 WebView 自己的滚动视
 
 Resource 每次请求重新创建，避免将一次加载失败固化为缓存结果。EPUB 文件在创建 Readium Publication 前必须先走 `EPUBContainer.open` 与 `validateForReadium()`（校验 spine 完整性、章节条目 CRC 与解压长度），失败直接进入 `.failed`；Readium navigator 在加载期或运行期报资源失败时用 `didFailToLoadResourceAt` 转失败页并保留「重新打开 / 复制错误说明 / 关闭阅读器」，不能停在加载态。`EPUBContainer.chapterHTML(at:)` 与 `validateForReadium()` 都不能解压图片，避免打开变慢。重试可以重建 Readium 导航器并恢复失败位置；章节请求、位置换算和预取保持取消检查，不能让旧请求覆盖当前章节，也不能为翻页阻塞主线程。
 
+### 单书偏好与文字投影
+
+`ReaderSettings`拥有单书偏好和账号隔离的`OnlineChapterOfflineStore`，保持App注入的单一实例；阅读入口设置稳定书籍上下文，退出恢复默认上下文。单书偏好使用新增`reader.bookPreferences.v1`与按书布局键，不覆盖旧全局键。可缺省的`styleOverride`独立控制样式作用范围：旧记录缺字段仍沿用单书样式，新文字规则默认继承全局样式；关闭样式覆盖保留本书文字投影。入口在“阅读设置”，简繁/替换入口命名为“本书文字处理”。离线章的文件名由账号、来源、作品、章节身份哈希生成；actor串行化落盘、清理与在途任务，清理后旧代次不能写回，替代验证组装使用独立临时目录。
+
+`ReadingTextProjection`在原始缓存之后、排版/搜索/朗读之前应用转换和非递归替换；HTML 处理文本节点，并在开启简体／繁体转换时同步将根 `<html>` 与 CJK 元素的 `lang`／`xml:lang` 重写为 `zh-Hans`／`zh-Hant`（不改西文标注、链接、资源路径、脚本或样式）。Readium 同时同步 `manifest.metadata.languages` 与 `EPUBPreferences.language`；两种分页引擎在未指定自定义字体时回退到目标地区默认字体（`PingFang SC`／`PingFang TC`）并覆盖正文与常见标题／行内元素的书内硬编码日／繁字体，TXT 导出 EPUB 亦沿用对应语言标记，以解决同码位 Unicode 异体字错形问题。繁体方向先由系统 ICU 转换，再用随包的 `ChineseConversionTable` 修正一简对多繁（如「一干二净」「诗云」）并换成台湾常用词（软件→軟體、网络→網路）；表约 77 KB，由 `scripts/update_chinese_conversion_table.swift` 从 OpenCC `ver.1.4.2` 的 `STPhrases.txt` 与 `TWPhrases.txt` 派生，只保留白名单简化字上的选字差异和白名单内的台湾常用词，不采用 OpenCC 的古体用字或软件界面专用说法。替换规则和修正表都编译为前缀树并按投影内容缓存，避免每次重排重新排序全部规则。原生搜索使用排版源文本的UTF-16范围，Readium使用带上下文的Locator；搜索高亮与朗读高亮使用不同装饰组；临时查阅返回点只属于当前会话。滚动模式按正文块保留返回锚点。默认引擎使用 YueduCoreText 0.30.1 原生 ruby；章节被能力检查明确以 ruby 拒绝时，才用已有 SwiftSoup 把本章注音降级为「底文（读音）」。其他不支持的内容继续报告原始失败，不把所有错误当作注音问题；原文件不变，Readium 使用原书排版。
+
 ### 阅读器界面共用组件
 
 阅读器界面中跨引擎的部分集中在 `iOSApp/Features/Reader/ReaderChromeSupport.swift`：`ReaderTapZoneMode` 定义点击翻页热区预设（标准／右手单手／左手单手／仅滑动翻页，支持竖排 RTL 镜像），`ReaderPositionLabel` 负责底栏位置的三态切换（`reader.positionStyle` 偏好），`ReaderPaperPalette` 在浅色下跟随 `AppPaperStyle` 四种界面底色预设（浅灰／米白／羊皮纸／淡豆沙绿，默认浅灰 `#F2F2F6`），深色随 OLED 开关切换，并集中定义目录语义色（各级标题共用文字色、辅助字、当前章文字与淡品牌色底、分隔线）；`ReaderTOCRow`、`ReaderTOCPane` 与 `ReaderUnifiedDrawer` 是原生 EPUB、Readium、TXT 滚动与在线滚动四个阅读面共用的左侧滑出全高纸面阅读抽屉（通过 `.readerSideDrawer` 以透明全屏层呈现，保留右侧压暗正文区供点按或左滑收起；顶栏展示书名与关闭按钮，下方全宽主题色下划线标签按可用能力整合「目录／书签／摘录／插图」；目录各层与顶部控制区使用同一纸面，分卷只靠 semibold 字重和 0.5pt 细线，分卷和章节标题不按层级或已读状态变色、字数用辅助色，取消层级竖线和当前章圆点；当前章只保留淡品牌色底、品牌色文字与 3pt 圆角竖条；内联章节筛选、正倒序及一键展开折叠；List 保持惰性回收并用 `defaultMinListRowHeight=0` 消除空行留白，末尾保留 72pt 滚动余量；仅当前行通过 TOCCurrentRowProbe 观察列表的可视区域，整行可见时隐藏「当前章」。定位合并祖先集合，保留其他展开分组。搜索期间箭头仅指示层级，不改写展开集合。主题色按选中底色调整文字亮度，窄屏和大字号允许统计信息换行），`ReaderStyleSheet` 是两个分页引擎共用的“阅读设置”面板（只编辑草稿样式，能否立即重排由调用方引擎状态决定；含对齐方式、字间距、点击热区与底栏隐藏态信息开关），`ReaderScrubber` 是两个分页引擎共用的底栏进度拖动条（细轨道加小圆点，替代系统滑杆的大旋钮；拖动只更新预览、松手才 `seek`，VoiceOver 通过可调节动作走完整的一次提交），`ReaderTopBarShell`／`ReaderBottomBarShell`／`ReaderPositionRow` 是两引擎共用的顶栏骨架、底栏容器与位置行（工具栏显示时顶栏与底栏材质延伸覆盖顶/底部安全区，控件内容仍避让安全区；iPad 隐藏状态栏后由 `EPUBReaderStyle.effectiveTopSafeArea` 补齐顶部基准安全区以保持阅读空间上下留白平衡；菜单内容与显隐策略留在各引擎：原生顶栏用 opacity＋禁用淡出，Readium 用条件包含；原生底栏隐藏时垫页面纸色，Readium 保持透明；Readium 未就绪时整行不可用；隐藏工具栏时按 `reader.footer.*` 偏好独立显隐进度、电量与时间），`ReaderDebugOptions.showsTOCDiagnosticsKey` 控制目录诊断说明与 `spine N` 副标题（默认关闭）。`ReaderRecap.swift` 同时通过 `EnvironmentValues.aiContextExplain` 向两个分页引擎注入选中文本的「AI 语境解析」对话式弹层（沿用 `CharacterAILogView` 气泡风格，复用 `AppServices.readingAI` 与 Core 的 `ReadingAIExplainPrompt`，支持在当前弹层内继续输入补充/追问，关闭即清空）。`NovelDetailView` 的目录区保持无框单行标题栏（避免窄屏挤压分行），提供可展开的全书章节搜索、超过 80 章时的横向百章分段快跳胶囊（标注上次续读所在分段）以及带章内进度徽标的淡绿续读卡片；倒序与分段仅影响展示，跳转始终使用原始章节序号。调整这些组件时同时核对默认引擎、Readium、TXT 滚动与在线小说分页，不要新增第三套样式或入口。两种分页引擎的阅读页顶栏统一为“书名＋当前章节”两行，底栏分两行（位置、进度条与百分比；电量与时间），工具栏隐藏时按用户偏好保留位置／电量／时间；拖动进度条只预览目标位置，松手才 `seek`，预览章节名依赖 `EPUBReaderModel.chapterTitle(forProgress:)`，Readium 只有全书百分比。底栏默认只显示页码（`pageDescription`），开启「显示目录诊断信息」后才用 `locationDescription` 附带 spine 与 gen 编号。
 
+分页与滚动共用 ReaderActionBar。目录负责定位当前章。点击目录跳转时以最近一次跳转前的位置更新临时返回点，分页分别记录章内比例和 Readium Locator，滚动阅读记录可见正文块。ReaderTOCReturnButton 的 15 秒计时只控制快捷入口，收起后阅读菜单仍可返回。书签入口只打开列表，书内搜索独立打开。ReaderPullBookmark 在分页正文或滚动章首处理下拉并展示实时状态胶囊（无书签时添加，已有书签时删除），当前页有书签时在右上角显示燕尾丝带角标（随顶栏显隐避让菜单按钮，分页模式绑定至各页内容/纸面快照随页移动），在线复用原章节 ID 集合，本地沿用 ReaderBookmarkStore。外观由 ReaderSettings 的浅色、深色、跟随系统三态控制，不另设夜间开关。分页与滚动阅读设置（`ReaderStyleSheet`、`ScrollReaderKeyboardSettings`）及文字处理、阅读背景、字体选择子页统一采用 `NoveliaStyle` 纸面卡片（复用 `SettingsCardComponents`），面板根节点同步 `.preferredColorScheme(settings.appearance.preferredColorScheme)` 并跟随 `appPaperStyle` / `appDarkOLED` 更新；阅读设置共用 ReaderExtraSettings，AI 操作仍从阅读器发起，避免与设置面板同时展示。
+
 ### 书签与书内搜索
 
 文库与普通导入书籍的书签（`ReaderBookmark`，Domain）以阅读位置身份 `epub:<哈希>`／`txt:<哈希>` 归属书籍，位置为章节加章内比例，两种引擎都用 `jump(toChapter:progression:)` 跳转；在线小说没有书签身份（`bookmarkKey` 为 nil），沿用在线阅读器的章节书签。`currentPageRange` 给出当前页在章内的比例范围：Yuedu 取页首与下一页的源文本偏移，Readium 按该章位置数估计页宽。书内搜索由 Core 的 `BookTextSearch` 逐章提取纯文本完成，提取规则与 `EPUBChapterProgress.textLength` 一致，使比例与阅读位置同一口径；只搜索本机内容，最多 500 条。两种引擎共用 `ReaderBookmarksSearchSheet` 与 `ReaderBookmarkButton`。已核对的网络小说 EPUB 使用稳定小说及章节身份，见[章节同步与更新](#网络小说-epub-章节同步与更新)。
+
+书签存在状态与下拉切换补充：`ReaderBookmarkStore` 提供 `matchingBookmarks(for:chapter:chapterID:in:)` 与 `hasBookmark(for:chapter:chapterID:in:)`，按章号/稳定章节 ID 与页范围过滤墓碑记录并支持单页原子删除。`ReaderBookmarksSearchSheet.swift` 内的 `ReaderBookmarkRibbonOverlay`（`ReaderBookmarkRibbonShape`）绘制微信读书风格右上角书签丝带：原生滑页通过 `CAShapeLayer` 随页平移，原生/Readium 仿真翻页将丝带合成进纸面快照（`EPUBReaderModel.bookmarkRevision`、`ReadiumEPUBReaderModel.bookmarkRevision` 接入 `curlAppearanceKey` 失效链路）；Readium 由 `realPageWidthPerResource` 按真实 `WKWebView` `scrollView` 尺寸比例计算页宽，并以 `curlCoversLiveSurface` 避免仿真卷页与实时丝带重叠。`ReaderPullBookmark` 接受 `isPullBlocked` 闭包（选字期间阻断下拉，防止调整选区误触），并在当前页已有书签时切换为下拉删除。
 
 ### 摘录与笔记
 
@@ -365,6 +413,9 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 同步在清单 `annotations` 中保存 `[标注 ID: 标注]`，含删除墓碑。`ReaderAnnotation.mergedSync` 先按 ID 与 `updatedAt` 合并，再校验键与 ID 一致、范围与文本有效、单条编码不超过 16 KiB，总量超过 20000 条时只保留最近更新；`WebDAVSyncPlanner.annotationsToSync` 只保留清单中仍有 EPUB/TXT 文件的书籍。清单写成功后才经 `WebDAVSyncLocalState.applyAnnotations` 套用到本机 Store。自动同步指纹包含标注记录，`ReaderAnnotationStore.$records` 变化经 `WebDAVAutoSyncTriggers` 转入延迟推送。
 
+跨段选区与装饰刷新补充：`BookTextSearch.segmentContexts(in:)` 按段落边界为切片生成前后文，避免跨段装饰错配；`ReaderAnnotationResolver.locateSelection(quote:in:near:)` 通过 `strippedUTF16Offset` 映射跨段缩进与 emoji 选区的精确起止偏移。Readium 维护 `annotationDecorationRevision` 并纳入 `curlAppearanceKey` 失效判断，影子导航器刷新时轮换装饰组名以避免删除后残影；原生引擎维护 `annotationRevision`，并在 `book.onPagesChanged` 回调中调用刷新以保证跨段高亮与删除后状态一致。
+
+### 字数统计与书内图片
 
 字数口径与缓存在 Core 的 `BookWordCount.swift`：`BookWordCount` 仿 Word 计数（中日文字符与全角／中文标点逐字计，其余连续非空白字符计一词，弯引号等共用标点紧跟单词时并入该词），XHTML 先去掉 head/script/style、注释与 `<rt>`／`<rp>`，标签视为分隔，实体按 `BookTextSearch.decodeEntities` 解码。`tocCounts` 只把已经统计好的 spine 字数分给目录行，不重算缓存：未提供与条目等长的层级时，从该项 spine 累加到下一个更靠后的目录项之前；YueduCoreText 与 Readium 打开目录时都传入展平后的层级，父项因此累加到下一个非后代（层级不更深）且位置更靠后的条目之前，展示值包含子项以及夹在父项起点和第一个子项之间、不属于任何子项的正文，子项仍只含自身范围。没有位置、越界或与先前条目同一 spine 的项为 nil。这个合计只用于目录行；剩余阅读时间与回顾仍按目录 spine 起点切章，不读取目录行上的数字。`BookWordCountCache` 以文件内容哈希为键，写在 Caches `BookWordCounts/`（版本不符视为未命中，超过 2000 个文件删最旧），并合并同一哈希的并发统计；修改计数口径时提高 `ruleVersion`，只改目录展示范围时不提高。`Reader/BookWordCounter.swift` 是 App 入口：EPUB 由 `EPUBReader/EPUBWordCount.swift` 打开独立容器逐 spine 统计（不与阅读中的容器共享诊断计数，读取失败的章计 0），TXT 直接用 `TXTTextDecoder` 解码，不经过 `TXTBookCache`，避免书库批量统计挤掉阅读中的书。TXT 各章字数随分章规则变化，由打开方从已解析的书现算（`PagedTextBook.tocWordCounts`），只缓存全书字数；TXT 与在线小说目录没有层级，各章就是该章标题加正文。书库的 `Library/LibraryWordCounts.swift`（`LibraryWordCountStore`，Root 持有并注入）在行出现时登记、一次统计一本、后登记先算，行消失时撤回未开始的请求；云端书籍只读缓存。阅读器在打开目录时才统计，在线小说不统计。字数缓存属于可重建数据，不写入书库索引，也不同步。
 
@@ -409,6 +460,98 @@ Yuedu 路径有宿主级兼容处理：剥离脚本、按设备条件处理媒�
 目录诊断和内容诊断验证资源读取、解码与目录补全，不证明 WebKit 排版、脚本执行或图片/字体显示正确。需要变更引擎、依赖或兼容处理时，同时检查本地 EPUB、TXT、在线内容以及实际交互。
 
 阅读器依赖与代码来源见 [依赖说明](iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)，完整许可见 [第三方许可索引](iOSApp/Resources/ThirdPartyLicenses/INDEX.md)。
+
+原生分页在 `EPUBPageBook` 绘制显示列表时按同一近白阈值透明化填充色，保留边框、圆角、变换、彩色底与图片；跟随文字色的列表标记不处理。不改变源文档、排版缓存或源字符位置。背景规则由视图注入模型，新绘制代次保存规则快照，规则变化重建位图；选择其他规则保留原始填充。
+
+### 本地剩余阅读时间
+
+`ReaderSettings` 持有唯一 `ReadingTimeEstimateStore`，使用注入的 UserDefaults 保存显示／学习／手动速度设置和有界速率窗口，不依赖统计 Store 或同步实现。Core 的 `ReadingTimeMetrics` 按实际资源顺序累计字数，TXT 使用与分页一致的 36000 UTF-8 字节切分并保留逻辑章边界；`ReadingSpeedSampler` 用单调时钟，只接受前台自然前进的合理区间，每次无效区间重新建锚。每档最多 31 个速度，至少 5 个后用中位数；单书优先、语言与模式通用档兜底，档位最多 128 个。不保存原文、轨迹或历史时间戳。
+
+`ReaderRemainingTime.swift` 是共享 iOS 15 展示层，底栏常驻采样视图不随顶栏显隐销毁。`LocalReadingTimeSource` 只接受本地 EPUB 容器或已有 TXT，后台任务取消向内传播；Readium readingOrder 必须唯一映射至 ZIP spine，不通过 Publication 额外请求正文。没有完整字数或可用速度时明确提示，不把缺失章节当零字。布局/视口恢复、文字规则、前后台、弹层与听书切换会重建锚点；Readium 仿真卷页预取与落页事务不中断激活态，标准热区点按翻页与滑动/卷页一并计入前进采样。
+
+`SpeechPlaybackController.onProgressSave` 随真实收听续听点节流通知宿主，强制补存沿用暂停／停止／退出／后台路径。该回调与跟读开关独立；各本地宿主把实际章号、偏移／比例映射至既有进度存储，TXT 仍经过目录身份检查。滚动听书只有逻辑章号，同一章沿用 `movingToChapter`，不清除已有分页单元和偏移；换章后才丢弃旧单元。Readium 本地 Locator 同步写入本机恢复键，未提供 Locator 时由较新的通用位置恢复。听书暂停默读速度学习。`ReadingTimeEstimateTests` 覆盖逻辑章、无效位置、采样过滤、速率窗口与存储隔离；`scripts/test_speech_playback.py` 的真实控制器桩测试覆盖关闭跟读仍保存进度和重复补存去重。
+
+## AI 阅读辅助实现
+
+### AI 阅读辅助基础设施
+
+`AppServices.readingAI` 持有唯一 `ReadingAIStore`；生产由 `novelia` 入口组装 `OpenAIReadingClient` 与 `ReadingAIKeychain`。替代组装默认使用实例内 `MemoryReadingAIKeys` 和明确抛错的 `UnavailableReadingAIClient`，不访问生产密钥或网络。页面只消费 Store，具体 HTTP 编码与传输留在 Infrastructure/API。Domain 的 `ReadingAICompleting` 接收单次指令和明确输入，没有书库、未来章节加载器或对话历史；后续回顾／人物功能必须在调用前完成范围裁剪与用户发送意图确认。
+
+配置由 `ReadingAIConfiguration` 验证，存储键 `reader.ai.configuration.v1` 只含非密钥字段。`requestFormat` 决定协议：`chat_completions`（缺省，旧配置没有该键时也是它）、`responses`、`anthropic_messages`。默认格式编码时省略该键，避免只升级应用就改变回顾和人物检查点的配置指纹；选了另外两种格式才会写入。未知取值解码失败，不能把旧配置悄悄改去别的协议。密钥服务名为 `cc.novelia.ios.reading-ai.v1`，账户为规范化最终接口 URL 的 SHA-256；使用 `WhenUnlockedThisDeviceOnly`，不打开 Keychain 同步，不复用账号或已退役朗读服务的身份。换基础地址或请求格式都会换成另一个最终 URL，不携带旧密钥，保存失败不切换当前配置。
+
+客户端使用独占 ephemeral URLSession，拒绝重定向，关闭 Cookie／缓存／凭据存储；输入 128 KiB，返回按 AsyncBytes 增量接收，退出时取消底层 Session。三种格式都发 `stream: true`，按 `text/event-stream` 解析各自的 SSE；服务端改回整段 JSON 时按 Content-Type 回退。基础地址只接受 HTTPS，拒绝用户信息、查询和片段，并且不能已经以 `/chat/completions`、`/responses` 或 `/messages` 结尾。然后按格式追加对应路径：对话补全仍是 `/chat/completions` 并用 `Authorization: Bearer`；Responses 追加 `/responses`，同样用 Bearer，正文是 `instructions`＋`input`＋`max_output_tokens`，并固定 `store: false`（官方默认会把回复留在服务端）；Anthropic Messages 追加 `/messages`，使用 `x-api-key` 和 `anthropic-version`（当前为文档示例里的 `2026-10-21`），不用 Bearer，正文是 `system`＋一条 user `messages`＋必填的 `max_tokens`。
+
+不能一一对应的开关不发送。对话补全仍由用户选择 `max_completion_tokens` 或 `max_tokens`，JSON 用 `response_format.type=json_object`；“关闭思考”发送兼容接口的 `thinking.type=disabled`，低／中／高／最高发送 `reasoning_effort`。OpenAI 名称以 o 开头的推理模型（例如 o1、o3、o4-mini）和 Gemini 认的是 `reasoning_effort`，官方 Chat Completions 不认单独的 thinking 开关。Responses 把“关闭思考”映射为官方 `reasoning.effort=none`（部分模型会 400），其余档位用同名 effort；JSON 用 `text.format.type=json_object`，不代填 `json_schema`。`max_output_tokens` 按官方说明包含可见正文和推理 token。Anthropic 的低／中／高／最高写入 `output_config.effort`（没有 xhigh 这一档）；`thinking.type=disabled` 在不少当前模型上会 400，因此“关闭思考”不可选也不发送。Anthropic 的 JSON 只能是带 schema 的 `json_schema`，本应用没有可发送的 schema，所以该开关在此格式下关闭；提示词仍可要求 JSON，由回顾和人物卡校验。两种新格式都不把思考／推理摘要当成结果正文。Responses 与 Anthropic 流式回复必须收到完成状态才作为生成成功保存；提前断流的正文仅供临时预览，明确报错，不提交为完整回顾或人物资料。
+
+1 MiB 上限约束的是**拼装后的正文**（或整段 JSON 响应），流式原始字节另有 16 MiB 防护：逐 token 推送时每个事件都带 JSON 外壳，用正文上限去卡原始流会让长输出反而先失败。非流式回退路径仍保留 300 秒等待新数据、600 秒整体的超时：默认 60 秒会把一段 4096–8192 tokens 的正常输出直接掐断。请求限时且无自动重试，不记录头、正文、密钥和原始服务端错误。Store 为每个请求持有可取消任务与独立进度，汇总字数只计算正在运行的请求；结束或取消即清理，并以请求存活状态和配置代次拒绝迟到回调。对话补全的非流式结果只接受 `finish_reason=stop` 的非空文本，截断、拒答和工具调用分别拒绝；它的流式结果仍只拒绝 `length` 和 `content_filter`，这是原有行为。Responses 以 `status=completed` 为成功，`incomplete_details.reason=max_output_tokens` 为截断，`content_filter` 或 `refusal` 内容为拒答，`function_call` 等非 message／reasoning 输出为无效。Anthropic 以 `stop_reason` 为 `end_turn` 或 `stop_sequence` 为成功，`max_tokens` 为截断，`refusal` 为拒答，`tool_use` 和 `pause_turn` 为无效。流式事件里的服务端 `error` 只变成无效结果，不把错误正文带回界面。输出 tokens 参数和 JSON 模式显式配置，JSON 结果的业务结构与事实出处由后续功能校验。
+
+`ReadingAIInfrastructureTests` 使用内存凭据、假生成服务和 URLProtocol 内存响应，覆盖请求隔离、三种格式的路径／请求头／正文、SSE 与整段 JSON、大小／状态／返回结构、密钥作用域、取消及配置损坏恢复；不连接真实模型，也不使用真实密钥。连接测试只发送固定短句，JSON 模式使用对应 JSON 指令，AI 总开关关闭时也可由用户显式测试。Mac 验证仍运行 Package 测试与两个 scheme 编译；真实服务兼容、费用和 Keychain 设备行为需另行验证。设置页里的示例地址用 `Text(verbatim:)` 显示，避免 SwiftUI 把字符串字面量当 Markdown 后把 `https` 示例点开。
+
+### AI 前情回顾
+
+`ReaderSettings.recaps` 持有唯一 `ReadingRecapStore`，保存按书哈希隔离的最后实际阅读时间、提示间隔和最多 32 本的有界结果缓存，独立于统计／WebDAV。`ReaderRecapPresentation` 在本次打开的新日期写入前判断提示，前台正文连续可读 15 秒才更新日期。提示默认 7 天，只在ReadingAIStore的isReadyForGeneration为真（已启用、配置有效、当前接口存在非空可读取密钥）时认领；检查前刷新凭据状态，缺API或密钥不弹提示。实例内 30 分钟认领窗口避免引擎切换重建视图重复提示，第一章或 AI 关闭不自动询问；不从旧进度时间戳推断阅读间隔。
+
+`LocalRecapSource` 只接收已有 TXT 或本地 EPUB。原生／Readium 的 TXT 分页均用 `TextChapterSource.tocEntry` 把单元转为逻辑章；EPUB 按目录 spine 起点分组，Readium 当前资源必须唯一映射至包内 spine。读取闭包在创建时绑定当前章上界，范围越界直接拒绝；同时提供 `loadCurrentChapterReadText` 按当前页上界比例／可视滚动范围截取当前章已读前缀（包含同逻辑章中此前已读完的 spine／分页单元及当前单元已读前缀，不含未读后文；跨卷人物词条的 `completeVolume` 仍保持整章边界不变）。使用独立 ZIP 容器，不调用在线内容服务，不导航主阅读器。ZIP 条目消费回调通过加锁缓冲区累计正文，大小校验与追加在同一临界区完成，避免跨执行器共享可变局部变量。`PagedTextBook.localRecapBook` 仅本地 TXT 提供，在线正文不提供此能力。
+
+Core 的 `ReadingRecapPlan` 接受此前 1–3 章及可选当前章已读部分（最多 4 段），正文总预算 96 KiB，按字符安全分块且最多 12 次顺序请求；`BookStorySummary` 区分已完整覆盖的章数 `coveredThrough` 与当前章已纳入的 UTF-16 长度 `partialChapterUTF16`，使第一章内阅读一半即可生成梗概，且后续继续阅读同一章或进入下一章时不会漏掉本章后半段。`ReadingRecapGenerator` 每块发送前后核对配置，取消或任何块失败都不交付部分结果。模型只返回结构化事件，每条的章号、连续引文和源 UTF-16 偏移均校验；汇总不再引入第二次自由生成，去重后保留最多五件最近事件。校验限制证据边界，不等同语义正确率保证。
+
+缓存键包含文件／目录／文字投影身份、实际正文哈希、当前边界、模型配置（不含启停开关）和提示词版本；从缓存恢复仍按本次正文与偏移重新验证。出处在独立只读页定位引文，不调用阅读位置／统计写入。`ReadingRecapTests` 覆盖未来章节排除、Unicode 分块、伪引文、异常偏移、预算拒绝、日期、回退缓存隔离与假模型生成；网络和 Keychain 回归沿用 AI 基础设施测试。
+
+多卷系列的一键「回顾上一卷」复用同一套梗概管线，详见下文[世界观词条与选字 AI 解析](#世界观词条与选字-ai-解析)。
+
+### 跨卷人物词条
+
+`ReaderSettings.characters` 持有唯一 `CharacterLexiconStore`，以稳定系列 ID 作为作品身份，单独保存用户确认的书籍键卷序及人物 UUID。`CharacterFact` 独立携带显示名称、正文版本、卷章、UTF-16 引文范围、原文和手工修订状态；人物没有独立的全局真名／简介，`CharacterScope.visible` 在逐事实过滤后才派生名称、别名、首次记录与查询匹配，避免未来字段混入已知人物。卷序变化后原资料保留，并用新序列和当前章重新筛选。
+
+人物自动化由 `CharacterSeriesView` 提供“仅本书／系列所有书籍”和生成／更新入口。确认卷序后，`CharacterScope.readBoundaries` 按每卷真实保存位置限制范围，当前书内入口优先使用实际位置；缺失卷、无进度卷和后卷排除，不默认前卷读完。每次按钮操作先刷新本地状态；当前阅读位置不等同逐章读完记录，跳读空缺不能识别。
+
+`CharacterAutomaticUpdater` 逐章调用 `CharacterExtractionPlan`，单章最多2 MiB、256块，每块8000字节并重叠200字符。**扫描采用建档模式**：每人只要一条 40 字以内的身份事实，输出量约为逐人详写的四分之一到三分之一；细节由 `CharacterDetailUpdater` 在人物详情页按需补，复用 `detailRequest` 与同一套逐条核验，再通过 `append` 追加到现有卡片，不推进扫描检查点。空章直接推进检查点，不发请求；`CharacterExtractionPlan.isNonContent` 判定不足350字的封面、版权页、作者简介、目录与分卷标题页同样只记检查点，避免把作者／译者当作角色并浪费请求。单章必须在本轮请求预算内才开始。默认每轮64次新请求，可选择32/64/128/256，缓存命中不计费请求。
+
+取正文按批一次调用 `LocalRecapSource.load`：EPUB 的读取闭包每次调用都会重算整本 SHA-256 并重新解包，逐章调用会让本地解包串行排在网络请求前面。
+
+提取与落盘拆成 `extract` / `apply` 两步：并发时按批同时请求多章（1／2／3，默认 2），落盘仍严格按章序串行提交，检查点不会因为后完成的章节而跳过前面的失败章；每次返回结果后立即提交连续成功的前置章节，不等待整批结束；后章先完成时暂存，遇到失败章停止推进。请求额度用带锁的计数器在后台线程扣减，避免并发下超额。同名重复卡由 `CharacterLexiconStore.duplicates` 分组、用户在“校准重复人物”里确认合并，不自动合并。
+
+`CharacterLexiconStore.reset(scope:)` 重建本作品：删除人物、逐书检查点与图片，并把“已否决”整表清空，让用户删过的条目重新参与提取；`localChanges` 里否决记录改为整表赋值而非并集，否则它永远无法被撤销。提取缓存键以「作品ID|正文摘要」开头，重建时只清本作品的缓存。
+
+人物与 `CharacterScanCheckpoint` 同一档案事务保存，单章全部成功才推进位置；取消或失败保留此前完整章节。可选 `scans`/`rejected` 字段兼容旧v1档案，未知/损坏档案仍停止写入。检查点签名包含正文投影身份、卷序、模型参数和自动化提示词代次，变化后重新处理；回退不删除进度，但展示始终重新按阅读边界过滤。
+
+`validate` 逐条核验而不是整块核验：引文不在本块原文、章号越界、或缺少可核验人名证据时只丢弃该条事实，其余候选照常保留——一个8000字节分块通常有十余人，整块作废会让真实角色随一条不合格引文一起消失。只有整块一条都没通过、而模型确实返回了候选时才抛 `evidence` 中止本章，防止把没扫成功的章节记成已完成；此前会先原样重发一次该块（多消耗一次请求额度），失败结果不进缓存。`candidate_id` 在本次 `known` 中匹配不到同名候选时按独立候选保存，不合并任何既有资料。候选与事实字段按可选解码，缺字段只丢弃该条，不让整块 JSON 解析失败。分块请求按每条事实约220 tokens 估算上限（最多64条，8192 时约37条），默认输出上限4096；上限受服务端能力约束（DeepSeek 最高8192），输出被截断会让整块 JSON 不可解析，这是同一条链路上唯一无法逐条挽救的失败。
+
+跨批上下文来自 App 注入的同一人物Store，严格过滤到当前处理块之前，只带稳定ID、名字、最近60字符提示，最多12人/约3000字节；待核实事实不作为后续提示。不同称谓不自行合并，同名但未返回明确已知ID的候选保持独立。新候选ID包含版本、卷、块、条目、人名及引文，避免模型重排名称后与旧人物错误复用ID。`CharacterNameEvidence` 的可选书籍和版本字段支持跨卷人名证据，旧档案缺字段视为同卷；读取出处时分别核验两个来源，不写主阅读位置。
+
+模型的uncertain、代词关联、同名歧义和非经历类别的潜在变化标记为待核实，自动保存但不进入确定概览；无疑点的新事实按ID增量追加，不覆盖旧事实。人物概览仅用本地分组，无额外概括模型请求。确认、合并和拆分仍保留出处；删除同时保存有界证据指纹，模型更换后重扫同版本正文也不重新加入被否决的同一证据，不保存被删除描述全文。归档上限16 MiB/2000人物/20000事实，损坏或未知版本保留原数据并停止写入。人物、确认卷序、否决证据、图片和完整章节检查点参与WebDAV；请求缓存、临时分块、API配置与密钥不参与。
+
+`CharacterExtractionCache` 缓存已核验块的结构化响应，最多256项/2 MiB，不含密钥；键包含正文身份、卷、模型参数、提示词和请求上下文，命中仍复验证据。失败重试复用完整成功块，不自动重试网络。阶段性缓存可保留未完成章的成功分块，但不将其展示为已完成卡片。
+
+`CharacterVolumeLoader` 连接书库文件、分章与进度，使用只读副本，不调用会迁移位置的 `ReaderSettings.txtBook`，不激活另一套单书设置。界面预检仅保留版本与边界；生成时逐卷打开、逐章释放正文，不同时常驻整个系列。运行任务、令牌、进度和步骤记录由 ReaderSettings 持有的同一 CharacterLexiconStore 按作品管理；页面退出不取消，重进可观察和暂停已有任务，同一作品不重复启动扫描。切换范围、配置或显式暂停取消生成并丢弃迟到结果。UI回归 `test_api_architecture_ui.py --only-testing TapTests/TapTests/testCharacterScopeChoiceAndUnreadSafety` 在独立验证App内使用合成TXT检查范围按钮和无已读章节保护，不调用真实AI；自动入库、增量更新与跨卷证据由Core合成测试覆盖。
+
+`ReadingCharactersEntry` 负责阅读器到明确系列的导航适配，使用书库键或唯一文件哈希匹配，不按书名猜测。`ReaderRecapPresentation` 提供查询环境动作；原生选字菜单与 Readium 编辑动作传入人名，TXT 滚动使用普通菜单查询。查询不触发 AI。出处单独读取本地章节，核验版本和引文；安全同名章节回退仍检查当前进度，不导航主阅读器、不计阅读时长。
+
+`CharacterLexiconTests` 覆盖回退时隐藏身份与别名查询、缺失／变更卷、跨作品隔离、伪引文及越界章、同名不合并、显式合并后防剧透、拆分／修订证据保留、卷序确认和损坏存储保护。真机的选字、导航、旧系统和真实模型质量必须独立验证；静态语法与工程登记不能替代双 scheme 编译。
+
+#### 人物图片与同步
+
+`CharacterPortraitCodec` 在后台用ImageIO缩略解码并重新编码JPEG，源文件最多20 MiB，输出最长边1024像素/1 MiB，丢弃原图元数据。相册复用iOS15兼容选择器，文件入口持有安全作用域直到读取完成。图片以SHA-256命名存入App容器的CharacterPortraits，图片总目录限64 MiB；Store接收注入目录，测试使用独立临时目录。显示按保存图片时的书籍版本和阅读边界过滤。合并优先目标图片，空目标承接源图片；拆分不复制；移除以同步墓碑表示，已无引用的本地图片在事务提交后清理。
+
+人物同步使用 `NoveliaSync/characters-v1/index.json` 和独立blobs，复用WebDAVRemote的强ETag/条件写入、命名空间隔离及最多3次冲突重读。`CharacterSyncState` 逐事实记录数据、所属人物/作品和修改时间，删除保留墓碑；同一事实在合并/拆分中移动归属而不丢出处。不同事实并集，同ID较新修改胜出，同时间删除优先并确定性决胜。确认卷序与图片逐记录合并；相同检查点签名取较大nextChapter，不同签名按记录版本选择且本机必须重新核对签名，不能用新版本的进度跳过旧版本。
+
+`CharacterLexiconStore.commit` 将资料、同步记录与检查点原子保存，旧归档缺sync字段迁移为逐事实记录并修复重复事实ID；损坏原档停止写入。网络期间的本机修改在applyCharacters时再次合并，不用请求开始时的快照覆盖实时状态。资料限20000条、同步事实（含墓碑）限40000条、远端状态限8 MiB、本机归档（含同步元数据）限16 MiB；达到上限明确失败，不截断墓碑。否决指纹跨设备合并，被否决的同版本证据不重新进入人物表。
+
+图片先上传，条件提交成功后才合并人物元数据；下载逐张校验大小/哈希，取消或失败清理无引用暂存图片。缺图不丢弃人物卡，手动同步核对并从本机副本补传；失效图片记录显示占位。元数据删除成功后尽力清理远端无引用图片，失败不复活记录。人物改动与检查点进入自动同步指纹并通过App适配触发延迟同步；扫描缓存不进入指纹。App使用同一人物Store，独立Debug验证App仅使用合成TXT/合成图片/内存凭据；新验证参数和种子代码必须在Release排除检查中拒绝。
+
+人物详情补充按最多三个来源卷章分卷执行，支持暂停；成功核验回复复用有界提取缓存，缓存命中仍重新核验。部分请求失败会明确报告错误，已经保存的事实保留，不把失败显示为没有新细节。
+
+阅读菜单的“查看人物卡”直接展示本作品已保存的各卷人物资料，无需确认卷序或重新生成；无资料时显示空状态，进入人物详情后仍可编辑已有资料。浏览范围采用已存资料的实际章节上界，禁止将整数最大值等内部哨兵显示为章号。“更新人物卡”保留范围选择与生成操作。
+
+人物资料生成以“阅读助手”对话面板展示：用户范围请求、真实章节处理事件、运行状态及结果摘要按顺序呈现；支持暂停、继续更新、查看人物卡和关闭自动跟随。原始回复片段折叠在运行详情中。仅展示最近一轮内存记录，不新增模型请求或自由聊天接口。
+
+阅读助手同时流式展示 AI 实际回复：结构化人物提取中已完整收到的人名和描述直接投影为消息，保留原文，不额外概括；未闭合字段等待后续数据，原始回复可展开。已接收回复不代表事实已核验。按本轮会话隔离，完成及暂停后仍可查看；最多16条/4 MiB，仅内存保留，退出进程即清空，不进入日志、偏好或同步。
+
+### 世界观词条与选字 AI 解析
+
+- **世界观词条**：核心模型、六类枚举（设定／势力／地点／器物／事件／其他）及防剧透提取提示词与校验位于 `Sources/NoveliaIOSCore/Features/ReadingAI/ReadingRecap.swift`；`ReaderSettings` 持有本机存储（见 `ReadingRecapStore.swift`），按稳定系列 ID 或单书 `workID` 组织，书籍移入系列时迁移单书键下的词条。提取流程仅消费调用方传入的已读正文，且不覆盖用户手工词条；与网站翻译术语表相互独立。管理界面位于 `iOSApp/Features/Library/CharacterCardSupportViews.swift`，书内入口适配位于 `iOSApp/App/Integrations/ReadingCharactersEntry.swift`。
+- **一键「回顾上一卷」**：`iOSApp/Features/Library/CharacterCardSupportViews.swift` 复用全书梗概管线，按已确认卷序或自然书名定位上一卷并严格只读上一卷正文；系列菜单、单书详情与 `ReadingCharactersEntry.swift`（阅读器「AI 阅读辅助」菜单）共用同一能力。
+- **选字 AI 解析**：`ReaderRecap.swift` 通过 `EnvironmentValues.aiContextExplain` 向原生分页与 Readium 两个引擎注入语境解析气泡弹层，复用 `AppServices.readingAI` 与 Core 的 `ReadingAIExplainPrompt`，支持流式输出与底部连续追问；对话记录仅保留在当前弹层内存中，关闭即清空，不落盘、不同步。
 
 ## 网络小说 EPUB 章节同步与更新
 
@@ -517,6 +660,46 @@ AZW3／MOBI 导入在 `Downloads/DownloadsViews.swift` 的 `LibraryImportModel`�
 
 阅读统计由 Core 的 `ReadingStatisticsStore` 保存并实现 `ReadingTimeRecording` 和 `ReadingStatisticsSyncing`。阅读界面的开始、检查点、结束事件经 App 计时适配传入 `ReadingActivityController`；统计界面消费同一 Store。记录开关关闭时停止计时，后台/离开阅读页的结束行为由事件桥接处理。修改计时要防止重复会话、后台计时和开启/关闭后状态不一致。
 
+书库删除通过 `LibraryStateStore.booksForDeletion` 与显示去重共用 `displayIdentity`，在异步操作前固定完整目标，避免只删代表记录后隐藏副本补位；未知哈希仍只按持久键处理，不跨来源、系列和格式。确认框的显示状态独立于待删除对象，收起不提前清空目标；删除期间显示阶段，防止重复提交。`scripts/test_api_architecture_ui.py --library-delete` 使用独立合成书库验证隐藏副本删除及云端失败反馈，并在 UI 后复核实际索引、书籍文件与封面（被删书及隐藏副本的封面清除、保留书的封面仍在），不能只依赖“下载／阅读”菜单判断本机是否还残留被去重隐藏的副本。
+
+文库记录新增可缺省的父作品/卷ID字段；旧索引正常解码，下载时显式设置，恢复/替换沿用字段。`LibraryWenkuAssociationEditor`通过注入的文库服务搜索/选卷，Store事务只改关联与元数据修改时间，关联使用可缺省的独立修改时间区分旧客户端未知字段与明确解除；同步更新/解除关系，旧客户端仅编辑书名不会清除关联；用户可明确选择是否归入父作品系列，不自动检查新卷；系列菜单的“检查新卷”只查询已绑定作品的分卷ID差集，检查历史保存在`library.wenkuVolumeHistory.v1`，按账号与作品ID隔离，空目录或分卷目录类型变化不覆盖有效基准。父作品采用稳定系列ID；仅对从未有分组记录的卷自动关联，尊重用户移出/分组选择。书库状态只按实际阅读位置计算，不提供手工标记；初始化时清理已停用的手工状态存储键，不改动真实阅读进度。`LibraryDragSelectionModifier`只在长按成功后接管拖动，以起点前快照计算区间，反向和取消还原，CADisplayLink只在活动手势中驱动边缘滚动。
+
+### EPUB 工具箱
+
+本地导入与网络小说、文库首次下载共用 `EPUBToolboxInspector` 的轻量模式和原有 `SettingsKey.libraryAutoInspectEPUBOnImport`（界面显示“入库时检测 EPUB 结构问题”，默认开启）。文库由 RootView 持有 WenkuEPUBIntake，新任务和恢复任务共用窗口内的确认队列。关闭面板或切换页面不跳过体检，窗口进入前台且转场结束后展示同一个 PendingVolumeSheet，单卷隐藏勾选框，追加时原地扩展且新增卷默认不选。稍后处理及未选卷留在下载队列的待确认页。网络小说仍由下载面板持有入库确认。下载任务在独立临时目录保存原件和可选的修复副本；原样或修复选项确认后，才按原有来源身份移动文件并登记书库。跳过、取消或失败清理本次临时目录。网络小说正在等待确认时关闭面板会取消任务，并释放确认等待。网络小说的现有文件替换仍走 `WebNovelEPUBUpdate` 的逐章完整性校验与位置承接。 书库事务脚本覆盖确认前不登记、跳过清理和修复副本登记；独立验证 App 的 `testDownloadEPUBIntakeSkipAndOriginal` 使用合成 EPUB 覆盖提示、跳过和原样入库。
+
+
+EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `ReadiumZIPFoundation` 与 `SwiftSoup`，同时编入 `Novelia`（iOS 17+）与 `NoveliaLegacy`（iOS 15+）两个目标，不引入新第三方依赖。
+
+- **入口导航**：设置页将工具箱推入现有导航栈，沿用系统返回按钮。书库的 `LibraryBookActionDialogs` 弹出工具箱，并在弹层入口提供“关闭”按钮。
+- **只读原文件契约**：`EPUBToolboxInspector` 与 `EPUBToolboxProcessor` 绝不修改原 EPUB；处理结果写入临时文件后原子移动，工具箱仅提供“另存为新书入库”（经 `WenkuLocalLibraryStore.importCopy`）与“导出 / 分享”，保持原有阅读器容器只读和进度／书签／WebDAV 同步身份不受影响。
+- **内部文件浏览**：`EPUBArchiveBrowser` 扫描一次 ZIP 目录并建立共享的只读文件夹索引，跳转子目录不重开压缩包。预览按 ZIP 原始键单独读取条目，先核对大小（文本 256 KiB、图片 32 MiB）。系统 Quick Look 只接收单张图片的临时文件，随预览释放清理；XHTML、SVG 等仍以可选中的源码呈现。
+- **体检分层**：导入链路（`LibraryImportModel`，受本机偏好键 `SettingsKey.libraryAutoInspectEPUBOnImport` 控制，默认开启）只执行 `.lightweight` 体检（仅读 ZIP 目录、`mimetype`、`container.xml`、`content.opf`、NCX／Nav，不解压正文与图片），发现可修复问题后经 `pendingEPUBRepair` 弹出一次汇总确认；工具箱页面执行 `.deep` 体检，额外检查 XHTML 编码／XML 良构性与精确未引用资源体积。
+- **DRM 与字体混淆区分**：`META-INF/encryption.xml` 仅包含 IDPF／Adobe 字体混淆算法时允许处理并同步重写 `CipherReference URI`，包含其他加密算法时标记为 DRM 并拒绝修改。
+- **验证**：核心引擎独立配置为 Swift Package 目标 `NoveliaEPUBToolbox`，由 `NoveliaEPUBToolboxTests` 覆盖轻量／深度体检、四项修复与相对路径重写、DRM 拒绝、字体混淆放行、独立开关隔离以及输出文件由 `EPUBContainer` 端到端读取。
+
+### 网络小说书架与作品主页
+
+`Sources/NoveliaIOSCore/Features/Library/WebNovelBookshelf.swift` 与 `iOSApp/Features/Library/WebNovelBookshelfView.swift` 在不突破 5.1 窄依赖边界（`LibraryDependencies`）的前提下，在「书库」Tab 顶栏提供「本地书库⌄ / 网络小说⌄」切换并记住上次选择（`library.shelfMode`），保留原有本地书库布局与「发现」入口不变。
+
+- **本机个性化**：RootView 持有并注入唯一的 `ShelfPreferences`，在小说会话切换时按 `offlineAccountScope` 切换 `Application Support/NetworkShelf` 下的独立目录。分组、成员、置顶、排序、筛选和封面引用保存在 `shelf.json`，照片使用独立 UUID 文件，先写新图再原子替换索引，成功后清理旧图。旧安装无索引时默认空配置，损坏时阻止覆盖。此数据不改变网站收藏、进度或 WebDAV。筛选只组合已加载分区、历史及缓存目录。可选 `Novel.publicationType` 由列表和详情 DTO 映射，旧数据缺省为 nil，不从简介推断。
+- **作品主页**：两类页面共用 `WorkDetailComponents` 的头部背景、快捷入口和安全区底栏。网络小说倒序不改变传入阅读器的原始下标，离线不可用章禁用。文库的「卷封面」只读出版物 `volumes`，下载列表只用 `volumeJp` 的原始 `volumeId` 展示和操作。两份目录不互相匹配，本地卷仍按父作品 ID 与原始卷 ID 关联。阅读仍通过 `BrowseReadingLink`、本地卷关联和已有阅读状态，离线缓存与整本下载分开进入原服务。独立验证 App 使用 `testWorkNavigationAndShelfPreferences`、`testAdaptiveNovelDetailRotation`、`testOfflineChapterManagement` 和 `testDiscoveryCommentsDownloadAndLibrary` 检查关键路径。
+- **单一数据源与账号隔离**：收藏复用 `FavoritesStore`（新增按账号缓存文件夹列表，不改服务端收藏顺序）；阅读历史复用 `ReadingHistoryStore`（新增按 `offlineAccountScope` 隔离的 `localRecords`，仅在 `ReaderView` 实际加载/展示章节时写入，不把打开详情或预加载计作实际阅读，不修改 WebDAV 同步格式）；离线缓存复用 `ReaderSettings.offlineChapters`（新增 `catalogSnapshots(account:)` 与 `cachedChapter(entryID:account:)` 以便列出仅缓存目录快照和无快照散章，清理缓存不影响阅读历史、进度与书签）。
+- **离线直显与续读保护**：`WebNovelBookshelfLogic` 负责按稳定作品 ID 固定文字封面配色、按实际阅读时间排序收藏、按合并历史顺序去重并选取「继续阅读」横卡（允许未收藏作品，跳过无可用位置的记录，默认 5 本，数量偏好为 `library.webNovelContinueLimit`）。横卡按目标章 ID 判定可离线状态，旧记录仅在没有稳定 ID 时使用章节序号。纯云端记录点击后按需解析，不提前逐本请求正文。书架还负责聚合已缓存目录/章节并区分「断网无法加载」与「确实为空」。离线且续读目标章未缓存时，明确提示并允许用户手动选择本机已缓存章节，绝不自动跳章或改写进度。
+- **验证**：`WebNovelBookshelfTests` 覆盖排序、续读候选、缓存聚合、离线续读保护、空状态区分、跨账号隔离与清理缓存保留进度/书签；`scripts/test_service_consumers.py`、`scripts/check_architecture_boundaries.py` 与双目标编译同步校验。
+
+### 统一下载队列
+
+`Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift` 与 `iOSApp/Features/Downloads/DownloadQueueView.swift` 由 `RootView` 持有并注入环境，协调 `WebNovelDownloadStore`、`WenkuLocalLibraryStore` 与 `OfflineChapterBatch` 三类下载任务：
+
+- **双通道限并发与去重**：整本文件通道（`.file`，默认并发 2）与离线章节通道（`.offlineChapters`，默认并发 1）相互独立，避免批量抓章阻塞整本下载；同一任务 ID 在途或排队时自动去重。
+- **重启恢复**：Root 为下载队列注入 Application Support 下的 DownloadQueue-v1.plist。仅在调度变化时原子保存当前账号、暂停状态、在途和等待顺序、失败项与请求参数。各请求单独编码，单条无法重建时跳过并提示。不保存会话凭据、传输临时文件、页面闭包或进度事件，不参与 WebDAV。旧版本没有快照时从空队列启动。
+- Root 首次绑定账号时，使用 App 原有 Store 和服务重建任务，全部就绪后才能调度。切换账号时取消并清除原账号任务。暂停、失败、取消和完成的任务不会自动运行。章节按原始目录和所选下标复用已有缓存，未传完的整本与文库分卷按原配置重发请求。文库待确认时使用队列快照可选字段保存 UUID、检测摘要和稍后处理标志，旧快照缺省兼容。Application Support 中快照旁的 .intake 目录通过硬链接保留原件，恢复时链接回独立事务，缺失才重下。待确认不占下载名额，批量操作逐卷串行入库，取消或切换账号释放等待并清理。模拟器 testWenkuBatchIntakeRelaunch 使用拒绝文件传输的验证后台检查强退恢复。文库分卷恢复仍需在发现问题时等待用户选择，网络小说首次下载恢复按原件入库，网站更新继续复核旧书记录与文件事务。
+- **入口**：本地书库与网络小说书架右上角「•••」菜单及活跃任务状态条、以及「我的 → 离线章节管理」顶部入口均直达 `DownloadQueueView`。`DownloadQueueTests` 与 `test_library_transactions.py` 覆盖并发上限、排队顺序、取消、重试与账号切换隔离。
+
+- 等待顺序以 `pendingIDsByLane` 为准，类型筛选不改变真实队位。批量取消先撤等待项，运行项清理完成后释放槽位；每次执行独立标识，旧进度回调不能覆盖重试。暂停不终止正在执行的传输。
+- 网站整本 TXT／EPUB 更新与首次下载共用 `web:<作品 ID>`；调用页面只等待首次结果，队列重试不重复通知原页面。保留原 UpdateWebNovel 文件事务、旧记录复核与 TXT／EPUB 阅读状态承接。WebDAV 取回仍走同步流程。独立 Debug 验证 App 的 `testDownloadQueueControls` 使用内存任务验证排序、批量取消、重试与暂停恢复。
+
 ## WebDAV 同步实现
 
 WebDAV 是独立传输能力，不使用小说 API 服务集合。`WebDAVSyncStore` 管理设置、任务与界面进度；Core 同步逻辑分为：
@@ -533,8 +716,6 @@ WebDAV 是独立传输能力，不使用小说 API 服务集合。`WebDAVSyncSto
 | `App/Integrations/SyncLocalStateAdapter.swift` | 连接实际进度、书签、摘录与笔记、系列、背景、标签与字体状态；`WebDAVAutoSyncTriggers` 转交前后台与书库／系列／书签／标注／标签变化 |
 
 同步通过 `SyncBookLibrary` 读写两类书籍（包含异步 `prepareForSync` 与可抛错的 `removeFromSync`），通过 `WebDAVSyncLocalState` 访问其他本地状态。远端资源使用内容哈希引用，验证资源名和哈希后才导入。清单写入使用对应并发条件；`WebDAVSyncStore` 经 `WebDAVSyncEngine.runRetryingConcurrentChange` 在 `concurrentChange`（412）时重新读取清单、以新引擎完整重跑（最多三次），重跑安全依赖“清单写入前只追加较新书籍与按时间合并、删除与设置在写入成功后套用”，修改引擎时须保持这一顺序。手动同步传入 `verifiesBlobs`：引擎先用 `WebDAVRemote.listBlobs`（PROPFIND Depth 1）找出清单引用却不在服务器上的 blob，从已知集合中移除，使上传流程补传本机仍有的文件，并在 `WebDAVSyncRunResult` 报告补传与仍缺失的数量；列目录失败或不支持时不补传、不让同步失败。下载遇到 404 抛出 `missingBlob`，同步中缺失的封面跳过，按需下载时封面列为可选文件。成功列目录后，主文件缺失的云端书籍经 `SyncCloudCatalog.setMissingFileKeys` 记入 `CloudBookStore.missingFileKeys`（随本机缓存保存，只保留仍存在的记录），下载遇到缺失也会标记；书库据此显示“云端文件缺失”并提供从云端删除，书目不自动删除。内容同步与 `deleteFromCloud` 经同一 `WebDAVManifestWriteGate` 先到先执行，不交错读写清单；统计同步和按需下载不写清单，不经过它。阅读统计独立同步：每台设备只写 `statistics/<设备 ID>.json`（`ReadingDeviceStatisticsFile`），读取全部设备文件与旧版 `reading-statistics.json` 后按设备取最大值合并，因此不需要条件写入；不得把其他设备的时长写进本机文件，也不得再写旧版文件。设备 ID 用作文件名，须通过 `isValidDeviceID` 校验。设备 ID 由 `ReadingDeviceIdentity` 决定：以 Keychain（`ThisDeviceOnly`，经 `ReadingDeviceIDStoring` 注入）为准；偏好中有 ID 但未绑定 Keychain 视为旧版升级并沿用该 ID；偏好已绑定但 Keychain 没有，视为从备份复制，生成新 ID，并把复制来的本机记录与名称归还原设备。测试必须注入内存实现，不读写真实 Keychain。设备名称（`ReadingDeviceInfo`）随统计同步，本机名称只由本机修改。
-
-书库删除通过 `LibraryStateStore.booksForDeletion` 与显示去重共用 `displayIdentity`，在异步操作前固定完整目标，避免只删代表记录后隐藏副本补位；未知哈希仍只按持久键处理，不跨来源、系列和格式。确认框的显示状态独立于待删除对象，收起不提前清空目标；删除期间显示阶段，防止重复提交。`scripts/test_api_architecture_ui.py --library-delete` 使用独立合成书库验证隐藏副本删除及云端失败反馈，并在 UI 后复核实际索引、书籍文件与封面（被删书及隐藏副本的封面清除、保留书的封面仍在），不能只依赖“下载／阅读”菜单判断本机是否还残留被去重隐藏的副本。
 
 WebDAV 请求使用 `reloadIgnoringLocalCacheData` 与 `Cache-Control: no-cache, no-store`，避免清单条件写入重试及提交后的读回确认使用旧缓存。云端删除失败由 `LibraryBookActions` 合并失败书籍键，以书库底部提示提供重试；本机删除失败仍使用错误弹窗。
 
@@ -613,14 +794,6 @@ WebDAV 请求使用 `reloadIgnoringLocalCacheData` 与 `Cache-Control: no-cache,
 
 例如关闭阅读计时，可注入 `DisabledReadingTimeRecorder`；完整删除统计功能仍需清理统计页面、设置、App 组装与同步连接，不应重写阅读引擎。功能移除并非运行时自动卸载。
 
-## 新增阅读资料边界
-
-`ReaderSettings`拥有单书偏好和账号隔离的`OnlineChapterOfflineStore`，保持App注入的单一实例；阅读入口设置稳定书籍上下文，退出恢复默认上下文。单书偏好使用新增`reader.bookPreferences.v1`与按书布局键，不覆盖旧全局键。可缺省的`styleOverride`独立控制样式作用范围：旧记录缺字段仍沿用单书样式，新文字规则默认继承全局样式；关闭样式覆盖保留本书文字投影。入口在“阅读设置”，简繁/替换入口命名为“本书文字处理”。离线章的文件名由账号、来源、作品、章节身份哈希生成；actor串行化落盘、清理与在途任务，清理后旧代次不能写回，替代验证组装使用独立临时目录。
-
-`ReadingTextProjection`在原始缓存之后、排版/搜索/朗读之前应用转换和非递归替换；HTML 处理文本节点，并在开启简体／繁体转换时同步将根 `<html>` 与 CJK 元素的 `lang`／`xml:lang` 重写为 `zh-Hans`／`zh-Hant`（不改西文标注、链接、资源路径、脚本或样式）。Readium 同时同步 `manifest.metadata.languages` 与 `EPUBPreferences.language`；两种分页引擎在未指定自定义字体时回退到目标地区默认字体（`PingFang SC`／`PingFang TC`）并覆盖正文与常见标题／行内元素的书内硬编码日／繁字体，TXT 导出 EPUB 亦沿用对应语言标记，以解决同码位 Unicode 异体字错形问题。繁体方向先由系统 ICU 转换，再用随包的 `ChineseConversionTable` 修正一简对多繁（如「一干二净」「诗云」）并换成台湾常用词（软件→軟體、网络→網路）；表约 77 KB，由 `scripts/update_chinese_conversion_table.swift` 从 OpenCC `ver.1.4.2` 的 `STPhrases.txt` 与 `TWPhrases.txt` 派生，只保留白名单简化字上的选字差异和白名单内的台湾常用词，不采用 OpenCC 的古体用字或软件界面专用说法。替换规则和修正表都编译为前缀树并按投影内容缓存，避免每次重排重新排序全部规则。原生搜索使用排版源文本的UTF-16范围，Readium使用带上下文的Locator；搜索高亮与朗读高亮使用不同装饰组；临时查阅返回点只属于当前会话。滚动模式按正文块保留返回锚点。默认引擎使用 YueduCoreText 0.30.1 原生 ruby；章节被能力检查明确以 ruby 拒绝时，才用已有 SwiftSoup 把本章注音降级为「底文（读音）」。其他不支持的内容继续报告原始失败，不把所有错误当作注音问题；原文件不变，Readium 使用原书排版。
-
-文库记录新增可缺省的父作品/卷ID字段；旧索引正常解码，下载时显式设置，恢复/替换沿用字段。`LibraryWenkuAssociationEditor`通过注入的文库服务搜索/选卷，Store事务只改关联与元数据修改时间，关联使用可缺省的独立修改时间区分旧客户端未知字段与明确解除；同步更新/解除关系，旧客户端仅编辑书名不会清除关联；用户可明确选择是否归入父作品系列，不自动检查新卷；系列菜单的“检查新卷”只查询已绑定作品的分卷ID差集，检查历史保存在`library.wenkuVolumeHistory.v1`，按账号与作品ID隔离，空目录或分卷目录类型变化不覆盖有效基准。父作品采用稳定系列ID；仅对从未有分组记录的卷自动关联，尊重用户移出/分组选择。书库状态只按实际阅读位置计算，不提供手工标记；初始化时清理已停用的手工状态存储键，不改动真实阅读进度。`LibraryDragSelectionModifier`只在长按成功后接管拖动，以起点前快照计算区间，反向和取消还原，CADisplayLink只在活动手势中驱动边缘滚动。
-
 ## 数据兼容
 
 现有偏好键、Codable 记录、书籍身份和 WebDAV 清单是兼容契约，不是可随意整理的内部命名。尤其关注：
@@ -652,12 +825,6 @@ Readium 与 Yuedu 是 Reader 功能内部的引擎选择。两个模型使用 Ap
 ## 构建与验证
 
 ### 选择验证
-
-迷你条返回通过直接订阅 `SpeechHandoffStore.$openRequest` 驱动根标签和书库导航，不依赖外层 `AppServices` 转发内部对象变化。导航身份由 `speechBookRoute` 环境传入，与正文哈希／书签键分离；在线阅读保留小说描述。书库加载完成或哈希缓存更新后重试未处理请求。新阅读器正文与引擎就绪后才消费请求：同书系统/Readium本地/云端优先移交既有合成器或播放器并改绑章节/高亮回调，不 stop/start、不重置音频时间；远程会话一并移交，保留定时截止时间。Readium 保留原 Publication 与 PublicationSpeechSynthesizer，只更换导航器、章节/锚点映射和高亮回调，取消旧导航器待执行的跟读任务；新页面按当前词范围定位，不调用合成器 start。准备阶段或引擎类型不匹配时才按瞬时句偏移/Locator 重建。空闲引擎不得释放其他会话持有的音频资源；远程会话未注册时注销不影响当前锁屏命令。此路径不改变持久化格式。
-
-续听由播放控制器接收真实句首源偏移／正文长度，Readium 通过当前 Locator 的资源路径映射到实际章节。记录扩展为可选源偏移与 Locator JSON，旧记录缺字段时仍按章内比例恢复；Locator 仅在当前出版物对应章节有效时使用。Readium 续听先异步定位并等待导航完成，再传入明确 Locator 起播，避免导航尚未完成时朗读旧可见页。播放过程中沿用写盘节流，暂停、停止、前后台与移交时补存，空闲控制器不覆盖已保存记录。
-
-朗读生命周期回归运行 `python3 scripts/test_speech_playback.py`：以可控平台桩运行实际 App 控制器、系统/Readium 引擎和远程会话，覆盖停止与迟到正文、跨章、旧回调、Readium 定位取消及锁屏命令路由；不会真实发声。测试组装将默认偏好与续听存储注入每次运行独立的临时 suite，退出时清理，避免跨次状态污染。入口/跟读控件接线有静态守卫。实际界面回归使用独立验证 App 的 `test_api_architecture_ui.py --only-testing TapTests/TapTests/testNativeSpeechPanelSurvivesChromeAndShowsCapabilities`（需按下文提供 `--device` 与 `--app`），检查系统 TTS 面板控件、关闭面板、顶栏隐藏/恢复后暂停状态保留以及显式停止。加 `--speech-regressions` 可同时运行原生跟读自动翻页、手动翻页挂起跟读与位置恢复、Readium 在线/TXT 可用性，以及在线/TXT 滚动跟读与拖动挂起的针对性 UI 场景。不据此声称真实发声、旧系统或后台音频通过；真实音频中断与后台仍需设备验收。
 
 按实际风险选择验证，不要求每次文档或简单界面修改运行全部测试，也不编写只复述实现的测试。
 
@@ -835,129 +1002,3 @@ SwiftPM 使用 Core、EPUB、Kindle、EPUBToolbox 四个业务 target 测试生�
 ## 许可
 
 项目使用 GPL-3.0-only，第三方组件各自遵循许可；现有 YueduCoreText 的 MPL-2.0 和 Readium 等许可材料不能移除或重新授权。提交和分发按 `docs/BUILD.md` 与 `VERSIONING.md` 执行，IPA 分发需配套对应源码及许可材料。架构工作不自动授权改版本、提交、推送或发布。
-
-跨页听书条由每个标签页导航容器的底部 `safeAreaInset` 承载，保留系统标签栏的点击区域并为正文预留高度；不要叠加到整个 `TabView` 的底部，以免在直板 iPhone 上遮挡底部导航。
-
-原生分页在 `EPUBPageBook` 绘制显示列表时按同一近白阈值透明化填充色，保留边框、圆角、变换、彩色底与图片；跟随文字色的列表标记不处理。不改变源文档、排版缓存或源字符位置。背景规则由视图注入模型，新绘制代次保存规则快照，规则变化重建位图；选择其他规则保留原始填充。
-
-朗读只保留本地自动路由与Edge。`SpeechSettingsStore` 初始化时删除退役自备服务的旧地址/模型/音色键，并将旧引擎选择迁移为本地，保留语速、音量、Edge同意状态等其他偏好。生产组装通过 `RetiredSpeechServiceCleanup` 精确删除旧服务/账户的Keychain项，不读取密钥、不影响账号凭据；独立验证组装不操作真实Keychain。客户端与配置入口均已移除，不再实例化自备服务。
-
-
-## 本地剩余阅读时间
-
-`ReaderSettings` 持有唯一 `ReadingTimeEstimateStore`，使用注入的 UserDefaults 保存显示／学习／手动速度设置和有界速率窗口，不依赖统计 Store 或同步实现。Core 的 `ReadingTimeMetrics` 按实际资源顺序累计字数，TXT 使用与分页一致的 36000 UTF-8 字节切分并保留逻辑章边界；`ReadingSpeedSampler` 用单调时钟，只接受前台自然前进的合理区间，每次无效区间重新建锚。每档最多 31 个速度，至少 5 个后用中位数；单书优先、语言与模式通用档兜底，档位最多 128 个。不保存原文、轨迹或历史时间戳。
-
-`ReaderRemainingTime.swift` 是共享 iOS 15 展示层，底栏常驻采样视图不随顶栏显隐销毁。`LocalReadingTimeSource` 只接受本地 EPUB 容器或已有 TXT，后台任务取消向内传播；Readium readingOrder 必须唯一映射至 ZIP spine，不通过 Publication 额外请求正文。没有完整字数或可用速度时明确提示，不把缺失章节当零字。布局/视口恢复、文字规则、前后台、弹层与听书切换会重建锚点；Readium 仿真卷页预取与落页事务不中断激活态，标准热区点按翻页与滑动/卷页一并计入前进采样。
-
-`SpeechPlaybackController.onProgressSave` 随真实收听续听点节流通知宿主，强制补存沿用暂停／停止／退出／后台路径。该回调与跟读开关独立；各本地宿主把实际章号、偏移／比例映射至既有进度存储，TXT 仍经过目录身份检查。滚动听书只有逻辑章号，同一章沿用 `movingToChapter`，不清除已有分页单元和偏移；换章后才丢弃旧单元。Readium 本地 Locator 同步写入本机恢复键，未提供 Locator 时由较新的通用位置恢复。听书暂停默读速度学习。`ReadingTimeEstimateTests` 覆盖逻辑章、无效位置、采样过滤、速率窗口与存储隔离；`scripts/test_speech_playback.py` 的真实控制器桩测试覆盖关闭跟读仍保存进度和重复补存去重。
-
-
-## AI 阅读辅助基础设施
-
-`AppServices.readingAI` 持有唯一 `ReadingAIStore`；生产由 `novelia` 入口组装 `OpenAIReadingClient` 与 `ReadingAIKeychain`。替代组装默认使用实例内 `MemoryReadingAIKeys` 和明确抛错的 `UnavailableReadingAIClient`，不访问生产密钥或网络。页面只消费 Store，具体 HTTP 编码与传输留在 Infrastructure/API。Domain 的 `ReadingAICompleting` 接收单次指令和明确输入，没有书库、未来章节加载器或对话历史；后续回顾／人物功能必须在调用前完成范围裁剪与用户发送意图确认。
-
-配置由 `ReadingAIConfiguration` 验证，存储键 `reader.ai.configuration.v1` 只含非密钥字段。`requestFormat` 决定协议：`chat_completions`（缺省，旧配置没有该键时也是它）、`responses`、`anthropic_messages`。默认格式编码时省略该键，避免只升级应用就改变回顾和人物检查点的配置指纹；选了另外两种格式才会写入。未知取值解码失败，不能把旧配置悄悄改去别的协议。密钥服务名为 `cc.novelia.ios.reading-ai.v1`，账户为规范化最终接口 URL 的 SHA-256；使用 `WhenUnlockedThisDeviceOnly`，不打开 Keychain 同步，不复用账号或已退役朗读服务的身份。换基础地址或请求格式都会换成另一个最终 URL，不携带旧密钥，保存失败不切换当前配置。
-
-客户端使用独占 ephemeral URLSession，拒绝重定向，关闭 Cookie／缓存／凭据存储；输入 128 KiB，返回按 AsyncBytes 增量接收，退出时取消底层 Session。三种格式都发 `stream: true`，按 `text/event-stream` 解析各自的 SSE；服务端改回整段 JSON 时按 Content-Type 回退。基础地址只接受 HTTPS，拒绝用户信息、查询和片段，并且不能已经以 `/chat/completions`、`/responses` 或 `/messages` 结尾。然后按格式追加对应路径：对话补全仍是 `/chat/completions` 并用 `Authorization: Bearer`；Responses 追加 `/responses`，同样用 Bearer，正文是 `instructions`＋`input`＋`max_output_tokens`，并固定 `store: false`（官方默认会把回复留在服务端）；Anthropic Messages 追加 `/messages`，使用 `x-api-key` 和 `anthropic-version`（当前为文档示例里的 `2026-10-21`），不用 Bearer，正文是 `system`＋一条 user `messages`＋必填的 `max_tokens`。
-
-不能一一对应的开关不发送。对话补全仍由用户选择 `max_completion_tokens` 或 `max_tokens`，JSON 用 `response_format.type=json_object`；“关闭思考”发送兼容接口的 `thinking.type=disabled`，低／中／高／最高发送 `reasoning_effort`。OpenAI 名称以 o 开头的推理模型（例如 o1、o3、o4-mini）和 Gemini 认的是 `reasoning_effort`，官方 Chat Completions 不认单独的 thinking 开关。Responses 把“关闭思考”映射为官方 `reasoning.effort=none`（部分模型会 400），其余档位用同名 effort；JSON 用 `text.format.type=json_object`，不代填 `json_schema`。`max_output_tokens` 按官方说明包含可见正文和推理 token。Anthropic 的低／中／高／最高写入 `output_config.effort`（没有 xhigh 这一档）；`thinking.type=disabled` 在不少当前模型上会 400，因此“关闭思考”不可选也不发送。Anthropic 的 JSON 只能是带 schema 的 `json_schema`，本应用没有可发送的 schema，所以该开关在此格式下关闭；提示词仍可要求 JSON，由回顾和人物卡校验。两种新格式都不把思考／推理摘要当成结果正文。Responses 与 Anthropic 流式回复必须收到完成状态才作为生成成功保存；提前断流的正文仅供临时预览，明确报错，不提交为完整回顾或人物资料。
-
-1 MiB 上限约束的是**拼装后的正文**（或整段 JSON 响应），流式原始字节另有 16 MiB 防护：逐 token 推送时每个事件都带 JSON 外壳，用正文上限去卡原始流会让长输出反而先失败。非流式回退路径仍保留 300 秒等待新数据、600 秒整体的超时：默认 60 秒会把一段 4096–8192 tokens 的正常输出直接掐断。请求限时且无自动重试，不记录头、正文、密钥和原始服务端错误。Store 为每个请求持有可取消任务与独立进度，汇总字数只计算正在运行的请求；结束或取消即清理，并以请求存活状态和配置代次拒绝迟到回调。对话补全的非流式结果只接受 `finish_reason=stop` 的非空文本，截断、拒答和工具调用分别拒绝；它的流式结果仍只拒绝 `length` 和 `content_filter`，这是原有行为。Responses 以 `status=completed` 为成功，`incomplete_details.reason=max_output_tokens` 为截断，`content_filter` 或 `refusal` 内容为拒答，`function_call` 等非 message／reasoning 输出为无效。Anthropic 以 `stop_reason` 为 `end_turn` 或 `stop_sequence` 为成功，`max_tokens` 为截断，`refusal` 为拒答，`tool_use` 和 `pause_turn` 为无效。流式事件里的服务端 `error` 只变成无效结果，不把错误正文带回界面。输出 tokens 参数和 JSON 模式显式配置，JSON 结果的业务结构与事实出处由后续功能校验。
-
-`ReadingAIInfrastructureTests` 使用内存凭据、假生成服务和 URLProtocol 内存响应，覆盖请求隔离、三种格式的路径／请求头／正文、SSE 与整段 JSON、大小／状态／返回结构、密钥作用域、取消及配置损坏恢复；不连接真实模型，也不使用真实密钥。连接测试只发送固定短句，JSON 模式使用对应 JSON 指令，AI 总开关关闭时也可由用户显式测试。Mac 验证仍运行 Package 测试与两个 scheme 编译；真实服务兼容、费用和 Keychain 设备行为需另行验证。设置页里的示例地址用 `Text(verbatim:)` 显示，避免 SwiftUI 把字符串字面量当 Markdown 后把 `https` 示例点开。
-
-
-## AI 前情回顾
-
-`ReaderSettings.recaps` 持有唯一 `ReadingRecapStore`，保存按书哈希隔离的最后实际阅读时间、提示间隔和最多 32 本的有界结果缓存，独立于统计／WebDAV。`ReaderRecapPresentation` 在本次打开的新日期写入前判断提示，前台正文连续可读 15 秒才更新日期。提示默认 7 天，只在ReadingAIStore的isReadyForGeneration为真（已启用、配置有效、当前接口存在非空可读取密钥）时认领；检查前刷新凭据状态，缺API或密钥不弹提示。实例内 30 分钟认领窗口避免引擎切换重建视图重复提示，第一章或 AI 关闭不自动询问；不从旧进度时间戳推断阅读间隔。
-
-`LocalRecapSource` 只接收已有 TXT 或本地 EPUB。原生／Readium 的 TXT 分页均用 `TextChapterSource.tocEntry` 把单元转为逻辑章；EPUB 按目录 spine 起点分组，Readium 当前资源必须唯一映射至包内 spine。读取闭包在创建时绑定当前章上界，范围越界直接拒绝；同时提供 `loadCurrentChapterReadText` 按当前页上界比例／可视滚动范围截取当前章已读前缀（包含同逻辑章中此前已读完的 spine／分页单元及当前单元已读前缀，不含未读后文；跨卷人物词条的 `completeVolume` 仍保持整章边界不变）。使用独立 ZIP 容器，不调用在线内容服务，不导航主阅读器。ZIP 条目消费回调通过加锁缓冲区累计正文，大小校验与追加在同一临界区完成，避免跨执行器共享可变局部变量。`PagedTextBook.localRecapBook` 仅本地 TXT 提供，在线正文不提供此能力。
-
-Core 的 `ReadingRecapPlan` 接受此前 1–3 章及可选当前章已读部分（最多 4 段），正文总预算 96 KiB，按字符安全分块且最多 12 次顺序请求；`BookStorySummary` 区分已完整覆盖的章数 `coveredThrough` 与当前章已纳入的 UTF-16 长度 `partialChapterUTF16`，使第一章内阅读一半即可生成梗概，且后续继续阅读同一章或进入下一章时不会漏掉本章后半段。`ReadingRecapGenerator` 每块发送前后核对配置，取消或任何块失败都不交付部分结果。模型只返回结构化事件，每条的章号、连续引文和源 UTF-16 偏移均校验；汇总不再引入第二次自由生成，去重后保留最多五件最近事件。校验限制证据边界，不等同语义正确率保证。
-
-缓存键包含文件／目录／文字投影身份、实际正文哈希、当前边界、模型配置（不含启停开关）和提示词版本；从缓存恢复仍按本次正文与偏移重新验证。出处在独立只读页定位引文，不调用阅读位置／统计写入。`ReadingRecapTests` 覆盖未来章节排除、Unicode 分块、伪引文、异常偏移、预算拒绝、日期、回退缓存隔离与假模型生成；网络和 Keychain 回归沿用 AI 基础设施测试。
-
-
-## 跨卷人物词条
-
-`ReaderSettings.characters` 持有唯一 `CharacterLexiconStore`，以稳定系列 ID 作为作品身份，单独保存用户确认的书籍键卷序及人物 UUID。`CharacterFact` 独立携带显示名称、正文版本、卷章、UTF-16 引文范围、原文和手工修订状态；人物没有独立的全局真名／简介，`CharacterScope.visible` 在逐事实过滤后才派生名称、别名、首次记录与查询匹配，避免未来字段混入已知人物。卷序变化后原资料保留，并用新序列和当前章重新筛选。
-
-人物自动化由 `CharacterSeriesView` 提供“仅本书／系列所有书籍”和生成／更新入口。确认卷序后，`CharacterScope.readBoundaries` 按每卷真实保存位置限制范围，当前书内入口优先使用实际位置；缺失卷、无进度卷和后卷排除，不默认前卷读完。每次按钮操作先刷新本地状态；当前阅读位置不等同逐章读完记录，跳读空缺不能识别。
-
-## EPUB 工具箱
-
-本地导入与网络小说、文库首次下载共用 `EPUBToolboxInspector` 的轻量模式和原有 `SettingsKey.libraryAutoInspectEPUBOnImport`（界面显示“入库时检测 EPUB 结构问题”，默认开启）。文库由 RootView 持有 WenkuEPUBIntake，新任务和恢复任务共用窗口内的确认队列。关闭面板或切换页面不跳过体检，窗口进入前台且转场结束后展示同一个 PendingVolumeSheet，单卷隐藏勾选框，追加时原地扩展且新增卷默认不选。稍后处理及未选卷留在下载队列的待确认页。网络小说仍由下载面板持有入库确认。下载任务在独立临时目录保存原件和可选的修复副本；原样或修复选项确认后，才按原有来源身份移动文件并登记书库。跳过、取消或失败清理本次临时目录。网络小说正在等待确认时关闭面板会取消任务，并释放确认等待。网络小说的现有文件替换仍走 `WebNovelEPUBUpdate` 的逐章完整性校验与位置承接。 书库事务脚本覆盖确认前不登记、跳过清理和修复副本登记；独立验证 App 的 `testDownloadEPUBIntakeSkipAndOriginal` 使用合成 EPUB 覆盖提示、跳过和原样入库。
-
-
-EPUB 工具箱位于 `iOSApp/Features/EPUBToolbox/`，仅依赖项目既有的 `ReadiumZIPFoundation` 与 `SwiftSoup`，同时编入 `Novelia`（iOS 17+）与 `NoveliaLegacy`（iOS 15+）两个目标，不引入新第三方依赖。
-
-- **入口导航**：设置页将工具箱推入现有导航栈，沿用系统返回按钮。书库的 `LibraryBookActionDialogs` 弹出工具箱，并在弹层入口提供“关闭”按钮。
-- **只读原文件契约**：`EPUBToolboxInspector` 与 `EPUBToolboxProcessor` 绝不修改原 EPUB；处理结果写入临时文件后原子移动，工具箱仅提供“另存为新书入库”（经 `WenkuLocalLibraryStore.importCopy`）与“导出 / 分享”，保持原有阅读器容器只读和进度／书签／WebDAV 同步身份不受影响。
-- **内部文件浏览**：`EPUBArchiveBrowser` 扫描一次 ZIP 目录并建立共享的只读文件夹索引，跳转子目录不重开压缩包。预览按 ZIP 原始键单独读取条目，先核对大小（文本 256 KiB、图片 32 MiB）。系统 Quick Look 只接收单张图片的临时文件，随预览释放清理；XHTML、SVG 等仍以可选中的源码呈现。
-- **体检分层**：导入链路（`LibraryImportModel`，受本机偏好键 `SettingsKey.libraryAutoInspectEPUBOnImport` 控制，默认开启）只执行 `.lightweight` 体检（仅读 ZIP 目录、`mimetype`、`container.xml`、`content.opf`、NCX／Nav，不解压正文与图片），发现可修复问题后经 `pendingEPUBRepair` 弹出一次汇总确认；工具箱页面执行 `.deep` 体检，额外检查 XHTML 编码／XML 良构性与精确未引用资源体积。
-- **DRM 与字体混淆区分**：`META-INF/encryption.xml` 仅包含 IDPF／Adobe 字体混淆算法时允许处理并同步重写 `CipherReference URI`，包含其他加密算法时标记为 DRM 并拒绝修改。
-- **验证**：核心引擎独立配置为 Swift Package 目标 `NoveliaEPUBToolbox`，由 `NoveliaEPUBToolboxTests` 覆盖轻量／深度体检、四项修复与相对路径重写、DRM 拒绝、字体混淆放行、独立开关隔离以及输出文件由 `EPUBContainer` 端到端读取。
-
-`CharacterAutomaticUpdater` 逐章调用 `CharacterExtractionPlan`，单章最多2 MiB、256块，每块8000字节并重叠200字符。**扫描采用建档模式**：每人只要一条 40 字以内的身份事实，输出量约为逐人详写的四分之一到三分之一；细节由 `CharacterDetailUpdater` 在人物详情页按需补，复用 `detailRequest` 与同一套逐条核验，再通过 `append` 追加到现有卡片，不推进扫描检查点。空章直接推进检查点，不发请求；`CharacterExtractionPlan.isNonContent` 判定不足350字的封面、版权页、作者简介、目录与分卷标题页同样只记检查点，避免把作者／译者当作角色并浪费请求。单章必须在本轮请求预算内才开始。默认每轮64次新请求，可选择32/64/128/256，缓存命中不计费请求。
-
-取正文按批一次调用 `LocalRecapSource.load`：EPUB 的读取闭包每次调用都会重算整本 SHA-256 并重新解包，逐章调用会让本地解包串行排在网络请求前面。
-
-提取与落盘拆成 `extract` / `apply` 两步：并发时按批同时请求多章（1／2／3，默认 2），落盘仍严格按章序串行提交，检查点不会因为后完成的章节而跳过前面的失败章；每次返回结果后立即提交连续成功的前置章节，不等待整批结束；后章先完成时暂存，遇到失败章停止推进。请求额度用带锁的计数器在后台线程扣减，避免并发下超额。同名重复卡由 `CharacterLexiconStore.duplicates` 分组、用户在“校准重复人物”里确认合并，不自动合并。
-
-`CharacterLexiconStore.reset(scope:)` 重建本作品：删除人物、逐书检查点与图片，并把“已否决”整表清空，让用户删过的条目重新参与提取；`localChanges` 里否决记录改为整表赋值而非并集，否则它永远无法被撤销。提取缓存键以「作品ID|正文摘要」开头，重建时只清本作品的缓存。
-
-人物与 `CharacterScanCheckpoint` 同一档案事务保存，单章全部成功才推进位置；取消或失败保留此前完整章节。可选 `scans`/`rejected` 字段兼容旧v1档案，未知/损坏档案仍停止写入。检查点签名包含正文投影身份、卷序、模型参数和自动化提示词代次，变化后重新处理；回退不删除进度，但展示始终重新按阅读边界过滤。
-
-`validate` 逐条核验而不是整块核验：引文不在本块原文、章号越界、或缺少可核验人名证据时只丢弃该条事实，其余候选照常保留——一个8000字节分块通常有十余人，整块作废会让真实角色随一条不合格引文一起消失。只有整块一条都没通过、而模型确实返回了候选时才抛 `evidence` 中止本章，防止把没扫成功的章节记成已完成；此前会先原样重发一次该块（多消耗一次请求额度），失败结果不进缓存。`candidate_id` 在本次 `known` 中匹配不到同名候选时按独立候选保存，不合并任何既有资料。候选与事实字段按可选解码，缺字段只丢弃该条，不让整块 JSON 解析失败。分块请求按每条事实约220 tokens 估算上限（最多64条，8192 时约37条），默认输出上限4096；上限受服务端能力约束（DeepSeek 最高8192），输出被截断会让整块 JSON 不可解析，这是同一条链路上唯一无法逐条挽救的失败。
-
-跨批上下文来自 App 注入的同一人物Store，严格过滤到当前处理块之前，只带稳定ID、名字、最近60字符提示，最多12人/约3000字节；待核实事实不作为后续提示。不同称谓不自行合并，同名但未返回明确已知ID的候选保持独立。新候选ID包含版本、卷、块、条目、人名及引文，避免模型重排名称后与旧人物错误复用ID。`CharacterNameEvidence` 的可选书籍和版本字段支持跨卷人名证据，旧档案缺字段视为同卷；读取出处时分别核验两个来源，不写主阅读位置。
-
-模型的uncertain、代词关联、同名歧义和非经历类别的潜在变化标记为待核实，自动保存但不进入确定概览；无疑点的新事实按ID增量追加，不覆盖旧事实。人物概览仅用本地分组，无额外概括模型请求。确认、合并和拆分仍保留出处；删除同时保存有界证据指纹，模型更换后重扫同版本正文也不重新加入被否决的同一证据，不保存被删除描述全文。归档上限16 MiB/2000人物/20000事实，损坏或未知版本保留原数据并停止写入。人物、确认卷序、否决证据、图片和完整章节检查点参与WebDAV；请求缓存、临时分块、API配置与密钥不参与。
-
-`CharacterExtractionCache` 缓存已核验块的结构化响应，最多256项/2 MiB，不含密钥；键包含正文身份、卷、模型参数、提示词和请求上下文，命中仍复验证据。失败重试复用完整成功块，不自动重试网络。阶段性缓存可保留未完成章的成功分块，但不将其展示为已完成卡片。
-
-`CharacterVolumeLoader` 连接书库文件、分章与进度，使用只读副本，不调用会迁移位置的 `ReaderSettings.txtBook`，不激活另一套单书设置。界面预检仅保留版本与边界；生成时逐卷打开、逐章释放正文，不同时常驻整个系列。运行任务、令牌、进度和步骤记录由 ReaderSettings 持有的同一 CharacterLexiconStore 按作品管理；页面退出不取消，重进可观察和暂停已有任务，同一作品不重复启动扫描。切换范围、配置或显式暂停取消生成并丢弃迟到结果。UI回归 `test_api_architecture_ui.py --only-testing TapTests/TapTests/testCharacterScopeChoiceAndUnreadSafety` 在独立验证App内使用合成TXT检查范围按钮和无已读章节保护，不调用真实AI；自动入库、增量更新与跨卷证据由Core合成测试覆盖。
-
-`ReadingCharactersEntry` 负责阅读器到明确系列的导航适配，使用书库键或唯一文件哈希匹配，不按书名猜测。`ReaderRecapPresentation` 提供查询环境动作；原生选字菜单与 Readium 编辑动作传入人名，TXT 滚动使用普通菜单查询。查询不触发 AI。出处单独读取本地章节，核验版本和引文；安全同名章节回退仍检查当前进度，不导航主阅读器、不计阅读时长。
-
-`CharacterLexiconTests` 覆盖回退时隐藏身份与别名查询、缺失／变更卷、跨作品隔离、伪引文及越界章、同名不合并、显式合并后防剧透、拆分／修订证据保留、卷序确认和损坏存储保护。真机的选字、导航、旧系统和真实模型质量必须独立验证；静态语法与工程登记不能替代双 scheme 编译。
-
-### 人物图片与同步
-
-`CharacterPortraitCodec` 在后台用ImageIO缩略解码并重新编码JPEG，源文件最多20 MiB，输出最长边1024像素/1 MiB，丢弃原图元数据。相册复用iOS15兼容选择器，文件入口持有安全作用域直到读取完成。图片以SHA-256命名存入App容器的CharacterPortraits，图片总目录限64 MiB；Store接收注入目录，测试使用独立临时目录。显示按保存图片时的书籍版本和阅读边界过滤。合并优先目标图片，空目标承接源图片；拆分不复制；移除以同步墓碑表示，已无引用的本地图片在事务提交后清理。
-
-人物同步使用 `NoveliaSync/characters-v1/index.json` 和独立blobs，复用WebDAVRemote的强ETag/条件写入、命名空间隔离及最多3次冲突重读。`CharacterSyncState` 逐事实记录数据、所属人物/作品和修改时间，删除保留墓碑；同一事实在合并/拆分中移动归属而不丢出处。不同事实并集，同ID较新修改胜出，同时间删除优先并确定性决胜。确认卷序与图片逐记录合并；相同检查点签名取较大nextChapter，不同签名按记录版本选择且本机必须重新核对签名，不能用新版本的进度跳过旧版本。
-
-`CharacterLexiconStore.commit` 将资料、同步记录与检查点原子保存，旧归档缺sync字段迁移为逐事实记录并修复重复事实ID；损坏原档停止写入。网络期间的本机修改在applyCharacters时再次合并，不用请求开始时的快照覆盖实时状态。资料限20000条、同步事实（含墓碑）限40000条、远端状态限8 MiB、本机归档（含同步元数据）限16 MiB；达到上限明确失败，不截断墓碑。否决指纹跨设备合并，被否决的同版本证据不重新进入人物表。
-
-图片先上传，条件提交成功后才合并人物元数据；下载逐张校验大小/哈希，取消或失败清理无引用暂存图片。缺图不丢弃人物卡，手动同步核对并从本机副本补传；失效图片记录显示占位。元数据删除成功后尽力清理远端无引用图片，失败不复活记录。人物改动与检查点进入自动同步指纹并通过App适配触发延迟同步；扫描缓存不进入指纹。App使用同一人物Store，独立Debug验证App仅使用合成TXT/合成图片/内存凭据；新验证参数和种子代码必须在Release排除检查中拒绝。
-
-人物详情补充按最多三个来源卷章分卷执行，支持暂停；成功核验回复复用有界提取缓存，缓存命中仍重新核验。部分请求失败会明确报告错误，已经保存的事实保留，不把失败显示为没有新细节。
-
-阅读菜单的“查看人物卡”直接展示本作品已保存的各卷人物资料，无需确认卷序或重新生成；无资料时显示空状态，进入人物详情后仍可编辑已有资料。浏览范围采用已存资料的实际章节上界，禁止将整数最大值等内部哨兵显示为章号。“更新人物卡”保留范围选择与生成操作。
-
-人物资料生成以“阅读助手”对话面板展示：用户范围请求、真实章节处理事件、运行状态及结果摘要按顺序呈现；支持暂停、继续更新、查看人物卡和关闭自动跟随。原始回复片段折叠在运行详情中。仅展示最近一轮内存记录，不新增模型请求或自由聊天接口。
-
-阅读助手同时流式展示 AI 实际回复：结构化人物提取中已完整收到的人名和描述直接投影为消息，保留原文，不额外概括；未闭合字段等待后续数据，原始回复可展开。已接收回复不代表事实已核验。按本轮会话隔离，完成及暂停后仍可查看；最多16条/4 MiB，仅内存保留，退出进程即清空，不进入日志、偏好或同步。
-
-### 网络小说书架与作品主页
-
-`Sources/NoveliaIOSCore/Features/Library/WebNovelBookshelf.swift` 与 `iOSApp/Features/Library/WebNovelBookshelfView.swift` 在不突破 5.1 窄依赖边界（`LibraryDependencies`）的前提下，在「书库」Tab 顶栏提供「本地书库⌄ / 网络小说⌄」切换并记住上次选择（`library.shelfMode`），保留原有本地书库布局与「发现」入口不变。
-
-- **本机个性化**：RootView 持有并注入唯一的 `ShelfPreferences`，在小说会话切换时按 `offlineAccountScope` 切换 `Application Support/NetworkShelf` 下的独立目录。分组、成员、置顶、排序、筛选和封面引用保存在 `shelf.json`，照片使用独立 UUID 文件，先写新图再原子替换索引，成功后清理旧图。旧安装无索引时默认空配置，损坏时阻止覆盖。此数据不改变网站收藏、进度或 WebDAV。筛选只组合已加载分区、历史及缓存目录。可选 `Novel.publicationType` 由列表和详情 DTO 映射，旧数据缺省为 nil，不从简介推断。
-- **作品主页**：两类页面共用 `WorkDetailComponents` 的头部背景、快捷入口和安全区底栏。网络小说倒序不改变传入阅读器的原始下标，离线不可用章禁用。文库的「卷封面」只读出版物 `volumes`，下载列表只用 `volumeJp` 的原始 `volumeId` 展示和操作。两份目录不互相匹配，本地卷仍按父作品 ID 与原始卷 ID 关联。阅读仍通过 `BrowseReadingLink`、本地卷关联和已有阅读状态，离线缓存与整本下载分开进入原服务。独立验证 App 使用 `testWorkNavigationAndShelfPreferences`、`testAdaptiveNovelDetailRotation`、`testOfflineChapterManagement` 和 `testDiscoveryCommentsDownloadAndLibrary` 检查关键路径。
-- **单一数据源与账号隔离**：收藏复用 `FavoritesStore`（新增按账号缓存文件夹列表，不改服务端收藏顺序）；阅读历史复用 `ReadingHistoryStore`（新增按 `offlineAccountScope` 隔离的 `localRecords`，仅在 `ReaderView` 实际加载/展示章节时写入，不把打开详情或预加载计作实际阅读，不修改 WebDAV 同步格式）；离线缓存复用 `ReaderSettings.offlineChapters`（新增 `catalogSnapshots(account:)` 与 `cachedChapter(entryID:account:)` 以便列出仅缓存目录快照和无快照散章，清理缓存不影响阅读历史、进度与书签）。
-- **离线直显与续读保护**：`WebNovelBookshelfLogic` 负责按稳定作品 ID 固定文字封面配色、按实际阅读时间排序收藏、按合并历史顺序去重并选取「继续阅读」横卡（允许未收藏作品，跳过无可用位置的记录，默认 5 本，数量偏好为 `library.webNovelContinueLimit`）。横卡按目标章 ID 判定可离线状态，旧记录仅在没有稳定 ID 时使用章节序号。纯云端记录点击后按需解析，不提前逐本请求正文。书架还负责聚合已缓存目录/章节并区分「断网无法加载」与「确实为空」。离线且续读目标章未缓存时，明确提示并允许用户手动选择本机已缓存章节，绝不自动跳章或改写进度。
-- **验证**：`WebNovelBookshelfTests` 覆盖排序、续读候选、缓存聚合、离线续读保护、空状态区分、跨账号隔离与清理缓存保留进度/书签；`scripts/test_service_consumers.py`、`scripts/check_architecture_boundaries.py` 与双目标编译同步校验。
-
-### 统一下载队列
-
-`Sources/NoveliaIOSCore/Features/Downloads/DownloadQueue.swift` 与 `iOSApp/Features/Downloads/DownloadQueueView.swift` 由 `RootView` 持有并注入环境，协调 `WebNovelDownloadStore`、`WenkuLocalLibraryStore` 与 `OfflineChapterBatch` 三类下载任务：
-
-- **双通道限并发与去重**：整本文件通道（`.file`，默认并发 2）与离线章节通道（`.offlineChapters`，默认并发 1）相互独立，避免批量抓章阻塞整本下载；同一任务 ID 在途或排队时自动去重。
-- **重启恢复**：Root 为下载队列注入 Application Support 下的 DownloadQueue-v1.plist。仅在调度变化时原子保存当前账号、暂停状态、在途和等待顺序、失败项与请求参数。各请求单独编码，单条无法重建时跳过并提示。不保存会话凭据、传输临时文件、页面闭包或进度事件，不参与 WebDAV。旧版本没有快照时从空队列启动。
-- Root 首次绑定账号时，使用 App 原有 Store 和服务重建任务，全部就绪后才能调度。切换账号时取消并清除原账号任务。暂停、失败、取消和完成的任务不会自动运行。章节按原始目录和所选下标复用已有缓存，未传完的整本与文库分卷按原配置重发请求。文库待确认时使用队列快照可选字段保存 UUID、检测摘要和稍后处理标志，旧快照缺省兼容。Application Support 中快照旁的 .intake 目录通过硬链接保留原件，恢复时链接回独立事务，缺失才重下。待确认不占下载名额，批量操作逐卷串行入库，取消或切换账号释放等待并清理。模拟器 testWenkuBatchIntakeRelaunch 使用拒绝文件传输的验证后台检查强退恢复。文库分卷恢复仍需在发现问题时等待用户选择，网络小说首次下载恢复按原件入库，网站更新继续复核旧书记录与文件事务。
-- **入口**：本地书库与网络小说书架右上角「•••」菜单及活跃任务状态条、以及「我的 → 离线章节管理」顶部入口均直达 `DownloadQueueView`。`DownloadQueueTests` 与 `test_library_transactions.py` 覆盖并发上限、排队顺序、取消、重试与账号切换隔离。
-
-- 等待顺序以 `pendingIDsByLane` 为准，类型筛选不改变真实队位。批量取消先撤等待项，运行项清理完成后释放槽位；每次执行独立标识，旧进度回调不能覆盖重试。暂停不终止正在执行的传输。
-- 网站整本 TXT／EPUB 更新与首次下载共用 `web:<作品 ID>`；调用页面只等待首次结果，队列重试不重复通知原页面。保留原 UpdateWebNovel 文件事务、旧记录复核与 TXT／EPUB 阅读状态承接。WebDAV 取回仍走同步流程。独立 Debug 验证 App 的 `testDownloadQueueControls` 使用内存任务验证排序、批量取消、重试与暂停恢复。
