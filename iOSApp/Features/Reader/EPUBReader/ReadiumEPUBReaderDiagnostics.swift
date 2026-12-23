@@ -347,6 +347,14 @@ extension ReadiumEPUBReaderModel {
             pendingWebPositionWrite = false; onReachedEnd?(); return
         }
         if let webView = scrollView.superview as? WKWebView {
+            // 分页模式下明显竖直的拖动是下拉书签手势，让位给 SwiftUI 下拉：取消分页滚动视图的本次拖动，
+            // 避免手指水平分量带动章内进度变化，使书签写入页与随后查询页不一致（与原生分页的方向判定同源）。
+            // 滚动／竖排模式竖直拖动是正常阅读滚动，不拦截。
+            let velocity = recognizer.velocity(in: scrollView)
+            if navigator?.settings.scroll == false, abs(velocity.y) > abs(velocity.x) * 1.5, abs(velocity.y) > 50 {
+                recognizer.isEnabled = false; recognizer.isEnabled = true
+                return
+            }
             markNavigation("swipe")
             logPageState(when: "swipe", page: webView, candidates: 1)
             return
@@ -371,6 +379,12 @@ extension ReadiumEPUBReaderModel {
         // 固定版使用 wrapper/双页容器，不套用可重排章节的宽度与 URL 判定。
         if publication?.metadata.layout == .fixed { decision("fixedLayout"); return }
         guard dx != 0 else { cancel(); decision("noDirection"); return }
+        // 从页边距起拉的竖直下拉是书签手势，不是翻页：明显竖直时取消外层拖动但不 redirect，
+        // 避免下拉添加／删除书签时偷偷翻到相邻页，导致丝带与下拉目标页错位。
+        let pullVelocity = recognizer.velocity(in: scrollView)
+        if abs(pullVelocity.y) > abs(pullVelocity.x) * 1.5, abs(pullVelocity.y) > 50 {
+            cancel(); decision("verticalPull"); return
+        }
         guard redirectedOperation == nil else { cancel(); decision("busy"); return }
         guard let page = selection.page else {
             cancel(); decision(selection.count > 1 ? "ambiguous" : "noPage"); return

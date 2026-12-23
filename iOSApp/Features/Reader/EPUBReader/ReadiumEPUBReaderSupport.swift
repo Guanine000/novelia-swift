@@ -109,15 +109,44 @@ extension ReadiumEPUBReaderModel {
         realPageWidthPerResource[index] = ratio
     }
 
-    func pageRange(for locator: Locator) -> (chapter: Int, range: Range<Double>)? {
-        guard let index = navigationIndex?.resourceIndex(for: locator.href) else { return nil }
-        let lower = min(1, max(0, locator.locations.progression ?? 0))
+    /// 按章节序号与章内起点比例计算这一页的比例范围。Readium 不提供页尾位置，
+    /// 页宽优先取真实 WebView 视口比例，否则按该章位置数（约每 1024 字一个）估计。
+    func pageRange(chapter index: Int, progression: Double) -> (chapter: Int, range: Range<Double>) {
+        let lower = min(1, max(0, progression))
         let width = realPageWidthPerResource[index] ?? (1 / Double(max(positionsPerResource[index] ?? 1, 1)))
         // 非末页上界收窄微小余量，避免浮点误差把下一页起点的书签吞进上一页。
         let upper = (lower + width >= 0.999)
             ? 1.000_001
             : max(lower + 1e-6, lower + width - min(width * 0.01, 1e-4))
         return (index, lower..<upper)
+    }
+
+    func pageRange(for locator: Locator) -> (chapter: Int, range: Range<Double>)? {
+        guard let index = navigationIndex?.resourceIndex(for: locator.href) else { return nil }
+        return pageRange(chapter: index, progression: locator.locations.progression ?? 0)
+    }
+
+    /// 屏幕实际显示页在本章内的比例范围，与 Readium `utils.js` 的进度口径一致
+    /// （横排分页为 `scrollX / scrollWidth`，竖向滚动为 `scrollY / scrollHeight`，RTL 取 `scrollX` 绝对值）。
+    /// Readium 的 `locator` 位置回报在滚动动画结束后才到达（JS 进度、0.3 秒去抖与 0.1 秒轮询），
+    /// 用户翻页后立即下拉书签会拿到上一页的旧进度，写入旧页、随后查询永远匹配不上；
+    /// 因此书签丝带与下拉增删直接读可见 WebView 的实时滚动位置，不等待滞后的 `locator`。
+    /// 可见页尚未就绪时退回 `currentPageRange`（与旧行为一致）。
+    func livePageRange() -> (chapter: Int, range: Range<Double>)? {
+        guard status == .ready, let page = chapterPageSelection().page,
+              let index = page.url.flatMap({ navigationIndex?.resourceIndex(forDocumentURL: $0) })
+                ?? locator.flatMap({ navigationIndex?.resourceIndex(for: $0.href) }) else { return currentPageRange }
+        let webScroll = page.scrollView
+        let isVerticalScroll = navigator?.settings.scroll == true && navigator?.settings.verticalText != true
+        // 布局方向由 Readium 设置决定；触屏滚动偏移在 RTL 为负值，取绝对值与 utils.js 一致。
+        let viewport = Double(isVerticalScroll ? webScroll.bounds.height : webScroll.bounds.width)
+        let total = Double(isVerticalScroll ? webScroll.contentSize.height : webScroll.contentSize.width)
+        let rawOffset = Double(abs(isVerticalScroll ? webScroll.contentOffset.y : webScroll.contentOffset.x))
+        guard let progression = ReadiumLivePage.progression(offset: rawOffset, viewport: viewport, total: total,
+                                                            scroll: navigator?.settings.scroll == true) else { return currentPageRange }
+        // 同时刷新真实页宽缓存，保证范围上界与当前排版一致。
+        realPageWidthPerResource[index] = min(1, max(0.0001, viewport / max(total, viewport)))
+        return pageRange(chapter: index, progression: progression)
     }
 
     /// 指定 Locator 所在页是否已添加书签（与 `ReaderPullBookmark` 判定口径一致）。
@@ -138,8 +167,9 @@ extension ReadiumEPUBReaderModel {
 
     /// 当前页开头附近的正文，作为书签摘要。Readium 没有页内文本接口：按章内比例从章节纯文本中截取，
     /// 读取失败时退回 Locator 自带的文本片段。
+    /// 以实时页范围为准，避免翻页动画结束前 locator 尚未更新时摘到上一页的正文。
     func currentPageSnippet() async -> String {
-        if let range = currentPageRange, let text = try? await chapterPlainText(range.chapter), !text.isEmpty {
+        if let range = livePageRange(), let text = try? await chapterPlainText(range.chapter), !text.isEmpty {
             let utf16 = text.utf16
             let offset = EPUBChapterProgress.offset(progression: range.range.lowerBound, length: utf16.count)
             if let from = utf16.index(utf16.startIndex, offsetBy: offset, limitedBy: utf16.endIndex),

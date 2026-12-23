@@ -131,6 +131,46 @@ final class ReaderBookmarkTests: XCTestCase {
         XCTAssertFalse(store.hasBookmark(for: "webepub:c", chapter: 99, chapterID: "ch-stable-2", in: 0.4..<0.6))
     }
 
+    /// 下拉书签写入页首比例后，翻回同一页的微小进度抖动仍应命中（下界容差），
+    /// 但超过容差的上一页书签不能被吞进当前页；页内上界覆盖整页，吸收向上抖动。
+    func testMatchingBookmarksToleratesRevisitJitterAtPageStart() throws {
+        let store = ReaderBookmarkStore(directory: directory)
+        let now = Date(timeIntervalSince1970: 400)
+        let pageWidth = 0.04
+        let mark = try store.add(bookKey: "epub:j", chapterIndex: 0, progression: 0.2,
+                                 chapterTitle: nil, snippet: "页首", now: now)
+        // 翻回同一页：进度略高于写入值（向上抖动），仍在整页范围内。
+        XCTAssertTrue(store.hasBookmark(for: "epub:j", chapter: 0, in: 0.20002..<(0.20002 + pageWidth)))
+        // 进度略低于写入值但在下界容差内（5e-5），仍命中。
+        XCTAssertTrue(store.hasBookmark(for: "epub:j", chapter: 0, in: 0.19998..<0.24))
+        // 当前页下界高于写入值且超过容差：写入书签属于上一页，不命中。
+        XCTAssertFalse(store.hasBookmark(for: "epub:j", chapter: 0, in: 0.2001..<0.24))
+        // 写入值恰为当前页下界时恒命中（== lowerBound 兜底）。
+        XCTAssertTrue(store.hasBookmark(for: "epub:j", chapter: 0, in: 0.2..<0.24))
+        try store.remove(mark.id, now: now.addingTimeInterval(1))
+        XCTAssertFalse(store.hasBookmark(for: "epub:j", chapter: 0, in: 0.2..<0.24))
+    }
+
+    /// Readium 实时页换算：分页偏移取整到最近页首（翻页动画停在页中也不写入页内进度），
+    /// 与 Readium `utils.js` 的 `scrollX / scrollWidth` 同口径；滚动模式用原始偏移；无效尺寸退回 nil。
+    func testLivePageProgressionSnapsToPageStart() {
+        // 430pt 视口，4 页内容：第 2 页偏移 430 → 0.25，第 3 页 860 → 0.5。
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 430, viewport: 430, total: 1720, scroll: false), 0.25)
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 860, viewport: 430, total: 1720, scroll: false), 0.5)
+        // 翻页动画尚未停稳（偏移落在页中）时取最近页首，不会把 0.3125 这样的页内进度写进书签。
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 480, viewport: 430, total: 1720, scroll: false), 0.25)
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 650, viewport: 430, total: 1720, scroll: false), 0.5)
+        // 末页偏移等于 total - viewport，不超过 1。
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 1290, viewport: 430, total: 1720, scroll: false), 0.75)
+        // 滚动模式保留原始偏移。
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 250, viewport: 430, total: 2000, scroll: true), 0.125)
+        // 内容不足一屏时恒为 0；无效尺寸返回 nil。
+        XCTAssertEqual(ReadiumLivePage.progression(offset: 0, viewport: 430, total: 300, scroll: false), 0.0)
+        XCTAssertNil(ReadiumLivePage.progression(offset: 0, viewport: 0, total: 1000, scroll: false))
+        XCTAssertNil(ReadiumLivePage.progression(offset: .nan, viewport: 430, total: 1000, scroll: false))
+        XCTAssertNil(ReadiumLivePage.progression(offset: 0, viewport: 430, total: .infinity, scroll: false))
+    }
+
     func testMatchingBookmarksReturnsAllInRangeForAtomicRemoval() throws {
         let store = ReaderBookmarkStore(directory: directory)
         let now = Date(timeIntervalSince1970: 300)

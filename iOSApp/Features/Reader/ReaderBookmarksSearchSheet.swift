@@ -401,6 +401,15 @@ struct ReaderBookmarksDrawerPane: View {
 struct ReaderPullBookmark: ViewModifier {
     private static let pullThreshold: CGFloat = 88
 
+    /// 下拉目标页：写入与删除、已有书签判定都以它为准。
+    struct BookmarkTarget {
+        var chapter: Int
+        var range: Range<Double>
+        var chapterID: String?
+        /// 目标页对应的书籍身份键（网络小说已核对章节与旧哈希记录使用不同键）；nil 时沿用 `key`。
+        var key: String? = nil
+    }
+
     @EnvironmentObject private var settings: ReaderSettings
     var online: Novel? = nil
     var key: String?
@@ -413,27 +422,43 @@ struct ReaderPullBookmark: ViewModifier {
     var showsRibbon: Bool = true
     /// 正文存在文字选区或正在调整选区手柄时返回 true，防止向下拖动选柄误触发下拉书签。
     var isPullBlocked: () -> Bool = { false }
+    /// 实时解析屏幕实际显示的页。引擎的位置回报可能滞后于屏幕上的页（如 Readium 翻页动画结束后才回报新进度），
+    /// 因此提供时以下拉开始瞬间的实时页为准确认已有书签、冻结下拉目标；未提供时退回 `page` / `chapterID`。
+    var resolveLiveTarget: (() -> BookmarkTarget?)? = nil
     var snippet: () async -> String
     @State private var message: String?
     @State private var startedAtTop: Bool?
+    /// 下拉开始瞬间冻结的目标页：写入与删除都用它，避免手势期间位置回报抖动使写入页与查询页不一致。
+    @State private var pullTarget: BookmarkTarget?
     @State private var pullOffset: CGFloat = 0
     @State private var crossedThreshold = false
     @State private var defaultsRevision = 0
     @State private var bookmarksRevision = 0
 
+    /// 下拉开始瞬间解析目标页：优先实时页，其次传入的 `page` / `chapterID`。
+    private func liveTarget() -> BookmarkTarget? {
+        if let resolved = resolveLiveTarget?() { return resolved }
+        guard let page else { return nil }
+        return BookmarkTarget(chapter: page.chapter, range: page.range, chapterID: chapterID)
+    }
+
+    private var activeTarget: BookmarkTarget? {
+        pullTarget ?? liveTarget()
+    }
+
     private var currentPageHasBookmark: Bool {
-        guard let page else { return false }
+        guard let target = activeTarget else { return false }
         if let online {
             _ = defaultsRevision
-            guard online.chapters.indices.contains(page.chapter) else { return false }
+            guard online.chapters.indices.contains(target.chapter) else { return false }
             let name = SettingsKey.bookmarks(novelID: online.id)
             let json = settings.defaults.string(forKey: name) ?? "[]"
             guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
-            return ids.contains(online.chapters[page.chapter].id)
+            return ids.contains(online.chapters[target.chapter].id)
         }
         _ = bookmarksRevision
-        guard let key else { return false }
-        return settings.bookmarks.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
+        guard let key = target.key ?? key else { return false }
+        return settings.bookmarks.hasBookmark(for: key, chapter: target.chapter, chapterID: target.chapterID, in: target.range)
     }
 
     func body(content: Content) -> some View {
@@ -442,12 +467,16 @@ struct ReaderPullBookmark: ViewModifier {
             .onChanged { value in
                 if isPullBlocked() {
                     startedAtTop = false
+                    pullTarget = nil
                     if pullOffset != 0 { pullOffset = 0 }
                     if crossedThreshold { crossedThreshold = false }
                     return
                 }
-                if startedAtTop == nil { startedAtTop = atTop }
-                guard startedAtTop == true, atTop, page != nil,
+                if startedAtTop == nil {
+                    startedAtTop = atTop
+                    pullTarget = liveTarget()
+                }
+                guard startedAtTop == true, atTop, pullTarget != nil,
                       value.translation.height > 14,
                       value.translation.height > abs(value.translation.width) * 1.5 else {
                     if pullOffset != 0 { pullOffset = 0 }
@@ -470,10 +499,12 @@ struct ReaderPullBookmark: ViewModifier {
                     && value.translation.height > Self.pullThreshold
                     && value.translation.height > abs(value.translation.width) * 2
                 startedAtTop = nil
+                let target = pullTarget ?? liveTarget()
+                pullTarget = nil
                 pullOffset = 0
                 crossedThreshold = false
-                guard shouldToggle, let page else { return }
-                toggle(page)
+                guard shouldToggle, let target else { return }
+                toggle(target)
             })
             .overlay(alignment: .topTrailing) {
                 if showsRibbon {
@@ -482,8 +513,8 @@ struct ReaderPullBookmark: ViewModifier {
                         defaults: settings.defaults,
                         online: online,
                         key: key,
-                        page: page,
-                        chapterID: chapterID,
+                        page: activeTarget.map { (chapter: $0.chapter, range: $0.range) },
+                        chapterID: activeTarget?.chapterID,
                         chromeVisible: chromeVisible
                     )
                 }
@@ -526,7 +557,8 @@ struct ReaderPullBookmark: ViewModifier {
             }
     }
 
-    private func toggle(_ point: (chapter: Int, range: Range<Double>)) {
+    private func toggle(_ raw: BookmarkTarget) {
+        let point = (chapter: raw.chapter, range: raw.range)
         if let online {
             guard online.chapters.indices.contains(point.chapter) else { return }
             let name = SettingsKey.bookmarks(novelID: online.id)
@@ -543,8 +575,8 @@ struct ReaderPullBookmark: ViewModifier {
             message = removed ? "已删除书签" : "已添加书签"
             return
         }
-        guard let key else { return }
-        let existing = settings.bookmarks.matchingBookmarks(for: key, chapter: point.chapter, chapterID: chapterID, in: point.range)
+        guard let key = raw.key ?? key else { return }
+        let existing = settings.bookmarks.matchingBookmarks(for: key, chapter: point.chapter, chapterID: raw.chapterID, in: point.range)
         if !existing.isEmpty {
             do {
                 try settings.bookmarks.remove(existing.map(\.id))
@@ -556,7 +588,7 @@ struct ReaderPullBookmark: ViewModifier {
             let text = await snippet()
             do {
                 _ = try settings.bookmarks.add(bookKey: key, chapterIndex: point.chapter, progression: point.range.lowerBound,
-                                               chapterTitle: title, snippet: text, chapterID: chapterID)
+                                               chapterTitle: title, snippet: text, chapterID: raw.chapterID)
                 message = "已添加书签"
             } catch { message = "书签保存失败" }
         }

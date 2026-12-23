@@ -111,3 +111,21 @@ final class ReaderBookmarkStore: ObservableObject {
         records = next
     }
 }
+
+/// Readium 分页滚动视图的页首比例换算。Readium 的导航器只在滚动动画结束并经去抖后回报 `locator`（实测约 0.9 秒），
+/// 书签丝带与下拉增删不能等这份滞后位置；这里直接由可见章节 WebView 的实时滚动偏移得出当前显示的页。
+enum ReadiumLivePage {
+    /// 把滚动偏移换算为当前页首比例（0–1）。
+    /// - 分页模式（`scroll` 为 false）：偏移按视口宽度取整到最近一页，翻页动画尚未停稳时也落在页首，
+    ///   不会把页中进度写入书签；结果与 Readium `utils.js` 的 `scrollX / scrollWidth` 同口径。
+    /// - 滚动模式：直接使用原始偏移除以内容总长，与 `utils.js` 的 `scrollY / scrollHeight` 一致。
+    /// - 偏移或尺寸无效时返回 nil，由调用方退回按 `locator` 计算；内容不足一屏时恒为 0。
+    static func progression(offset: Double, viewport: Double, total: Double, scroll: Bool) -> Double? {
+        guard offset.isFinite, viewport > 1, total.isFinite, total > 1 else { return nil }
+        // 单屏内容没有可翻的页，任何偏移都视为页首。
+        guard total >= viewport - 1 else { return 0 }
+        let snapped = scroll ? offset : (offset / viewport).rounded() * viewport
+        let value = min(1, max(0, snapped / total))
+        return value.isFinite ? value : nil
+    }
+}
