@@ -521,12 +521,18 @@ extension ReadiumEPUBReaderModel {
         }
         if !force, annotationDecorationChapter == index { return }
         if force { cachedChapterAnnotationDecorations.removeAll() }
+        let previousChapter = annotationDecorationChapter
         annotationDecorationChapter = index
         let generation = UUID()
         annotationRefreshGeneration = generation
         guard !settings.annotations.annotations(for: bookKey, chapter: index, chapterID: webChapterID(index)).isEmpty else {
+            // 文本相邻章均无装饰时，换章不改变已有纸面。保留已预热的后续页和回翻页。
+            // 强制刷新（含编辑或删除标注）以及从有装饰的章节离开仍需清空并通知。
+            let unchanged = textBook != nil && !force && cachedAnnotationDecorations == nil
+                && previousChapter.flatMap { cachedChapterAnnotationDecorations[$0]?.isEmpty } == true
             cachedAnnotationDecorations = nil
             cachedChapterAnnotationDecorations[index] = []
+            if unchanged { return }
             navigator.apply(decorations: [], in: annotationDecorationGroup)
 #if DEBUG
             appliedAnnotationDecorationCount = 0

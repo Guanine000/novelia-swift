@@ -6,7 +6,7 @@ import UIKit
 import WebKit
 
 /// Readium 宿主拥有的卷页适配器。真实 WebView 保留正文交互，Metal 卷页只展示附近的快照。
-/// 宿主另持一个复用同一 Publication 与配置的预取导航器；真实导航器不参与预取。
+/// 同章文本可从真实 WebView 离屏取图，不滚动正文；其他页面按需创建独立预取导航器。
 /// 当前纸面复用真实正文，首方向优先，后台补另一侧及阅读方向的后续页面；取消不移动正文。
 @MainActor
 final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDelegate {
@@ -119,6 +119,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             try? await Task.sleep(nanoseconds: 650_000_000)
             guard !Task.isCancelled, let self, self.waitingForRequestedPage, self.available else { return }
             self.loadingHint.isHidden = false
+#if DEBUG
+            self.model?.curlWaitCount += 1
+#endif
             self.model?.logCurl("waiting", since: self.lastInputAt)
         }
     }
@@ -463,7 +466,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
 
     private func prepare(key: String) async {
         cancelSnapshotIdleReclaim()
-        guard let model, let host, let real = navigator else { work = nil; return }
+        guard let model, host != nil, let real = navigator else { work = nil; return }
         // 显示可能领先于真实导航器；准备会截取真实当前页，必须先收敛到屏幕上的页。
         guard await drainCurlCommits() else {
             work = nil
@@ -492,6 +495,28 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             return
         }
         if snapshotConfiguration != configuration { carried = nil; resolvedDirections = []; discardSnapshot() }
+        let direction = queuedDirections.first ?? preferredForward
+        if carried == nil, model.textBook != nil {
+            // 首屏屏障只对应第一次呈现。目录跳转或重排后要再次等当前页面稳定。
+            observeFirstPagePresentation()
+            let presented = await firstPagePresentation?.value == true
+            var ready = presented
+            if presented, firstPresentedKey != key {
+                do { try await waitForPage(in: real) } catch { ready = false }
+            }
+            if ready, !Task.isCancelled,
+               key == self.key, available, let origin = model.locator,
+               let neighbor = await documentSheet(from: origin, forward: direction),
+               let current = try? await snapshot(in: real, for: origin, afterScreenUpdates: firstPresentedKey != key),
+               available, key == self.key, model.navigator === real, !Task.isCancelled {
+                preferredForward = direction
+                resolvedDirections = [direction]
+                model.warmAdjacentChapterAnnotations(around: origin)
+                publishPrepared([0: ReadiumCurlSheet(slot: 0, image: current, location: origin), neighbor.slot: neighbor], key: key, model: model)
+                finishPreparation(model: model)
+                return
+            }
+        }
         let reused = snapshotNavigator != nil
         let snapshotNav: EPUBNavigatorViewController
         do {
@@ -506,19 +531,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     throw CurlError.notReady
                 }
                 guard available, model.navigator === real, key == self.key else { throw CancellationError() }
-                guard let created = try model.makeCurlSnapshotNavigator() else { work = nil; return }
+                guard let created = try attachSnapshotNavigator(configuration: configuration) else { work = nil; return }
                 snapshotNav = created
-#if DEBUG
-                model.recordCurlOpeningStage(1)
-#endif
-                snapshotNavigator = created; snapshotConfiguration = configuration
-                host.addChild(created)
-                host.view.insertSubview(created.view, belowSubview: real.view)
-                created.view.frame = real.view.frame
-                // 真实正文有透明区域，预取层不能从后面露出；遮罩不影响 WebKit 的内容快照。
-                created.view.layer.mask = CALayer()
-                created.view.isUserInteractionEnabled = false
-                created.didMove(toParent: host)
             }
         } catch {
             work = nil
@@ -599,17 +613,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             transaction = nil
             guard finished != nil else { throw CurlError.restore }
 
-            displayLocation = result[0]?.location
-            sheets = result; preparedKey = key; failedKey = nil
-            model.curlReady = key == self.key
-            if model.curlReady {
-                recordReadyLatency()
-#if DEBUG
-                model.recordCurlOpeningStage(2)
-                if resolvedDirections.count == 2 { model.recordCurlOpeningStage(3) }
-#endif
-            }
-            syncPagerSheets()
+            publishPrepared(result, key: key, model: model)
         } catch {
             _ = model.finishCurlPreview(token)
             transaction = nil; preparedKey = nil
@@ -628,6 +632,24 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 clearQueuedTurns()
             }
         }
+        finishPreparation(model: model)
+    }
+
+    private func publishPrepared(_ result: [Int: ReadiumCurlSheet], key: String, model: ReadiumEPUBReaderModel) {
+        displayLocation = result[0]?.location
+        sheets = result; preparedKey = key; failedKey = nil
+        model.curlReady = key == self.key
+        if model.curlReady {
+            recordReadyLatency()
+#if DEBUG
+            model.recordCurlOpeningStage(2)
+            if resolvedDirections.count == 2 { model.recordCurlOpeningStage(3) }
+#endif
+        }
+        syncPagerSheets()
+    }
+
+    private func finishPreparation(model: ReadiumEPUBReaderModel) {
         traceInput("prepared queue=\(queuedDirections) match=\(preparedKey == self.key) cancelled=\(Task.isCancelled)")
         work = nil; stopLoadingIndicator(); cover.isHidden = true; canvas.blocksTouches = false
         if !available { discardSnapshot() }
@@ -749,6 +771,158 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         cachedPaperBackdrop = (key, backdrop)
         return backdrop
     }
+    /// 只读取当前导航器已挂载的文本章节，不额外发起下载或滚动离屏页面。
+    /// 有标注的邻章需由备用导航器先注入装饰，避免翻入时丢失高亮。
+    private func loadedChapter(_ index: Int, in real: EPUBNavigatorViewController,
+                               matching size: CGSize, model: ReadiumEPUBReaderModel, speculative: Bool) async -> WKWebView? {
+        guard let order = model.publication?.readingOrder, order.indices.contains(index),
+              let navigation = model.navigationIndex else { return nil }
+        if let key = model.bookmarkKey,
+           !model.settings.annotations.annotations(for: key, chapter: index, chapterID: model.webChapterID(index)).isEmpty {
+            return nil
+        }
+        var candidates = [WKWebView]()
+        func visit(_ view: UIView) {
+            if let web = view as? WKWebView {
+                if let url = web.url, navigation.resourceIndex(forDocumentURL: url) == index { candidates.append(web) }
+            } else { view.subviews.forEach(visit) }
+        }
+        // 预热第二、三页时给已发起的邻章请求留出时间。首屏、反向补页不等待，
+        // 也不让超时的离屏页面阻塞后续的常规导航。翻页取消会立即结束等待。
+        let deadline = CACurrentMediaTime() + (speculative ? 2.5 : 0)
+        repeat {
+            guard !Task.isCancelled, available, navigator === real else { return nil }
+            candidates.removeAll(keepingCapacity: true)
+            visit(real.view)
+            if candidates.count > 1 { return nil }
+            // 不拼接异尺寸的离屏内容，避免旋转期间把旧布局带进当前纸面。
+            if let web = candidates.first, !web.isLoading, web.window != nil, web.bounds.size != size { return nil }
+            if let web = candidates.first, web.window != nil, web.bounds.size == size,
+               !web.isLoading, let url = web.url, columnCount(web) != nil {
+                let total = web.scrollView.contentSize
+                // WebKit 的加载状态早于字体和插图完成，必须核对 DOM 及测量前后的列宽。
+                let ready = try? await web.evaluateJavaScript("""
+                    document.readyState === 'complete' && (!document.fonts || document.fonts.status === 'loaded')
+                    && !!document.body && document.body.textContent.trim().length > 0
+                    && Array.from(document.images).every(image => image.complete && image.naturalWidth > 0)
+                    """)
+                if ready as? Bool == true, !Task.isCancelled, web.url == url, web.window != nil,
+                   web.bounds.size == size, web.scrollView.contentSize == total { return web }
+            }
+            guard CACurrentMediaTime() < deadline else { return nil }
+            do { try await Task.sleep(nanoseconds: 60_000_000) } catch { return nil }
+        } while true
+    }
+
+    private func columnCount(_ web: WKWebView) -> Double? {
+        let size = web.bounds.size, total = web.scrollView.contentSize
+        guard size.width > 1, size.height > 1, web.scrollView.zoomScale == 1,
+              abs(total.height - size.height) < 1, total.width.isFinite else { return nil }
+        let count = (total.width / size.width).rounded()
+        guard count >= 1, abs(total.width - count * size.width) < 0.5 else { return nil }
+        return count
+    }
+
+    /// WKSnapshot 只可靠地覆盖可见区域。用 WebKit 的文档坐标截取单页 PDF，
+    /// 在内存中按屏幕比例栅格化；不修改滚动位置，不把推算的页码写入阅读进度。
+    private func documentSheet(from origin: Locator, forward: Bool, speculative: Bool = false) async -> ReadiumCurlSheet? {
+        guard #available(iOS 17, *), !Task.isCancelled, available,
+              let model, model.textBook != nil, !model.curlRightToLeft,
+              let real = navigator, !real.settings.verticalText,
+              let resources = real.viewport?.resources, resources.count == 1,
+              let resource = resources.first, let navigation = model.navigationIndex,
+              let visibleIndex = navigation.resourceIndex(for: resource.href),
+              let originIndex = navigation.resourceIndex(for: origin.href),
+              let progress = origin.locations.progression, let configuration = renderingConfiguration else { return nil }
+#if DEBUG
+        // 此夹具专门验证备用导航器的释放与重建，强制走未命中路径。
+        if model.validatesPagination && ProcessInfo.processInfo.arguments.contains("-architectureCurlShortIdle") { return nil }
+#endif
+        let webs = visibleWebViews(in: real)
+        // 绝对列坐标与正在提交的滚动偏移无关。后台预热时视口进度可能滞后一帧，
+        // 此时仍核对资源与整列宽度；首次取图必须确认当前位置已经对齐。
+        guard webs.count == 1, let visible = webs.first, !visible.isLoading, let visibleURL = visible.url,
+              navigation.resourceIndex(forDocumentURL: visibleURL) == visibleIndex,
+              let visibleCount = columnCount(visible),
+              abs((resource.progression.upperBound - resource.progression.lowerBound) * visibleCount - 1) < 0.001,
+              (speculative && commitTask != nil) || abs(resource.progression.lowerBound * visible.scrollView.contentSize.width - visible.scrollView.contentOffset.x) < 0.5 else { return nil }
+        let size = visible.bounds.size
+        // 纸面游标可能领先于真实导航器。第二、三张预热页应以各自所在章的列数计算。
+        var web = visible
+        if originIndex != visibleIndex {
+            guard let loaded = await loadedChapter(originIndex, in: real, matching: size, model: model, speculative: speculative) else { return nil }
+            web = loaded
+        }
+        guard var count = columnCount(web) else { return nil }
+        let index = (progress * count).rounded()
+        guard index >= 0, index < count, abs(progress * count - index) < 0.001 else { return nil }
+        let slot = forward ? 1 : -1
+        var target = index + Double(slot)
+        var location = origin
+        let crossing = target < 0 || target >= count
+        if crossing {
+            let adjacent = originIndex + slot
+            guard let order = model.publication?.readingOrder, order.indices.contains(adjacent),
+                  let loaded = await loadedChapter(adjacent, in: real, matching: size, model: model, speculative: speculative),
+                  let columns = columnCount(loaded) else { return nil }
+            web = loaded
+            count = columns
+            target = forward ? 0 : columns - 1
+            let link = order[adjacent]
+            location = Locator(href: link.url(), mediaType: .xhtml, title: link.title)
+        }
+        guard let url = web.url, !Task.isCancelled, configuration == renderingConfiguration else { return nil }
+        let scroll = web.scrollView, total = scroll.contentSize
+        // 离屏 WebView 的原点在屏幕之外。只借它的文档内容，纸面始终放在当前正文的可见框。
+        let rect = visible.convert(visible.bounds, to: view)
+        let config = WKPDFConfiguration()
+        config.allowTransparentBackground = true
+        config.rect = CGRect(x: target * size.width, y: 0, width: size.width, height: size.height)
+        guard let data = try? await web.pdf(configuration: config), !Task.isCancelled else { return nil }
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let raster = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
+                  document.numberOfPages == 1, let page = document.page(at: 1) else { return nil }
+            let box = page.getBoxRect(.mediaBox)
+            guard abs(box.width - size.width) < 1, abs(box.height - size.height) < 1 else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                let cg = context.cgContext
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: 1, y: -1)
+                cg.drawPDFPage(page)
+            }
+            // WebKit 有时会返回尺寸正确但内容完全透明的快照。缩小后检查覆盖率，
+            // 空白页也由备用导航器确认，不让空图进入滑动窗口。
+            guard let bitmap = image.cgImage,
+                  let mask = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64,
+                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return nil }
+            mask.setFillColor(gray: 0.5, alpha: 1)
+            mask.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            mask.interpolationQuality = .high
+            mask.draw(bitmap, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+            guard let pixels = mask.data?.bindMemory(to: UInt8.self, capacity: 4096),
+                  UnsafeBufferPointer(start: pixels, count: 4096).contains(where: { $0 != pixels[0] }) else { return nil }
+            return image
+        }.value
+        guard let raster, !Task.isCancelled, web.url == url, web.bounds.size == size, scroll.contentSize == total,
+              real === navigator, configuration == renderingConfiguration, available else { return nil }
+        location.locations = .init(progression: target / count)
+        location.text = .init()
+        model.recordRealPageWidth(for: location, webView: web)
+        let color = await model.curlSnapshotBackground(web)
+        guard let image = try? await composePaper([(rect, raster)], color: color, locator: location, model: model),
+              real === navigator, web.url == url, configuration == renderingConfiguration, available else { return nil }
+#if DEBUG
+        if crossing { model.curlChapterCount += 1 }
+        model.curlDocumentCount += 1
+        model.curlSnapshotCount += 1
+#endif
+        return ReadiumCurlSheet(slot: slot, image: image, location: location)
+    }
+
     private func snapshot(in source: EPUBNavigatorViewController? = nil, for locator: Locator? = nil, afterScreenUpdates: Bool = true) async throws -> UIImage {
         guard let model else { throw CurlError.notReady }
         let webs = visibleWebViews(in: source)
@@ -767,14 +941,19 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
             captures.append((web.convert(web.bounds, to: view), image))
         }
+        if let locator { model.recordRealPageWidth(for: locator, webView: webs.first) }
+        let image = try await composePaper(captures, color: webs.first?.superview?.backgroundColor, locator: locator, model: model)
+#if DEBUG
+        model.curlSnapshotCount += 1
+        if source === navigator { model.curlLiveSnapshotCount += 1 }
+#endif
+        return image
+    }
+
+    private func composePaper(_ capturedItems: [(CGRect, UIImage)], color: UIColor?, locator: Locator?, model: ReadiumEPUBReaderModel) async throws -> UIImage {
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
-        let bookColor = webs.first?.superview?.backgroundColor
-        let backdrop = paperBackdrop(model: model, scale: scale, bookColor: bookColor)
+        let backdrop = paperBackdrop(model: model, scale: scale, bookColor: color)
         let targetSize = view.bounds.size
-        let capturedItems = captures
-        if let locator {
-            model.recordRealPageWidth(for: locator, webView: webs.first)
-        }
         let bookmarked = locator.map { model.isLocationBookmarked($0) } ?? false
         let ribbonTopY = view.safeAreaInsets.top
         let ribbonColor = view.tintColor ?? UIColor(NoveliaStyle.brandGreen)
@@ -793,10 +972,6 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
         }.value
         try Task.checkCancellation()
-#if DEBUG
-        model.curlSnapshotCount += 1
-        if source === navigator { model.curlLiveSnapshotCount += 1 }
-#endif
         return image
     }
 
@@ -920,11 +1095,15 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             do {
                 try Task.checkCancellation()
                 guard self.available, self.renderingConfiguration == configuration, (state.neighborKey ?? originKey) == self.key else { return nil }
-                // 若影子导航器此前已因空闲/后台/内存警告回收，此处在后台按需重建，不阻塞本次已就绪的纸面翻页。
-                let needsWarmup = self.snapshotNavigator == nil || self.snapshotConfiguration != configuration
-                guard let snapshotNav = try self.attachSnapshotNavigator(configuration: configuration) else { return nil }
-                if needsWarmup {
-                    try await self.waitForPage(in: snapshotNav, maximumAttempts: 1000)
+                // 只有离屏取图无法覆盖目标时才启动预取导航器。连续同章翻页无需第二套排版。
+                @MainActor func fallbackNavigator() async throws -> EPUBNavigatorViewController {
+                    try Task.checkCancellation()
+                    guard self.available, self.renderingConfiguration == configuration,
+                          self.ahead?.state === state, (state.neighborKey ?? originKey) == self.key else { throw CancellationError() }
+                    let needsWarmup = self.snapshotNavigator == nil || self.snapshotConfiguration != configuration
+                    guard let nav = try self.attachSnapshotNavigator(configuration: configuration) else { throw CurlError.notReady }
+                    if needsWarmup { try await self.waitForPage(in: nav, maximumAttempts: 1000) }
+                    return nav
                 }
                 var filledSide = false
                 for side in [!forward, forward] where !self.resolvedDirections.contains(side) {
@@ -941,8 +1120,12 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                         // 全书首章首页的反向已明确为边界，不再把影子导航器拉回首页再跳回目标页，保留在 target 位置直接继续向后预热。
                         try await Task.sleep(nanoseconds: 2_000_000)
                         movedSnapshot = false
+                    } else if let direct = await self.documentSheet(from: origin.location, forward: side) {
+                        page = direct
+                        movedSnapshot = false
                     } else {
-                        let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: origin.location, forward: side, resetOrigin: filledSide || !previousLanded || needsWarmup)
+                        let snapshotNav = try await fallbackNavigator()
+                        let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: origin.location, forward: side, resetOrigin: filledSide || !previousLanded)
                         if let location {
                             try await self.waitForPage(in: snapshotNav)
                             page = ReadiumCurlSheet(slot: side ? 1 : -1, image: try await self.snapshot(in: snapshotNav, for: location), location: location)
@@ -977,21 +1160,39 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     }
 #endif
                     let started = ProcessInfo.processInfo.systemUptime
-                    guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: base.location, forward: forward,
-                        resetOrigin: distance == 2 && (filledSide || !previousLanded || needsWarmup)) else {
+                    let next: ReadiumCurlSheet
+                    var direct = await self.documentSheet(from: base.location, forward: forward, speculative: true)
+                    // 跨章提交时两个 WebView 会短暂同时可见。等待这次提交稳定后再判断是否确需备用导航器。
+                    if direct == nil, model.textBook != nil, self.commitTask != nil, !Task.isCancelled {
+                        for _ in 0..<10 {
+                            if self.commitTask == nil { break }
+                            try await Task.sleep(nanoseconds: 40_000_000)
+                        }
                         try Task.checkCancellation()
-                        if distance == 2 { state.result = .boundary }
-                        break
+                        direct = await self.documentSheet(from: base.location, forward: forward)
                     }
-                    try await self.waitForPage(in: snapshotNav)
-                    let image = try await self.snapshot(in: snapshotNav, for: location)
+                    if let direct {
+                        next = direct
+                    } else {
+                        // 第三页只占用空闲预算，翻页已开始或预取层尚未创建时，不为它单独启动第二套排版。
+                        if distance == 3 && (self.turning || self.snapshotNavigator == nil) { break }
+                        let snapshotNav = try await fallbackNavigator()
+                        guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: base.location, forward: forward,
+                            resetOrigin: distance == 2 && (filledSide || !previousLanded)) else {
+                            try Task.checkCancellation()
+                            if distance == 2 { state.result = .boundary }
+                            break
+                        }
+                        try await self.waitForPage(in: snapshotNav)
+                        next = ReadiumCurlSheet(slot: sign, image: try await self.snapshot(in: snapshotNav, for: location), location: location)
+                    }
                     try Task.checkCancellation()
                     guard self.available, self.renderingConfiguration == configuration,
                           self.ahead?.state === state, (state.neighborKey ?? originKey) == self.key else { return nil }
                     model.logCurl("snapshot", since: started)
-                    base = ReadiumCurlSheet(slot: sign, image: image, location: location)
+                    base = next
                     if distance == 2 {
-                        self.pager.prewarmLookahead(image)
+                        self.pager.prewarmLookahead(next.image)
                         state.result = .page(base)
                     }
                     if state.neighborKey == nil { self.remember(base, at: sign * distance) }
@@ -1124,6 +1325,27 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             self.performQueuedTurn()
         }
     }
+#if DEBUG
+    /// 仅在独立模拟器夹具比较落页前后的文字分布，容许 PDF 与屏幕字体抗锯齿差异。
+    private static func paperDifference(_ paper: UIImage, _ live: UIImage) -> Int {
+        func samples(_ image: UIImage) -> [UInt8] {
+            guard let bitmap = image.cgImage,
+                  let ctx = CGContext(data: nil, width: 128, height: 256, bitsPerComponent: 8, bytesPerRow: 128,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return [] }
+            ctx.interpolationQuality = .high
+            ctx.draw(bitmap, in: CGRect(x: 0, y: 0, width: 128, height: 256))
+            guard let data = ctx.data else { return [] }
+            return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 128 * 256))
+        }
+        let a = samples(paper), b = samples(live)
+        guard a.count == b.count, let background = b.first else { return 1000 }
+        let contrast = b.reduce(0) { $0 + abs(Int($1) - Int(background)) }
+        let difference = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        return contrast > 0 ? difference * 1000 / contrast : 1000
+    }
+#endif
+
     /// 串行提交真实导航器；提交期间不阻塞下一段卷页动画。
     private func startCommitWorker() {
         guard commitTask == nil, let session = transaction, let model else { return }
@@ -1146,6 +1368,16 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                 try? await self.waitForPage(in: navigator, maximumAttempts: 50)
                 if !self.turning, !self.cancelling, self.pendingCommits.isEmpty {
                     try? await self.waitForWebPresentation(in: navigator)
+#if DEBUG
+                    let flags = ProcessInfo.processInfo.arguments
+                    let checkChapter = flags.contains("-architectureCurlChapter") && model.curlChapterCount > 0
+                        && model.locator?.href.string == "chapter-1.xhtml"
+                    if model.validatesPagination, flags.contains("-architectureCurlCompare") || checkChapter,
+                       model.curlDocumentCount > 0, let paper = self.sheets[0]?.image,
+                       let live = try? await self.snapshot(in: navigator, for: model.locator) {
+                        model.curlPaperDifference = Self.paperDifference(paper, live)
+                    }
+#endif
                 }
             }
             self.updatePaperVisibility()
@@ -1230,6 +1462,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         }
         detachSnapshotNavigatorOnly()
         guard let created = try model.makeCurlSnapshotNavigator() else { return nil }
+#if DEBUG
+        model.recordCurlOpeningStage(1)
+#endif
         snapshotNavigator = created
         snapshotConfiguration = configuration
         host.addChild(created)

@@ -82,7 +82,10 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     func novel(providerId: String, novelId: String) async throws -> Novel { try mark("novel"); return novel(novelId) }
     func chapter(providerId: String, novelId: String, chapterId: String) async throws -> NovelChapter {
         try mark("chapter")
-        let text = (1...50).map { "这是替代服务提供的阅读正文，章节获取不经过真实服务器。段落\($0)号" }.joined(separator: "\n\n")
+        // 仅跨章验证缩短首章并延迟第二章，确保翻页和正文加载实际交错。
+        let crossing = ProcessInfo.processInfo.arguments.contains("-architectureCurlChapter")
+        if crossing && chapterId == "2" { try await Task.sleep(nanoseconds: 2_000_000_000) }
+        let text = (1...(crossing && chapterId == "1" ? 18 : 50)).map { "这是替代服务提供的阅读正文，章节获取不经过真实服务器。段落\($0)号" }.joined(separator: "\n\n")
         return NovelChapter(id: chapterId, title: chapterId == "1" ? "第一章" : "第二章",
                             originalText: text, translatedText: text, translationsBySource: [.gpt: [text]])
     }

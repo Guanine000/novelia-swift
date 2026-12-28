@@ -2527,7 +2527,7 @@ final class TapTests: XCTestCase {
   let app = XCUIApplication(bundleIdentifier: bundle)
   app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
   if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
-  if engine == "readium" { app.launchArguments.append("-architectureReadium") }
+  if engine == "readium" || (engine == "txt" && curl) { app.launchArguments.append("-architectureReadium") }
   if engine == "txt" { app.launchArguments.append("-architectureTXT") }
   if question { app.launchArguments.append("-architectureBookQuestion") }
   if curl { app.launchArguments += ["-architecturePagination", "-reader.readiumPageCurl.v1", "YES"] }
@@ -2547,6 +2547,85 @@ final class TapTests: XCTestCase {
   }
   XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
   return app
+ }
+ func testOnlineReadiumCurlChapterReverse() {
+  let app = openPassageReader("readium", curl: true, curlFault: "-architectureCurlCompare")
+  defer { app.terminate() }
+  let chapter = app.staticTexts["readium-validation-curl-chapter"]
+  let difference = app.staticTexts["readium-validation-curl-difference"]
+  let state = app.staticTexts["readium-validation-curl-state"]
+  let directions = app.staticTexts["readium-validation-curl-directions"]
+  func wait(_ condition: @escaping () -> Bool) {
+   let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in condition() }, object:nil)
+   XCTAssertEqual(XCTWaiter.wait(for:[expectation], timeout:20),.completed, app.staticTexts["readium-validation-curl-input"].label)
+  }
+  wait { state.exists && state.label == "ready" }
+  readerAction(app, "目录").tap()
+  let second = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "第二章")).firstMatch
+  XCTAssertTrue(second.waitForExistence(timeout:10)); second.tap()
+  // 目录跳转使旧纸面失效，回翻必须重新提取上一章末页。
+  wait { chapter.label.hasPrefix("chapter-1.xhtml,") && state.label == "ready" && directions.label == "3" }
+  XCTAssertGreaterThan(Int(chapter.label.split(separator:",")[1]) ?? 0, 0, chapter.label)
+  app.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.5)).tap()
+  wait { chapter.label.hasPrefix("chapter-0.xhtml,") && (Int(difference.label) ?? -1) >= 0 }
+  print("CROSS_CURL reverse difference=\(difference.label) chapter=\(chapter.label)")
+  XCTAssertLessThan(Int(difference.label) ?? 1000, 250)
+  app.coordinate(withNormalizedOffset:CGVector(dx:0.85,dy:0.5)).tap()
+  wait { chapter.label.hasPrefix("chapter-1.xhtml,") }
+  zeroExternalRequests(app)
+ }
+ func testOnlineReadiumCurlChapter() {
+  let app = openPassageReader("readium", curl: true, curlFault: "-architectureCurlChapter")
+  defer { app.terminate() }
+  let chapter = app.staticTexts["readium-validation-curl-chapter"]
+  let counts = app.staticTexts["readium-validation-curl-counts"]
+  let opening = app.staticTexts["readium-validation-curl-opening"]
+  let difference = app.staticTexts["readium-validation-curl-difference"]
+  let ready = app.staticTexts["readium-validation-curl-state"]
+  func wait(_ condition: @escaping () -> Bool) {
+   let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in condition() }, object:nil)
+   XCTAssertEqual(XCTWaiter.wait(for:[expectation], timeout:15),.completed, app.staticTexts["readium-validation-curl-input"].label)
+  }
+  wait { ready.exists && ready.label == "ready" }
+  let prepared = counts.label.split(separator:",").first
+  var turns = 0
+  func turn(_ forward: Bool) {
+   turns += 1
+   app.coordinate(withNormalizedOffset: CGVector(dx:forward ? 0.85 : 0.15,dy:0.5)).tap()
+   wait { counts.label.split(separator:",").dropFirst().first.map(String.init) == String(turns) }
+   print("CROSS_CURL turns=\(turns) chapter=\(chapter.label) opening=\(opening.label)")
+  }
+  while turns < 12 && chapter.label.hasPrefix("chapter-0.xhtml,") { turn(true) }
+  XCTAssertTrue(chapter.label.hasPrefix("chapter-1.xhtml,"), chapter.label)
+  XCTAssertGreaterThan(Int(chapter.label.split(separator:",")[1]) ?? 0, 0, "跨章应命中已加载的下一章")
+  wait { (Int(difference.label) ?? -1) >= 0 }
+  print("CROSS_CURL difference=\(difference.label) chapter=\(chapter.label)")
+  XCTAssertLessThan(Int(difference.label) ?? 1000, 250)
+  XCTAssertEqual(chapter.label.split(separator:",").last, "0")
+  XCTAssertEqual(opening.label.split(separator:",").dropFirst().first, "-1")
+  turn(false)
+  wait { chapter.label.hasPrefix("chapter-0.xhtml,") }
+  turn(true)
+  wait { chapter.label.hasPrefix("chapter-1.xhtml,") }
+  XCTAssertEqual(counts.label.split(separator:",").first, prepared, "无标注跨章往返不应重建纸面")
+  XCTAssertEqual(chapter.label.split(separator:",").last, "0")
+  zeroExternalRequests(app)
+ }
+ func testOnlineReadiumCurlDocumentPaper() { checkDocumentPaper("readium") }
+ func testReadiumCurlTXTDocumentPaper() { checkDocumentPaper("txt") }
+ func checkDocumentPaper(_ engine: String) {
+  let app = openPassageReader(engine, curl: true, curlFault: "-architectureCurlCompare")
+  defer { app.terminate() }
+  let direct = app.staticTexts["readium-validation-curl-document"]
+  let difference = app.staticTexts["readium-validation-curl-difference"]
+  let warmed = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in direct.exists && (Int(direct.label) ?? 0) >= 3 }, object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[warmed], timeout:20),.completed)
+  app.coordinate(withNormalizedOffset: CGVector(dx:0.85, dy:0.5)).tap()
+  let compared = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in difference.exists && (Int(difference.label) ?? -1) >= 0 }, object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[compared], timeout:15),.completed)
+  print("DOCUMENT_CURL difference=\(difference.label)")
+  XCTAssertLessThan(Int(difference.label) ?? 1000, 250)
+  zeroExternalRequests(app)
  }
  func testOnlineReadiumCurlRetry() { checkOnlineCurl(slow: false, retry: true) }
  func testOnlineReadiumCurlIdleReuse() {
@@ -2615,6 +2694,13 @@ final class TapTests: XCTestCase {
   }
   sleep(2)
   let initial = counts.label.split(separator: ",").first
+  let direct = app.staticTexts["readium-validation-curl-document"]
+  let opening = app.staticTexts["readium-validation-curl-opening"]
+  print("DOCUMENT_CURL direct=\(direct.label) opening=\(opening.label) window=\(window.label)")
+  if retry {
+   XCTAssertGreaterThanOrEqual(Int(direct.label) ?? 0, 3)
+   XCTAssertEqual(opening.label.split(separator:",").dropFirst().first, "-1", "同章预热不应启动第二个导航器")
+  }
   var snapshots: Substring?
   for i in 1...4 {
    app.coordinate(withNormalizedOffset: CGVector(dx: i <= 2 ? 0.85 : 0.15, dy: 0.5)).tap()

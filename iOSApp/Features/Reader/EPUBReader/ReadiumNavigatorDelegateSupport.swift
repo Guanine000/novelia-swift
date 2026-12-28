@@ -364,6 +364,11 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
             DispatchQueue.main.async {
                 guard let self, !webView.isLoading, webView.url != nil else { return }
                 self.readPageBackground(of: webView)
+                // 离屏邻章加载不会改变当前章标注。此时强制重注会令正在准备的跨章纸面失效。
+                // 真正进入邻章后由 locationDidChange 刷新；资源不明确时仍保留原有重注。
+                if self.textBook != nil, let url = webView.url, let locator = self.locator,
+                   let loaded = self.navigationIndex?.resourceIndex(forDocumentURL: url),
+                   let current = self.navigationIndex?.resourceIndex(for: locator.href), loaded != current { return }
                 // 章节 WebView 装载完成后再套标注；重开书时首次 apply 往往早于正文装载。
                 self.refreshAnnotationDecorations(force: true)
             }

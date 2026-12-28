@@ -155,6 +155,10 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     @Published var curlCancelledTurns = 0
     @Published var curlTurnReadyMilliseconds = 0
     @Published var curlSnapshotCount = 0
+    @Published var curlChapterCount = 0
+    @Published var curlWaitCount = 0
+    @Published var curlPaperDifference = -1
+    @Published var curlDocumentCount = 0
     @Published var curlLiveSnapshotCount = 0
     @Published var curlPreparedDirections = 0
     @Published var curlInputLost = 0
