@@ -2371,6 +2371,31 @@ extension EnvironmentValues {
     }
 }
 
+/// 复用阅读菜单，只有一条记录时保持原来的单步返回入口。
+struct ReaderHistoryActions: View {
+    let backCount: Int
+    let canForward: Bool
+    let travel: (ReadingJumpDirection) -> Void
+
+    var body: some View {
+        if backCount > 0 {
+            Button { travel(.back) } label: {
+                Label(backCount == 1 && !canForward ? "回到刚才阅读处" : "后退", systemImage: "arrow.uturn.backward")
+            }
+        }
+        if canForward {
+            Button { travel(.forward) } label: {
+                Label("前进", systemImage: "arrow.forward")
+            }
+        }
+        if backCount > 1 {
+            Button { travel(.origin) } label: {
+                Label("回到最初阅读处", systemImage: "arrow.uturn.backward.circle")
+            }
+        }
+    }
+}
+
 /// 显示时间只控制快捷入口，超时仍能从阅读菜单返回。跳转标识让连续选章重新计时。
 struct ReaderTOCReturnButton: View {
     @Binding var jumpID: UUID?
@@ -2492,7 +2517,7 @@ private struct ReaderExtraSettings: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("本书文字处理")
-            .sheet(isPresented: $editing) { ReaderBookPreferencesView() }
+            .compatSheet(isPresented: $editing) { ReaderBookPreferencesView() }
 
             if supportsTextMode {
                 MeRowDivider()

@@ -35,16 +35,22 @@ struct DownloadedWebNovelTXTReader: View {
     @State private var contentHash: String?
     @State private var bodyChunks: [String] = []
     @State private var bodyChunksChapterIndex: Int?
+    @State private var bookQuestion: BookQuestionSource?
     @State private var isShowingSearch = false
     @State private var chapterAtTop = false
     @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var tocReturnID: UUID?
-    @State private var readingReturnPoint: ScrollReadingReturnPoint?
+    @State private var jumpHistory = ReadingJumpHistory<ScrollReadingReturnPoint>()
     @State private var visibleAnchor: String?
     @State private var endFrames: [TXTScrollEndFrames.Part: CGRect] = [:]
     @State private var endSwipeStartedAtBottom: Bool?
     @GestureState private var isTrackingEndSwipe = false
+    @State private var passageSelection: ScrollPassageSelection?
+    @State private var unitStarts: [Int] = []
+    // 只在正文或标注变化时解析引文，滚动位置变动不重复扫描整章。
+    @State private var resolvedMarks: [(NSRange, ReaderAnnotation)] = []
+    @State private var marksRevision = 0
     @State private var returnAnchor: String?
     @State private var preferenceID: String?
     @State private var isShowingContents = false
@@ -70,13 +76,108 @@ struct DownloadedWebNovelTXTReader: View {
         ReaderEnginePolicy.current.engine(for: .txt, paged: settings.pagedTextReading, prefersReadium: prefersReadium)
     }
 
-    private func returnToReading() {
-        guard let point = readingReturnPoint else { return }
+    private var currentJumpPoint: ScrollReadingReturnPoint {
+        .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
+    }
+
+    /// 滚动按目录章展示，已有分页摘录按 36 KB 分割后的单元编号存储。
+    /// 用原始换行边界切分后再投影，避免标题和前面长章造成后续标注串章。
+    private func passageUnits(_ index: Int) -> [(unit: Int, start: Int, text: String)] {
+        guard let chapters, chapters.indices.contains(index), unitStarts.indices.contains(index) else { return [] }
+        let body = chapters[index].body
+        let cuts = TextChapterSource.unitCuts(utf8: body.utf8, maximumUTF8: 36_000)
+        var start = 0
+        return cuts.indices.dropLast().map { part in
+            let lower = body.utf8.index(body.utf8.startIndex, offsetBy: cuts[part])
+            let upper = body.utf8.index(body.utf8.startIndex, offsetBy: cuts[part + 1])
+            let text = settings.projection.apply(String(body[lower..<upper]))
+            defer { start += text.utf16.count }
+            return (unitStarts[index] + part, start, text)
+        }
+    }
+
+    private func openBookQuestion() {
+        let index = chapterIndex
+        guard let chapters, chapters.indices.contains(index) else { return }
+        let projection = settings.projection
+        let chunks = bodyChunks
+        let chunk = visibleAnchor.flatMap { Int($0.dropFirst("text-chunk-".count)) }
+        let prefix: @MainActor () async -> Int = {
+            guard let chunk, chunks.indices.contains(chunk), bodyChunksChapterIndex == index else { return 0 }
+            let text = projection.apply(chapters[index].body)
+            return ReaderTextRanges.sourceRanges(of: chunks, in: text)[chunk]?.lowerBound ?? 0
+        }
+        bookQuestion = BookQuestionSource(chapter: index, prefix: prefix, load: { chapter in
+            guard chapter >= 0, chapter <= index else { throw CancellationError() }
+            return RecapChapter(index: chapter, title: chapters[chapter].title, text: projection.apply(chapters[chapter].body))
+        }, jump: jumpToTextHit)
+    }
+
+    private func jumpToTextHit(_ hit: BookTextSearch.Hit) {
+        jumpHistory.record(currentJumpPoint)
+        returnAnchor = nil
+        speech.pause()
+        chapterIndex = hit.chapterIndex
+        selectedSearchHit = hit
+    }
+
+    private func selectPassage(_ offset: Int) {
+        guard let key = preferenceID, let chapters, chapters.indices.contains(chapterIndex),
+              let part = passageUnits(chapterIndex).last(where: { $0.start <= offset }), !part.text.isEmpty else { return }
+        passageSelection = ScrollPassageSelection(key: key, chapter: part.unit, chapterID: nil,
+            title: chapters[chapterIndex].title, text: part.text, offset: offset - part.start,
+            projection: settings.projection.identity)
+    }
+
+    private func passageMarks() -> [(NSRange, ReaderAnnotation)] {
+        var result: [(NSRange, ReaderAnnotation)] = []
+        guard let key = preferenceID else { return result }
+        let items = settings.annotations.annotations(for: key)
+        guard !items.isEmpty else { return result }
+        for part in passageUnits(chapterIndex) {
+            for item in items where item.chapterIndex == part.unit {
+                guard var range = ReaderAnnotationResolver.resolve(item, in: part.text) else { continue }
+                range.location += part.start
+                result.append((range, item))
+            }
+        }
+        return result
+    }
+
+    private func jumpToAnnotation(_ item: ReaderAnnotation) {
+        guard let index = unitStarts.lastIndex(where: { $0 <= item.chapterIndex }),
+              let part = passageUnits(index).first(where: { $0.unit == item.chapterIndex }),
+              let chapters else { return }
+        let offset = part.start + ReaderPassage(chapter: index, annotation: item).offset(in: part.text)
+        let body = settings.projection.apply(chapters[index].body)
+        let chunks = ReaderTextChunker.chunks(body, maximumCharacters: 200)
+        let ranges = ReaderTextRanges.sourceRanges(of: chunks, in: body)
+        guard let chunk = ranges.lastIndex(where: { ($0?.lowerBound ?? Int.max) <= offset }) else { return }
+        jumpHistory.record(currentJumpPoint)
+        selectedSearchHit = nil
+        speech.pause()
+        returnAnchor = "text-chunk-\(chunk)"
+        chapterIndex = index
+        isShowingContents = false
+    }
+
+    private func jumpToChapter(_ index: Int) {
+        guard index != chapterIndex else { return }
+        jumpHistory.record(currentJumpPoint)
+        selectedSearchHit = nil
+        returnAnchor = nil
+        chapterIndex = index
+    }
+
+    private func returnToReading(_ direction: ReadingJumpDirection = .back) {
+        var next = jumpHistory
+        guard let point = next.travel(direction, from: currentJumpPoint),
+              chapters?.indices.contains(point.chapter) == true else { return }
         tocReturnID = nil
         selectedSearchHit = nil
-        returnAnchor = point.anchor
+        returnAnchor = point.anchor ?? "txt-reader-top"
         chapterIndex = point.chapter
-        readingReturnPoint = nil
+        jumpHistory = next
     }
 
     var body: some View {
@@ -103,7 +204,7 @@ struct DownloadedWebNovelTXTReader: View {
                                   session: txtSession.coordinator)
         }
         }
-        .sheet(isPresented: $isShowingAdjustment) {
+        .compatSheet(isPresented: $isShowingAdjustment) {
             TXTChapterAdjustmentView(url: url, rules: rules) { adjustmentRevision += 1 }
         }
         .task(id: url) {
@@ -178,14 +279,18 @@ struct DownloadedWebNovelTXTReader: View {
                             Color.clear.preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
                         })
                     }
+                    .environment(\.scrollPassageMarks, ScrollPassageMarks(marks: resolvedMarks, select: selectPassage))
+                    .task(id: "\(chapterIndex)|\(marksRevision)|\(adjustmentRevision)|\(settings.projection.identity)") {
+                        resolvedMarks = passageMarks()
+                    }
                     .coordinateSpace(name: "reader-scroll")
                     .onPreferenceChange(ReaderChapterTop.self) { chapterAtTop = $0 >= -1 }
                     .modifier(ReaderPullBookmark(key: preferenceID,
                         page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
                         snippet: { String(chapter.body.prefix(120)) }))
                     .overlay(alignment: .bottomLeading) {
-                        if readingReturnPoint != nil {
-                            ReaderTOCReturnButton(jumpID: $tocReturnID, action: returnToReading)
+                        if jumpHistory.backCount > 0 {
+                            ReaderTOCReturnButton(jumpID: $tocReturnID, action: { returnToReading() })
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -351,30 +456,37 @@ struct DownloadedWebNovelTXTReader: View {
                     Label("书内搜索", systemImage: "magnifyingglass")
                 }
                 .accessibilityLabel("书内搜索")
-                if readingReturnPoint != nil {
-                    Button {
-                        returnToReading()
-                    } label: {
-                        Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
+                Button {
+                    let chunk = visibleAnchor.flatMap { Int($0.dropFirst("text-chunk-".count)) } ?? 0
+                    if let chapters, chapters.indices.contains(chapterIndex), bodyChunks.indices.contains(chunk) {
+                        let ranges = ReaderTextRanges.sourceRanges(of: bodyChunks, in: settings.projection.apply(chapters[chapterIndex].body))
+                        selectPassage(ranges[chunk]?.lowerBound ?? 0)
                     }
-                    .accessibilityLabel("回到刚才阅读处")
+                } label: { Label("选段标注", systemImage: "highlighter") }
+                Button { tocTab = .annotations; isShowingContents = true } label: {
+                    Label("摘录与笔记", systemImage: "note.text")
+                }
+                Button { openBookQuestion() } label: { Label("书内问答", systemImage: "text.bubble") }
+                ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
+                    tocReturnID = nil
+                    returnToReading(direction)
                 }
                 ReaderRecapMenu(store: settings.recaps)
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("阅读菜单")
             }
         }
-        .sheet(isPresented: $isShowingSearch) {
+        .onReceive(settings.annotations.objectWillChange) { _ in marksRevision &+= 1 }
+        .compatSheet(item: $bookQuestion) { BookQuestionSheet(source: $0) }
+        .compatSheet(item: $passageSelection) { ScrollPassageSheet(source: $0) }
+        .compatSheet(isPresented: $isShowingSearch) {
             ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: preferenceID ?? "txt:unknown",
                 chapterCount: chapters?.count ?? 0, chapterTitle: { chapters?[$0].title },
                 chapterText: { settings.projection.apply(chapters?[$0].body ?? "") },
-                onJump: { index, _ in chapterIndex = index }, onSearchHit: { hit in
-                    if readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
-                    speech.pause(); chapterIndex = hit.chapterIndex; selectedSearchHit = hit
-                }, tab: searchTab)
+                onJump: { index, _ in jumpToChapter(index) }, onSearchHit: jumpToTextHit, tab: searchTab)
                 .keyboardDismissible()
         }
-        .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings() }
+        .compatSheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings() }
         .onValueChange(of: settings.projectionRevision) { _, _ in speech.stop() }
         .readerSideDrawer(isPresented: $isShowingContents, isDark: appearance.isDark(system: systemColorScheme)) {
             let palette = ReaderPaperPalette(isDark: appearance.isDark(system: systemColorScheme))
@@ -395,9 +507,9 @@ struct DownloadedWebNovelTXTReader: View {
             let bookmarkCount = settings.bookmarks.bookmarks(for: bookmarkKey).count
             ReaderUnifiedDrawer(
                 bookTitle: title,
-                tabs: [.contents, .bookmarks],
+                tabs: [.contents, .bookmarks, .annotations],
                 selection: $tocTab,
-                tabCounts: [.bookmarks: bookmarkCount],
+                tabCounts: [.bookmarks: bookmarkCount, .annotations: settings.annotations.annotations(for: bookmarkKey).count],
                 palette: palette,
                 onClose: { isShowingContents = false },
                 contents: {
@@ -414,10 +526,9 @@ struct DownloadedWebNovelTXTReader: View {
                         expanded: $tocExpanded,
                         onSelect: { index in
                             if index != chapterIndex {
-                                readingReturnPoint = .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
                                 tocReturnID = UUID()
                             }
-                            chapterIndex = index
+                            jumpToChapter(index)
                             isShowingContents = false
                         }
                     ) {
@@ -436,11 +547,18 @@ struct DownloadedWebNovelTXTReader: View {
                         chapterTitle: { list.indices.contains($0) ? list[$0].title : nil },
                         palette: palette
                     ) { index, _ in
-                        chapterIndex = index
+                        jumpToChapter(index)
                         isShowingContents = false
                     }
                 },
-                annotations: { EmptyView() },
+                annotations: {
+                    ReaderAnnotationsDrawerPane(store: settings.annotations, bookKey: bookmarkKey, bookTitle: title,
+                        chapterTitle: { unit in
+                            guard let index = unitStarts.lastIndex(where: { $0 <= unit }), list.indices.contains(index) else { return nil }
+                            return list[index].title
+                        }, palette: palette, currentChapter: unitStarts.indices.contains(chapterIndex) ? unitStarts[chapterIndex] : nil,
+                        onJump: jumpToAnnotation)
+                },
                 images: { EmptyView() }
             )
         }
@@ -451,9 +569,11 @@ struct DownloadedWebNovelTXTReader: View {
                 let trace = DiagnosticContext.newTraceID()
                 TXTDiagnosticLog.logger.info("TXT open requested; trace=\(trace, privacy: .public), source=open, mode=scroll, mono=\(DiagnosticContext.monotonicMilliseconds(), privacy: .public)")
                 let book = try await settings.txtBook(url: url, rules: rules, trace: trace)
+                let starts = await TXTPagedUnits.shared.starts(for: book)
                 guard !Task.isCancelled else { return }
+                unitStarts = starts
                 if adjustmentRevision > 0 {
-                    readingReturnPoint = nil; returnAnchor = nil; selectedSearchHit = nil
+                    jumpHistory = .init(); returnAnchor = nil; selectedSearchHit = nil
                     speechPosition = nil; visibleAnchor = nil; bodyChunksChapterIndex = nil
                 }
                 if let saved = settings.positions.txtPosition(hash: book.contentHash) {
@@ -826,6 +946,11 @@ private actor TXTPagedUnits {
     static let shared = TXTPagedUnits()
     private var last: (identity: String, units: [TextChapterSource.Unit])?
 
+    func starts(for book: TXTParsedBook) -> [Int] {
+        let all = units(for: book, identity: "txt|\(book.contentHash)|\(book.rulesFingerprint)")
+        return all.indices.filter { all[$0].tocTitle != nil }
+    }
+
     func units(for book: TXTParsedBook, identity: String) -> [TextChapterSource.Unit] {
         if let last, last.identity == identity { return last.units }
         let units = TextChapterSource.units(lazilySplitting: book.chapters.map {
@@ -841,10 +966,14 @@ private struct SpeechTXTChunk: View {
     let text: String
     let baseOffset: Int
     let chapter: Int
+    @Environment(\.scrollPassageMarks) private var marks
     @Environment(\.readerSpeechActions) private var actions
     var body: some View {
-        Text(value)
-            .contextMenu { SpeechSentenceMenu(text: text, baseOffset: baseOffset, chapter: chapter) }
+        Text(marks.apply(value, text: text, offset: baseOffset))
+            .contextMenu {
+                if let select = marks.select { Button("选段标注") { select(baseOffset) } }
+                SpeechSentenceMenu(text: text, baseOffset: baseOffset, chapter: chapter)
+            }
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == "novelia-speech" { actions.toggle(); return .handled }
                 return .systemAction

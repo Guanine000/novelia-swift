@@ -406,7 +406,7 @@ struct PagedTextBook {
     /// TXT 的 Readium Locator 独立保存，身份包含内容哈希及分章规则。
     var readiumIdentity: String? = nil
     var positionUpdatedAt: Date? = nil
-    /// 书签与书内搜索使用的身份（本地 TXT 为 `txt:<文件哈希>`）；在线小说书签身份为 nil，搜索通过本机缓存回调提供。
+    /// 书签与书内搜索使用的身份（本地 TXT 为 `txt:<文件哈希>`）；在线小说使用 online:<小说ID>，搜索通过本机缓存回调提供。
     var bookmarkKey: String? = nil
     var preferenceKey: String? = nil
     var onlineNovel: Novel? = nil
@@ -578,7 +578,7 @@ private struct EPUBImportedFontsView: View {
         .compatNavigationBarPaperBackground(NoveliaStyle.paper)
         .navigationTitle("导入的字体")
         .onAppear { reload() }
-        .sheet(isPresented: $isImportingFont) {
+        .compatSheet(isPresented: $isImportingFont) {
             EPUBFilePicker(contentTypes: [.item]) { urls in
                 isImportingFont = false
                 guard let url = urls.first else { return }

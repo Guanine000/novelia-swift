@@ -25,7 +25,7 @@ struct ReaderBookmark: Codable, Equatable, Identifiable, Sendable {
 
     /// 来自远端的记录先校验，防止异常数据导致越界跳转或超长文本。
     var isValid: Bool {
-        (bookKey.hasPrefix("epub:") || bookKey.hasPrefix("txt:") || (bookKey.hasPrefix("webepub:") && chapterID?.isEmpty == false)) && bookKey.count <= 200 && (chapterID?.count ?? 0) <= 1000
+        (bookKey.hasPrefix("epub:") || bookKey.hasPrefix("txt:") || ((bookKey.hasPrefix("webepub:") || (bookKey.hasPrefix("online:") && bookKey.count > 7)) && chapterID?.isEmpty == false)) && bookKey.count <= 200 && (chapterID?.count ?? 0) <= 1000
             && chapterIndex >= 0 && chapterProgression.isFinite && (0...1).contains(chapterProgression)
             && snippet.count <= Self.maxSnippetLength * 2 && (chapterTitle?.count ?? 0) <= 200
             && createdAt.timeIntervalSince1970.isFinite && updatedAt.timeIntervalSince1970.isFinite

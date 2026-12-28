@@ -88,7 +88,7 @@ struct TXTChapterAdjustmentView: View {
             .alert("分章调整", isPresented: Binding(get: { error != nil && session != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
-            .sheet(isPresented: $showsContents) {
+            .compatSheet(isPresented: $showsContents) {
                 CompatNavigationStack {
                     List {
                         if let session {

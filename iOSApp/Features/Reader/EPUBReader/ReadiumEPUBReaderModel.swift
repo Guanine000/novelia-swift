@@ -93,7 +93,6 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     var cachedChapterAnnotationDecorations: [Int: [Decoration]] = [:]
     private var annotationObservation: AnyCancellable?
     private var bookmarkObservation: AnyCancellable?
-    private var onlineBookmarkObservation: AnyCancellable?
     /// 按章节记录从真实 WebView 测得的单屏页宽比例，避免用约 1024 字节/位的粗估宽度导致前翻多页误判有书签。
     var realPageWidthPerResource: [Int: Double] = [:]
     /// 每次本地或在线书签变化递增，使仿真卷页快照重新截取并绘制最新丝带状态。
@@ -143,6 +142,10 @@ final class ReadiumEPUBReaderModel: ObservableObject {
 #endif
 
     private(set) var navigator: EPUBNavigatorViewController?
+#if targetEnvironment(macCatalyst)
+    // 每个阅读窗口只跟踪自己的主导航器，预取页不能提交选区。
+    var mouseSelection: ReadiumMouseSelection?
+#endif
     /// 临时快照导航不发布位置、不记录统计或保存进度；只在明确落页后提交一次。
     @Published var curlBusy = false
     @Published var curlReady = false
@@ -202,7 +205,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     var bookHash: String?
     var positionCount = 0
     var positionsPerResource: [Int: Int] = [:]
-    @Published var readingReturnPoint: Locator?
+    @Published var jumpHistory = ReadingJumpHistory<Locator>()
     private var navigationAdapter: DirectionalNavigationAdapter?
     private var tapToken: InputObservableToken?
     private var gestureToken: InputObservableToken?
@@ -232,20 +235,11 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         bookmarkObservation = settings.bookmarks.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.bookmarkRevision &+= 1 }
         }
-        onlineBookmarkObservation = NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification, object: settings.defaults
-        ).sink { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.textBook?.onlineNovel != nil else { return }
-                self.bookmarkRevision &+= 1
-            }
-        }
     }
 
     deinit {
         annotationObservation?.cancel()
         bookmarkObservation?.cancel()
-        onlineBookmarkObservation?.cancel()
     }
 
     // MARK: 打开
@@ -623,6 +617,9 @@ final class ReadiumEPUBReaderModel: ObservableObject {
                                 EditingAction(title: "人物词条", action: #selector(ReadiumNavigatorContainer.lookupCharacterSelection)),
                                 EditingAction(title: "AI 解析", action: #selector(ReadiumNavigatorContainer.explainSelectionWithAI)),
                                 EditingAction(title: "从此句朗读", action: #selector(ReadiumNavigatorContainer.speakSelection))] + EditingAction.defaultActions
+        if textBook?.onlineNovel != nil {
+            config.editingActions.insert(EditingAction(title: "段落书签", action: #selector(ReadiumNavigatorContainer.bookmarkSelection)), at: 3)
+        }
         config.readiumCSSRSProperties.pageGutter = CSSPxLength(Double(style.leftMargin + style.rightMargin) / 2)
         // 根背景透明：书籍未设背景时露出宿主绘制的阅读背景；书籍给 body 设的背景
         // （如 `<body bgcolor>`）按 CSS 规则延伸到整个页面。
@@ -695,6 +692,9 @@ final class ReadiumEPUBReaderModel: ObservableObject {
         })
 
         self.navigator = navigator
+#if targetEnvironment(macCatalyst)
+        mouseSelection = ReadiumMouseSelection(model: self, navigator: navigator)
+#endif
         realPageWidthPerResource.removeAll()
         annotationDecorationChapter = nil
         redirectedOperation = nil
@@ -807,7 +807,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     }
     func reloadBookPreferences(url: URL?) {
         if afterCurlRestores({ [weak self] in self?.reloadBookPreferences(url: url) }) { return }
-        readingReturnPoint = nil
+        jumpHistory = .init()
         navigator?.apply(decorations: [], in: "book-search")
         speech.stop()
         reloadStoredStyle()
@@ -869,14 +869,7 @@ final class ReadiumEPUBReaderModel: ObservableObject {
 
     func jump(to item: ReadiumTOCItem, onJump: @escaping () -> Void = {}) {
         if afterCurlRestores({ [weak self] in self?.jump(to: item, onJump: onJump) }) { return }
-        guard let navigator else { return }
-        let origin = navigator.currentLocation ?? locator
-        markNavigation("navigate")
-        Task {
-            guard await navigator.go(to: item.link), self.navigator === navigator, let origin else { return }
-            readingReturnPoint = origin
-            onJump()
-        }
+        followInternalLink(item.link, onJump: onJump)
     }
 
     /// 宿主在尺寸过渡前保留已提交位置；Readium 重排中的临时章首回报不参与进度保存。

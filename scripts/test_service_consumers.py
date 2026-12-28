@@ -103,7 +103,7 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
     func searchWenku(query: String, page: Int, pageSize: Int, level: Int) async throws -> WenkuNovelPage {
         mark("wenku")
         try await hold("fallback")
-        precondition(level == 0)
+        mark("level-\(level)-\(query)-\(page)")
         return WenkuNovelPage(novels: [WenkuNovelOutline(id: query + String(page), title: "Injected Wenku")], pageCount: 4)
     }
     func cloudFavoriteFolders() async throws -> [NoveliaCloudFolder] {
@@ -484,6 +484,19 @@ actor Backend: NovelCatalogService, NovelContentService, WenkuCatalogService,
         precondition(wenku.novels.first?.id == "test0" && wenku.page == 1)
         await wenku.goTo(page: 2)
         precondition(wenku.novels.first?.id == "test1")
+        let oldLevel = await backend.block("fallback")
+        let staleWenku = Task { await wenku.search("test", level: .literature) }
+        try await oldLevel.waitForRequest()
+        await wenku.search(" test ", level: .lightLiterature)
+        oldLevel.release()
+        await staleWenku.value
+        precondition(wenku.page == 1 && wenku.hasLoaded("test", level: .lightLiterature) && !wenku.hasLoaded("test"))
+        await wenku.goTo(page: 3)
+        let filteredWenku = await backend.count("level-2-test-2")
+        precondition(filteredWenku == 1 && wenku.hasLoaded("test", level: .lightLiterature))
+        await wenku.search("test")
+        let reset = await backend.count("level-0-test-0")
+        precondition(reset == 2 && wenku.page == 1 && wenku.hasLoaded("test"))
         let forum = ForumStore(api: backend, session: session)
         await forum.loadCategories(); await forum.selectCategory("novel")
         precondition(forum.categories.count == 1 && forum.posts.isEmpty)

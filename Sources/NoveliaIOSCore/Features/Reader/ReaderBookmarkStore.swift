@@ -9,6 +9,10 @@ final class ReaderBookmarkStore: ObservableObject {
     @Published private(set) var records: [String: ReaderBookmark] = [:]
     private let fileURL: URL?
 
+    private struct InvalidOnlineBookmark: LocalizedError {
+        var errorDescription: String? { "当前章节信息无效，无法保存段落书签。" }
+    }
+
     static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Bookmarks", isDirectory: true)
@@ -63,6 +67,13 @@ final class ReaderBookmarkStore: ObservableObject {
             chapterProgression: progression.isFinite ? min(1, max(0, progression)) : 0,
             chapterTitle: chapterTitle.map { String($0.prefix(200)) },
             snippet: String(cleaned.prefix(ReaderBookmark.maxSnippetLength)), createdAt: now, updatedAt: now, chapterID: chapterID)
+        // 在线章节没有可靠身份时拒绝写入，避免重开时校验丢弃或误跳同序号章节。
+        if bookKey.hasPrefix("online:") {
+            guard bookmark.isValid else { throw InvalidOnlineBookmark() }
+            if let existing = bookmarks(for: bookKey).first(where: {
+                $0.chapterID == chapterID && $0.chapterProgression == bookmark.chapterProgression && $0.snippet == bookmark.snippet
+            }) { return existing }
+        }
         var next = records
         next[bookmark.id.uuidString] = bookmark
         try save(next)

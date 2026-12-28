@@ -38,6 +38,9 @@ public enum NoveliaSessionTokenVault {
 #if targetEnvironment(simulator)
         // 模拟器构建可能采用临时签名，没有钥匙串访问组授权。
         return UserDefaults.standard.string(forKey: simulatorFallbackKey)
+#elseif targetEnvironment(macCatalyst)
+        return MacCatalystLocalKeychainFallback.read(service: service, account: account)
+            .flatMap { String(data: $0, encoding: .utf8) }
 #else
         return nil
 #endif
@@ -51,19 +54,37 @@ public enum NoveliaSessionTokenVault {
             query[kSecValueData as String] = data
             query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(query as CFDictionary, nil)
-            guard addStatus == errSecSuccess else {
-#if targetEnvironment(simulator)
-                if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable {
-                    UserDefaults.standard.set(token, forKey: simulatorFallbackKey)
-                    return
-                }
+            if addStatus == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+                MacCatalystLocalKeychainFallback.delete(service: service, account: account)
 #endif
-                throw NoveliaSessionError.keychain(addStatus)
+                return
             }
-        } else if status != errSecSuccess {
+#if targetEnvironment(simulator)
+            if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable {
+                UserDefaults.standard.set(token, forKey: simulatorFallbackKey)
+                return
+            }
+#elseif targetEnvironment(macCatalyst)
+            if (addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable),
+               MacCatalystLocalKeychainFallback.save(data, service: service, account: account) {
+                return
+            }
+#endif
+            throw NoveliaSessionError.keychain(addStatus)
+        } else if status == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+            MacCatalystLocalKeychainFallback.delete(service: service, account: account)
+#endif
+        } else {
 #if targetEnvironment(simulator)
             if status == errSecMissingEntitlement || status == errSecNotAvailable {
                 UserDefaults.standard.set(token, forKey: simulatorFallbackKey)
+                return
+            }
+#elseif targetEnvironment(macCatalyst)
+            if (status == errSecMissingEntitlement || status == errSecNotAvailable),
+               MacCatalystLocalKeychainFallback.save(data, service: service, account: account) {
                 return
             }
 #endif
@@ -75,6 +96,8 @@ public enum NoveliaSessionTokenVault {
         SecItemDelete(baseQuery as CFDictionary)
 #if targetEnvironment(simulator)
         UserDefaults.standard.removeObject(forKey: simulatorFallbackKey)
+#elseif targetEnvironment(macCatalyst)
+        MacCatalystLocalKeychainFallback.delete(service: service, account: account)
 #endif
     }
 

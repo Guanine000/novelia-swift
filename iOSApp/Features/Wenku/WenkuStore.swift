@@ -30,6 +30,8 @@ final class WenkuStore: ObservableObject {
     }
     private let pageSize = 24
     private var query = ""
+    private var level = WenkuCatalogLevel.all
+    private var querySession: AccountSessionIdentity?
     private var searchGeneration = RequestGeneration()
     private var favoriteGeneration = RequestGeneration()
     private var activeSession: AccountSessionIdentity?
@@ -41,13 +43,15 @@ final class WenkuStore: ObservableObject {
     private var loadedQuery: String?
     private var loadedSession: AccountSessionIdentity?
 
-    func hasLoaded(_ value: String) -> Bool {
-        loadedSession == session.sessionIdentity && loadedQuery == value.trimmingCharacters(in: .whitespacesAndNewlines)
+    func hasLoaded(_ value: String, level: WenkuCatalogLevel = .all) -> Bool {
+        self.level == level && loadedSession == session.sessionIdentity && loadedQuery == value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func search(_ value: String) async {
+    func search(_ value: String, level: WenkuCatalogLevel = .all) async {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed != query { pageCount = 1 }
+        if trimmed != query || self.level != level || querySession != session.sessionIdentity { pageCount = 1 }
+        self.level = level
+        querySession = session.sessionIdentity
         query = trimmed
         await goTo(page: 1)
     }
@@ -55,6 +59,8 @@ final class WenkuStore: ObservableObject {
     /// 翻到当前查询的指定页；出错后重试也走这里。
     func goTo(page target: Int) async {
         let identity = session.sessionIdentity
+        // 切换账号时不让旧分页或重试把上一会话的分级带入新请求。
+        guard identity == querySession else { return }
         let generation = searchGeneration.begin()
         loadedQuery = nil
         page = max(1, target)
@@ -64,14 +70,14 @@ final class WenkuStore: ObservableObject {
         defer { if searchGeneration.isCurrent(generation) { isLoading = false } }
 
         do {
-            let result = try await api.searchWenku(query: query, page: page - 1, pageSize: pageSize, level: 0)
-            guard searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
+            let result = try await api.searchWenku(query: query, page: page - 1, pageSize: pageSize, level: level.rawValue)
+            guard !Task.isCancelled, searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             novels = result.novels
             pageCount = max(1, result.pageCount)
             loadedSession = identity
             loadedQuery = query
         } catch {
-            guard searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
+            guard !Task.isCancelled, searchGeneration.isCurrent(generation), session.sessionIdentity == identity else { return }
             errorMessage = error.localizedDescription
         }
     }

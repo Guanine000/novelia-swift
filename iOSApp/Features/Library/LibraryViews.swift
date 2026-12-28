@@ -60,6 +60,7 @@ struct LibraryView: View {
     @State private var hasTriggeredSync = false
     @State private var isShowingSyncProgress = false
     @State private var isDropTargeted = false
+    @State private var listWidth: CGFloat = 0
     /// 列表与封面网格之间切换；选择记在偏好里，下次打开书库沿用。
     @AppStorage("library.booksLayout") private var booksLayout: LibraryBooksLayout = .list
     /// 阅读状态筛选；首次默认选中「在读」，之后记住上次选择。
@@ -192,6 +193,11 @@ struct LibraryView: View {
                 libraryListContent(sourceBooks: sourceBooks, sourceFiltered: sourceFiltered, books: books, ungrouped: ungrouped, sortedSelectable: sortedSelectable, isActiveSearch: isActiveSearch)
             }
             .libraryListStyle()
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { listWidth = geo.size.width }
+                    .onValueChange(of: geo.size.width) { _, width in listWidth = width }
+            })
             .modifier(LibraryDragSelectionModifier(books: sortedSelectable, actions: bookActions))
             .pageKeyboardActions(enabled: !bookActions.isSelecting && !bookActions.isDraggingSelection,
                 browseKeyboardActions(destinations: sortedSelectable.map(BrowseDestination.library),
@@ -206,7 +212,11 @@ struct LibraryView: View {
             .compatScrollDismissesKeyboardInteractively()
             .safeAreaInset(edge: .top) { searchBar }
             .background(NoveliaStyle.paper.ignoresSafeArea())
+            #if targetEnvironment(macCatalyst)
+            .navigationTitle("书库")
+            #else
             .navigationTitle("")
+            #endif
             .navigationBarTitleDisplayMode(.inline)
             .modifier(ExclusiveToolbar(
                 useFirst: bookActions.isSelecting,
@@ -260,7 +270,7 @@ struct LibraryView: View {
                 }
                 .ignoresSafeArea()
             }
-            .sheet(item: activeLibrarySheet) { sheet in
+            .compatSheet(item: activeLibrarySheet) { sheet in
                 switch sheet {
                 case .syncProgress:
                     WebDAVSyncProgressPanel(onCancel: {
@@ -433,8 +443,8 @@ struct LibraryView: View {
                 if booksLayout == .grid {
                     LibraryBooksGrid(books: sortedListedBooks, actions: bookActions, open: open,
                                      isSelecting: bookActions.isSelecting || bookActions.isDraggingSelection,
-                                     selectedKeys: bookActions.selectedKeys)
-                        .libraryListRow()
+                                     selectedKeys: bookActions.selectedKeys,
+                                     availableWidth: listWidth)
                 } else {
                     ForEach(sortedListedBooks) { book in
                         LibraryBookRow(book: book, actions: bookActions, open: open,
@@ -717,15 +727,15 @@ struct LibraryView: View {
                                         .foregroundStyle(NoveliaStyle.brandGreen)
                                         .lineLimit(1)
                                     Spacer()
-                                    Text("第 \(hit.chapterIndex + 1) 章")
+                                    Text(hit.noteScope == .book ? "整书笔记" : "第 \(hit.chapterIndex + 1) 章")
                                         .font(NoveliaStyle.fontMicro)
                                         .foregroundStyle(NoveliaStyle.muted)
                                 }
-                                Text(hit.quote)
+                                Text(hit.noteScope == nil ? hit.quote : hit.note)
                                     .font(NoveliaStyle.fontBody)
                                     .foregroundStyle(NoveliaStyle.ink)
                                     .lineLimit(3)
-                                if !hit.note.isEmpty {
+                                if hit.noteScope == nil && !hit.note.isEmpty {
                                     Text("笔记：\(hit.note)")
                                         .font(NoveliaStyle.fontCaption)
                                         .foregroundStyle(NoveliaStyle.muted)
@@ -943,6 +953,7 @@ struct LibrarySeriesDetailView: View {
     @State private var readerTarget: LibraryBook?
     @State private var isAddingBooks = false
     @State private var previousVolumeRecapTarget: (previous: LibraryBook, currentTitle: String)?
+    @State private var listWidth: CGFloat = 0
     @AppStorage("library.booksLayout") private var booksLayout: LibraryBooksLayout = .list
     @StateObject private var bookActions = LibraryBookActions()
 
@@ -1025,9 +1036,9 @@ struct LibrarySeriesDetailView: View {
                         actions: bookActions,
                         open: open,
                         isSelecting: bookActions.isSelecting || bookActions.isDraggingSelection,
-                        selectedKeys: bookActions.selectedKeys
+                        selectedKeys: bookActions.selectedKeys,
+                        availableWidth: listWidth
                     )
-                    .libraryListRow()
                 } else {
                     ForEach(visible) { book in
                         LibraryBookRow(book: book, actions: bookActions, open: open,
@@ -1039,6 +1050,11 @@ struct LibrarySeriesDetailView: View {
             }
         }
         .libraryListStyle()
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { listWidth = geo.size.width }
+                .onValueChange(of: geo.size.width) { _, width in listWidth = width }
+        })
         .modifier(LibraryDragSelectionModifier(books: visible, actions: bookActions))
         .pageKeyboardActions(enabled: !bookActions.isSelecting && !bookActions.isDraggingSelection,
             browseKeyboardActions(destinations: visible.map(BrowseDestination.library),
@@ -1069,11 +1085,11 @@ struct LibrarySeriesDetailView: View {
         .onValueChange(of: series == nil) { _, removed in
             if removed { dismiss() }
         }
-        .sheet(isPresented: $isCheckingNewVolumes) {
+        .compatSheet(isPresented: $isCheckingNewVolumes) {
             WenkuSeriesNewVolumesView(books: unfilteredMembers,
                 libraryBooks: state.books(web: webDownloads, wenku: wenkuDownloads, cloud: cloudBooks))
         }
-        .sheet(isPresented: $isAddingBooks) {
+        .compatSheet(isPresented: $isAddingBooks) {
             LibraryAddToSeriesSheet(seriesID: seriesID, books: allBooks)
         }
         .modifier(LibraryBookActionDialogs(open: open, actions: bookActions))
@@ -1088,7 +1104,7 @@ struct LibrarySeriesDetailView: View {
             guard let request, visible.contains(where: { $0.key == request.bookKey }) else { return }
             browserScroll.scrollTo(request.bookKey, anchor: .center)
         }
-        .sheet(isPresented: Binding(
+        .compatSheet(isPresented: Binding(
             get: { previousVolumeRecapTarget != nil },
             set: { if !$0 { previousVolumeRecapTarget = nil } }
         )) {

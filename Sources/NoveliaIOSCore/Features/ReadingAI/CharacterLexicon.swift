@@ -499,3 +499,50 @@ enum CharacterLexiconError: LocalizedError {
         }
     }
 }
+
+/// 图谱仅投影当前进度可见的证据，不另存全局姓名、边或词条摘要。
+struct CharacterGraph {
+    struct Link: Identifiable {
+        let owner: String
+        let target: String?
+        let fact: CharacterFact
+        var id: String { owner + ":" + fact.id }
+        var label: String { fact.relatedName ?? "待指定人物" }
+    }
+    let people: [VisibleCharacter]
+    let links: [Link]
+    private let terms: [WorldviewEntry]
+
+    init(scope: CharacterScope, entities: [CharacterEntity], entries: [WorldviewEntry]) {
+        // 人物卡的全卷浏览范围不能充当阅读进度。
+        let visible = scope.readBoundaries == nil ? [] : scope.visible(entities)
+        var names = [String: Set<String>]()
+        for person in visible {
+            for name in [person.name] + person.aliases { names[name, default: []].insert(person.id) }
+        }
+        var edges = [Link]()
+        for person in visible {
+            for fact in person.facts where fact.category == "关系" && !fact.quote.isEmpty {
+                let matches = names[fact.relatedName ?? ""] ?? []
+                // 同名或未建卡时只展示引文里的称呼，不猜测身份。
+                let target = matches.count == 1 && !matches.contains(person.id) ? matches.first : nil
+                edges.append(Link(owner: person.id, target: target, fact: fact))
+            }
+        }
+        links = edges
+        let involved = Set(edges.map(\.owner) + edges.compactMap(\.target))
+        people = visible.filter { involved.contains($0.id) }
+        terms = entries.filter {
+            guard $0.workID == scope.work, let book = $0.sourceBookKey, let chapter = $0.sourceChapterIndex,
+                  scope.identities[book] != nil, !$0.term.isEmpty else { return false }
+            return scope.permits(book: book, chapter: chapter)
+        }
+    }
+
+    func adjacent(_ id: String) -> [Link] { links.filter { $0.owner == id || $0.target == id } }
+
+    // 词条可能在后卷追加解释，因此只显示这段原文实际出现的词，不展开别名和简介。
+    func mentions(_ link: Link) -> [String] {
+        Set(terms.map(\.term).filter { link.fact.quote.range(of: $0, options: .literal) != nil }).sorted()
+    }
+}

@@ -76,7 +76,7 @@ struct AnnotationEditorSheet: View {
                     }
                 } else { editorForm }
             }
-            .navigationTitle(quick ? "标注样式" : (target.conflicts.isEmpty ? (target.editing ? "编辑标注" : "添加笔记") : "标注重叠"))
+            .navigationTitle(target.value.noteScope?.title ?? (quick ? "标注样式" : (target.conflicts.isEmpty ? (target.editing ? "编辑标注" : "添加笔记") : "标注重叠")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { controls }
         }
@@ -112,7 +112,7 @@ struct AnnotationEditorSheet: View {
                              primaryButton: .destructive(Text("确认替换")) { persist(replace: true) },
                              secondaryButton: .cancel(Text("继续编辑")))
             case .delete:
-                return Alert(title: Text("删除标注和笔记？"),
+                return Alert(title: Text(target.value.noteScope == nil ? "删除标注和笔记？" : "删除这条笔记？"),
                              primaryButton: .destructive(Text("删除")) { persist(delete: true) },
                              secondaryButton: .cancel(Text("取消")))
             case .discard:
@@ -127,18 +127,25 @@ struct AnnotationEditorSheet: View {
 
     private var editorForm: some View {
         Form {
-            Section {
-                Button { expanded.toggle() } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2).fill(selectedTint).frame(width: 3)
-                        Text(target.value.quote).font(.subheadline).foregroundColor(Color.primary)
-                            .lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                    }.fixedSize(horizontal: false, vertical: true)
+            if let scope = target.value.noteScope {
+                Section {
+                    Label(target.value.sectionTitle ?? (scope == .book ? "整本书" : "第 \(target.value.chapterIndex + 1) 章"),
+                          systemImage: scope == .book ? "book" : "doc.text")
                 }
-                .accessibilityLabel(expanded ? "折叠原文" : "展开原文")
-                .accessibilityValue(target.value.quote)
+            } else {
+                Section {
+                    Button { expanded.toggle() } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 2).fill(selectedTint).frame(width: 3)
+                            Text(target.value.quote).font(.subheadline).foregroundColor(Color.primary)
+                                .lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityLabel(expanded ? "折叠原文" : "展开原文")
+                    .accessibilityValue(target.value.quote)
+                }
             }
             if !target.conflicts.isEmpty {
                 Section {
@@ -158,7 +165,7 @@ struct AnnotationEditorSheet: View {
                     Text("替换会删除以上整条标注和笔记。可先复制要保留的笔记，或取消并保留原标注。")
                 }
             }
-            Section { palette }
+            if target.value.noteScope == nil { Section { palette } }
             Section {
                 editorTools
                 editorContent.frame(minHeight: 170)
@@ -181,7 +188,7 @@ struct AnnotationEditorSheet: View {
                 Spacer()
             }
             if target.editing {
-                Button("删除标注", role: .destructive) { prompt = .delete }
+                Button(target.value.noteScope == nil ? "删除标注" : "删除笔记", role: .destructive) { prompt = .delete }
             }
         }
     }
@@ -461,5 +468,157 @@ extension ReaderAnnotation.Color {
         case .pink: "#ff416c"
         case .purple: "#af52de"
         }
+    }
+}
+
+/// 滚动正文按块排版，选区编辑使用完整单元，避免选区被 200 字的显示块截断。
+struct ScrollPassageSelection: Identifiable {
+    let id = UUID()
+    let key: String
+    let chapter: Int
+    let chapterID: String?
+    let title: String
+    let text: String
+    let offset: Int
+    let projection: String
+}
+
+private struct PassageTextView: UIViewRepresentable {
+    let text: String
+    @Binding var selection: NSRange
+
+    class Coordinator: NSObject, UITextViewDelegate {
+        var range: Binding<NSRange>
+        init(_ range: Binding<NSRange>) { self.range = range }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            range.wrappedValue = textView.selectedRange
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 18, left: 15, bottom: 18, right: 15)
+        view.text = text
+        view.accessibilityIdentifier = "reader-passage-text"
+        let initial = selection
+        DispatchQueue.main.async {
+            view.becomeFirstResponder()
+            view.selectedRange = initial
+            view.scrollRangeToVisible(initial)
+            view.delegate = context.coordinator
+        }
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+
+struct ScrollPassageSheet: View {
+    let source: ScrollPassageSelection
+    @EnvironmentObject private var settings: ReaderSettings
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: NSRange
+    @State private var editor: AnnotationPresentation?
+    @State private var errorMessage: String?
+
+    init(source: ScrollPassageSelection) {
+        self.source = source
+        let text = source.text as NSString
+        let start = min(max(0, source.offset), max(0, text.length - 1))
+        let paragraph = text.paragraphRange(for: NSRange(location: start, length: 0))
+        let end = min(NSMaxRange(paragraph), start + 180)
+        let range = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
+        _selection = State(initialValue: range)
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            VStack(spacing: 0) {
+                PassageTextView(text: source.text, selection: $selection)
+                Divider()
+                Text("拖动选区调整范围 · 已选 \(selection.length) / 500")
+                    .font(.caption).foregroundStyle(.secondary).padding(.top, 10)
+                HStack {
+                    if source.chapterID != nil {
+                        Button { save(bookmark: true) } label: { Label("书签", systemImage: "bookmark") }
+                    }
+                    Button { save(edit: false) } label: { Label("高亮", systemImage: "highlighter") }
+                    Button { save(edit: true) } label: { Label("标注与笔记", systemImage: "square.and.pencil") }
+                }
+                .font(.subheadline).buttonStyle(.bordered).tint(NoveliaStyle.brandGreen)
+                .disabled(selection.length == 0).padding(.vertical, 12)
+            }
+            .navigationTitle(source.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("取消") { dismiss() } } }
+        }
+        .compatSheet(item: $editor, onDismiss: { dismiss() }) { item in
+            AnnotationEditorSheet(target: item.draft, store: settings.annotations, quick: item.quick)
+        }
+        .alert("选段标注", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好") { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    private func save(bookmark: Bool = false, edit: Bool = false) {
+        let text = source.text as NSString
+        guard selection.length > 0, NSMaxRange(selection) <= text.length else { return }
+        let raw = text.substring(with: selection)
+        let quote = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !quote.isEmpty else { errorMessage = "请选择正文。"; return }
+        let range = text.range(of: quote, options: .literal, range: selection)
+        let fraction = Double(range.location) / Double(text.length)
+        do {
+            if bookmark {
+                try settings.bookmarks.add(bookKey: source.key, chapterIndex: source.chapter,
+                    progression: fraction, chapterTitle: source.title, snippet: quote, chapterID: source.chapterID)
+            } else {
+                guard quote.utf16.count <= ReaderAnnotation.maxQuoteLength else {
+                    errorMessage = "摘录过长，请缩短选区后再保存。"; return
+                }
+                let draft = try settings.annotations.prepare(bookKey: source.key, chapterIndex: source.chapter,
+                    chapterID: source.chapterID, progression: fraction, range: range, quote: quote,
+                    chapterText: source.text, projectionIdentity: source.projection)
+                if let target = try annotationEditorTarget(draft, store: settings.annotations, edit: edit) {
+                    editor = target
+                    return
+                }
+            }
+            dismiss()
+        } catch { errorMessage = error.localizedDescription }
+    }
+}
+
+/// 先按整章解析，再裁到可见块，跨段标记不覆盖段间空白。
+struct ScrollPassageMarks {
+    var marks: [(NSRange, ReaderAnnotation)] = []
+    var select: ((Int) -> Void)?
+
+    func apply(_ value: AttributedString, text: String, offset: Int) -> AttributedString {
+        var output = value
+        for (range, mark) in marks {
+            let part = NSIntersectionRange(range, NSRange(location: offset, length: text.utf16.count))
+            guard part.length > 0, let local = Range(NSRange(location: part.location - offset, length: part.length), in: output) else { continue }
+            switch mark.style {
+            case .highlight: output[local].backgroundColor = mark.markTint.opacity(0.32)
+            case .underline: output[local].underlineStyle = Text.LineStyle(pattern: .solid, color: mark.markTint)
+            case .wavy: output[local].underlineStyle = Text.LineStyle(pattern: .dot, color: mark.markTint)
+            case .noteOnly: break
+            }
+        }
+        return output
+    }
+}
+
+private struct ScrollPassageKey: EnvironmentKey {
+    static let defaultValue = ScrollPassageMarks()
+}
+
+extension EnvironmentValues {
+    var scrollPassageMarks: ScrollPassageMarks {
+        get { self[ScrollPassageKey.self] }
+        set { self[ScrollPassageKey.self] = newValue }
     }
 }

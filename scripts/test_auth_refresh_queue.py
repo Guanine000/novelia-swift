@@ -27,7 +27,8 @@ claims = method((core / 'Infrastructure/API/NoveliaAPISessionAndDTOs.swift').rea
 stores = source[:source.index('@MainActor\nstruct AuthSessionRefresher')]
 error = source[source.index('private enum AccountAuthError'):]
 signals = (root / 'Tests/NoveliaIOSCoreTests/Fixtures/ControlledRequest.swift').read_text()
-code = (gate + signals + (core / 'Domain/SessionTokenStore.swift').read_text()
+account_claims = method((core / 'Domain/Novel.swift').read_text(), 'public struct NoveliaAccountClaims:')
+code = (gate + signals + account_claims + (core / 'Domain/SessionTokenStore.swift').read_text()
         + (core / 'Infrastructure/API/APIConfiguration.swift').read_text() + contract
         + 'enum NoveliaSessionRenewal {\n' + claims + '}\n' + stores + error) + r'''
 struct ShareableLogger {
@@ -49,7 +50,7 @@ final class MemoryTokens: SessionTokenStore, @unchecked Sendable {
  func clear() { clears += 1; token = nil }
 }
 func jwt(_ subject: String, revision: Int = 0) -> String {
- let payload = try! JSONSerialization.data(withJSONObject: ["sub": subject, "exp": 4_000_000_000, "revision": revision])
+ let payload = try! JSONSerialization.data(withJSONObject: ["sub": subject, "exp": 4_000_000_000, "revision": revision, "role": revision > 2 ? "trusted" : "member", "crat": 1700000000])
  let encoded = payload.base64EncodedString().replacingOccurrences(of: "+", with: "-")
   .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
  return "e30.\(encoded).sig"
@@ -109,10 +110,12 @@ func jwt(_ subject: String, revision: Int = 0) -> String {
   precondition(server.maxActive == 1, "refreshes sharing one cookie never overlap")
   precondition(account.username == "alice" && forum.username == "alice" && tokens.clears == 0)
 
+  precondition(account.novelClaims?.role == "member")
   guard let original = account.sessionIdentity, let boardID = forum.sessionIdentity else { fatalError() }
   precondition(account.matchesSession(original) && forum.matchesSession(boardID))
   precondition(!account.matchesSession(boardID) && !forum.matchesSession(original))
   let restored = AccountAuthStore(tokenStore: tokens, refreshQueue: queue, cookieStore: cookies)
+  precondition(restored.novelClaims == account.novelClaims)
   precondition(restored.username == "alice" && restored.sessionIdentity != original)
 
   // 同一会话重复调用：等待进行中的续期，只发一次请求。
@@ -128,6 +131,7 @@ func jwt(_ subject: String, revision: Int = 0) -> String {
   let a = await first
   precondition(a && b && server.requests.count == before + 1, "a caller during renewal waits for the same result")
   precondition(!account.isRefreshing && account.matchesSession(original) && tokens.read() != oldToken)
+  precondition(account.novelClaims?.role == "trusted")
   let boardRenewed = await forum.refreshSession()
   precondition(boardRenewed && forum.matchesSession(boardID))
   // 相同用户名也不能绕过凭据所属账号检查。
@@ -157,13 +161,14 @@ func jwt(_ subject: String, revision: Int = 0) -> String {
   server.subject = "bob"
   let switched = await account.refreshSession()
   precondition(switched && account.username == "bob" && account.sessionIdentity != reentered)
+  precondition(account.novelClaims?.username == "bob")
   let bob = account.sessionIdentity
 
   // 认证服务拒绝（401）时清除会话。
   server.rejectNext = true
   let rejected = await account.refreshSession()
   precondition(!rejected && account.username == nil && account.errorMessage != nil, "401 clears the session")
-  precondition(account.sessionIdentity == nil)
+  precondition(account.sessionIdentity == nil && account.novelClaims == nil)
   let retry = await account.refreshSession()
   precondition(retry && account.username == "bob" && account.sessionIdentity != bob)
   forum.logout()
@@ -186,7 +191,7 @@ func jwt(_ subject: String, revision: Int = 0) -> String {
   account.logout()
   inFlight.release()
   let accepted = await delayed.value
-  precondition(!accepted && tokens.read() == nil && account.sessionIdentity == nil)
+  precondition(!accepted && tokens.read() == nil && account.sessionIdentity == nil && account.novelClaims == nil)
   print("Auth refresh queue passed: identity across rotation, re-login, account switch and delayed response; novel/forum renewals serialize on the rotating cookie, concurrent callers share one renewal, logout discards queued renewal, 401 clears the session")
  }
 }

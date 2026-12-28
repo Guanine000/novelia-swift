@@ -21,42 +21,47 @@ extension ReadiumEPUBReaderModel {
             let index = self.navigationIndex?.resourceIndex(for: visible.href) ?? self.currentPageRange?.chapter ?? 0
             if !cloud { return (self.speechAnchor, visible) }
             guard let source = try? await self.chapterPlainText(index),
-                  let root = navigator.view,
-                  let (web, _) = Self.visibleWebView(containing: CGPoint(x: root.bounds.midX, y: root.bounds.midY), in: root) else { return nil }
-            let script = """
-            (() => {
-              const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-              let node, prefix = 0;
-              const visible = r => r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
-              while ((node = walker.nextNode())) {
-                if (node.parentElement.closest('script,style')) continue;
-                const text = node.data;
-                const range = document.createRange(); range.selectNodeContents(node);
-                if (text.trim() && Array.from(range.getClientRects()).some(visible)) {
-                  let lo = 0, hi = text.length - 1;
-                  while (lo < hi) {
-                    const mid = Math.floor((lo + hi) / 2);
-                    range.setStart(node, 0); range.setEnd(node, mid + 1);
-                    if (Array.from(range.getClientRects()).some(visible)) hi = mid; else lo = mid + 1;
-                  }
-                  if (lo > 0 && text.charCodeAt(lo) >= 0xDC00 && text.charCodeAt(lo) <= 0xDFFF) lo--;
-                  let end = Math.min(text.length, lo + 80);
-                  if (end < text.length && text.charCodeAt(end) >= 0xDC00 && text.charCodeAt(end) <= 0xDFFF) end--;
-                  return { offset: prefix + text.slice(0, lo).replace(/\\s/g, '').length, quote: text.slice(lo, end) };
-                }
-                prefix += text.replace(/\\s/g, '').length;
-              }
-              return null;
-            })()
-            """
-            let result: [String: Any]? = await withCheckedContinuation { continuation in
-                web.evaluateJavaScript(script) { value, _ in continuation.resume(returning: value as? [String: Any]) }
-            }
-            guard let result, let offset = result["offset"] as? Int, let quote = result["quote"] as? String,
-                  let sourceOffset = SpeechText.sourceOffset(visibleNonWhitespaceOffset: offset, quote: quote, in: source) else { return nil }
+                  let sourceOffset = await self.visibleSourceOffset(in: source, navigator: navigator) else { return nil }
             return (SpeechAnchor(chapterIndex: index, progression: 0, chapterUTF16Length: source.utf16.count,
                                  startIndexHint: nil, sourceUTF16Offset: sourceOffset, startsAtVisibleOffset: true), nil)
         }
+    }
+
+    /// 朗读和问答共用页首字符定位。问答无法核对页首时整段排除当前资源。
+    func visibleSourceOffset(in source: String, navigator: EPUBNavigatorViewController) async -> Int? {
+        guard let root = navigator.view,
+              let (web, _) = Self.visibleWebView(containing: CGPoint(x: root.bounds.midX, y: root.bounds.midY), in: root) else { return nil }
+        let script = """
+        (() => {
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let node, prefix = 0;
+          const visible = r => r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
+          while ((node = walker.nextNode())) {
+            if (node.parentElement.closest('script,style')) continue;
+            const text = node.data;
+            const range = document.createRange(); range.selectNodeContents(node);
+            if (text.trim() && Array.from(range.getClientRects()).some(visible)) {
+              let lo = 0, hi = text.length - 1;
+              while (lo < hi) {
+                const mid = Math.floor((lo + hi) / 2);
+                range.setStart(node, 0); range.setEnd(node, mid + 1);
+                if (Array.from(range.getClientRects()).some(visible)) hi = mid; else lo = mid + 1;
+              }
+              if (lo > 0 && text.charCodeAt(lo) >= 0xDC00 && text.charCodeAt(lo) <= 0xDFFF) lo--;
+              let end = Math.min(text.length, lo + 80);
+              if (end < text.length && text.charCodeAt(end) >= 0xDC00 && text.charCodeAt(end) <= 0xDFFF) end--;
+              return { offset: prefix + text.slice(0, lo).replace(/\\s/g, '').length, quote: text.slice(lo, end) };
+            }
+            prefix += text.replace(/\\s/g, '').length;
+          }
+          return null;
+        })()
+        """
+        let result: [String: Any]? = await withCheckedContinuation { continuation in
+            web.evaluateJavaScript(script) { value, _ in continuation.resume(returning: value as? [String: Any]) }
+        }
+        guard let result, let offset = result["offset"] as? Int, let quote = result["quote"] as? String else { return nil }
+        return SpeechText.sourceOffset(visibleNonWhitespaceOffset: offset, quote: quote, in: source)
     }
 
     func startSpeech(selection: Selection) {
@@ -315,7 +320,7 @@ extension ReadiumEPUBReaderModel {
             cause = pending.cause
         }
         pendingLocationCause = nil
-        let kind = textBook == nil ? "epub" : (textBook?.bookmarkKey == nil ? "online" : "txt")
+        let kind = textBook == nil ? "epub" : (textBook?.onlineNovel != nil ? "online" : "txt")
         func resource(_ locator: Locator?) -> Int { locator.flatMap { navigationIndex?.resourceIndex(for: $0.href) } ?? -1 }
         func permille(_ value: Double?) -> Int { value.map { Int((min(max($0, 0), 1) * 1000).rounded()) } ?? -1 }
         let toResource = resource(current), toFraction = current.locations.progression ?? 0

@@ -190,14 +190,23 @@ struct ReaderBookmarksSearchSheet: View {
 }
 
 /// 在线书签沿用原有章节 ID，目录重排后仍能跳回对应章节。
+extension Novel {
+    var passageKey: String { "online:" + id }
+
+    func passageChapter(_ index: Int) -> String? {
+        chapters.indices.contains(index) ? chapters[index].id : nil
+    }
+}
+
 struct OnlineBookmarkList: View {
     let novel: Novel
-    let jump: (Int) -> Void
+    let jump: (ReaderPassage) -> Void
+    @EnvironmentObject private var settings: ReaderSettings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         CompatNavigationStack {
-            OnlineBookmarksDrawerPane(novel: novel, palette: ReaderPaperPalette(isDark: false)) { index in
+            OnlineBookmarksDrawerPane(novel: novel, palette: ReaderPaperPalette(isDark: false), store: settings.bookmarks) { index in
                 jump(index)
                 dismiss()
             }
@@ -207,14 +216,17 @@ struct OnlineBookmarkList: View {
     }
 }
 
-/// 统一阅读抽屉内的在线章节书签页：纸面卡片样式，沿用原有章节 ID 存储。
+/// 统一阅读抽屉内的在线章节书签页：纸面卡片样式，同时保留旧章节书签和带引文的段落书签。
 struct OnlineBookmarksDrawerPane: View {
     let novel: Novel
     let palette: ReaderPaperPalette
-    let onJump: (Int) -> Void
+    let onJump: (ReaderPassage) -> Void
+    @ObservedObject var store: ReaderBookmarkStore
+    @State private var errorMessage: String?
     @AppStorage private var json: String
 
-    init(novel: Novel, palette: ReaderPaperPalette, onJump: @escaping (Int) -> Void) {
+    init(novel: Novel, palette: ReaderPaperPalette, store: ReaderBookmarkStore, onJump: @escaping (ReaderPassage) -> Void) {
+        self.store = store
         self.novel = novel
         self.palette = palette
         self.onJump = onJump
@@ -224,8 +236,9 @@ struct OnlineBookmarksDrawerPane: View {
     var body: some View {
         let ids = (try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []
         let indices = novel.chapters.indices.filter { ids.contains(novel.chapters[$0].id) }
+        let marks = store.bookmarks(for: novel.passageKey)
         List {
-            if indices.isEmpty {
+            if indices.isEmpty && marks.isEmpty {
                 CompatUnavailable("还没有书签", systemImage: "bookmark",
                                   description: Text("分页时下拉正文，滚动时在章首下拉，即可添加书签。"))
                     .frame(maxWidth: .infinity)
@@ -234,7 +247,7 @@ struct OnlineBookmarksDrawerPane: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             } else {
-                Text("下拉正文或章首即可新增书签 · 左滑删除")
+                Text("下拉添加书签，选段可定位到段落 · 左滑删除")
                     .font(.caption)
                     .foregroundStyle(palette.muted)
                     .padding(.horizontal, 16)
@@ -244,10 +257,35 @@ struct OnlineBookmarksDrawerPane: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
 
+                ForEach(marks) { mark in
+                    let index = novel.chapters.firstIndex { $0.id == mark.chapterID }
+                    Button {
+                        guard let index else { errorMessage = "当前目录中找不到原章节，已保留书签快照。"; return }
+                        onJump(ReaderPassage(chapter: index, bookmark: mark))
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(index.map { novel.chapters[$0].title } ?? mark.chapterTitle ?? "章节不可用")
+                                    .font(.callout.weight(.semibold)).foregroundStyle(palette.brandGreen)
+                                Spacer()
+                                Text(FractionText.percent(mark.chapterProgression)).font(.caption.monospacedDigit())
+                            }
+                            if !mark.snippet.isEmpty { Text(mark.snippet).font(.subheadline).lineLimit(3) }
+                        }
+                        .multilineTextAlignment(.leading).padding(12)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: NoveliaStyle.radiusMedium))
+                    }
+                    .buttonStyle(.plain).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            do { try store.remove(mark.id) } catch { errorMessage = error.localizedDescription }
+                        }
+                    }
+                }
                 ForEach(indices, id: \.self) { index in
                     let chapter = novel.chapters[index]
                     Button {
-                        onJump(index)
+                        onJump(ReaderPassage(chapter: index, bookmark: nil))
                     } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -290,6 +328,9 @@ struct OnlineBookmarksDrawerPane: View {
         .listStyle(.plain)
         .compatScrollContentBackgroundHidden()
         .background(palette.paper)
+        .alert("书签", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好") { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
     }
 }
 
@@ -411,7 +452,6 @@ struct ReaderPullBookmark: ViewModifier {
     }
 
     @EnvironmentObject private var settings: ReaderSettings
-    var online: Novel? = nil
     var key: String?
     var page: (chapter: Int, range: Range<Double>)?
     var title: String?
@@ -432,7 +472,6 @@ struct ReaderPullBookmark: ViewModifier {
     @State private var pullTarget: BookmarkTarget?
     @State private var pullOffset: CGFloat = 0
     @State private var crossedThreshold = false
-    @State private var defaultsRevision = 0
     @State private var bookmarksRevision = 0
 
     /// 下拉开始瞬间解析目标页：优先实时页，其次传入的 `page` / `chapterID`。
@@ -448,14 +487,6 @@ struct ReaderPullBookmark: ViewModifier {
 
     private var currentPageHasBookmark: Bool {
         guard let target = activeTarget else { return false }
-        if let online {
-            _ = defaultsRevision
-            guard online.chapters.indices.contains(target.chapter) else { return false }
-            let name = SettingsKey.bookmarks(novelID: online.id)
-            let json = settings.defaults.string(forKey: name) ?? "[]"
-            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
-            return ids.contains(online.chapters[target.chapter].id)
-        }
         _ = bookmarksRevision
         guard let key = target.key ?? key else { return false }
         return settings.bookmarks.hasBookmark(for: key, chapter: target.chapter, chapterID: target.chapterID, in: target.range)
@@ -510,8 +541,6 @@ struct ReaderPullBookmark: ViewModifier {
                 if showsRibbon {
                     ReaderBookmarkRibbonOverlay(
                         store: settings.bookmarks,
-                        defaults: settings.defaults,
-                        online: online,
                         key: key,
                         page: activeTarget.map { (chapter: $0.chapter, range: $0.range) },
                         chapterID: activeTarget?.chapterID,
@@ -549,9 +578,6 @@ struct ReaderPullBookmark: ViewModifier {
                         }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: settings.defaults)) { _ in
-                if online != nil { defaultsRevision &+= 1 }
-            }
             .onReceive(settings.bookmarks.objectWillChange) { _ in
                 bookmarksRevision &+= 1
             }
@@ -559,22 +585,6 @@ struct ReaderPullBookmark: ViewModifier {
 
     private func toggle(_ raw: BookmarkTarget) {
         let point = (chapter: raw.chapter, range: raw.range)
-        if let online {
-            guard online.chapters.indices.contains(point.chapter) else { return }
-            let name = SettingsKey.bookmarks(novelID: online.id)
-            let json = settings.defaults.string(forKey: name) ?? "[]"
-            guard var ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { message = "书签读取失败"; return }
-            let chapterKey = online.chapters[point.chapter].id
-            let removed = ids.remove(chapterKey) != nil
-            if !removed { ids.insert(chapterKey) }
-            guard let data = try? JSONEncoder().encode(ids.sorted()) else {
-                message = removed ? "书签删除失败" : "书签保存失败"
-                return
-            }
-            settings.defaults.set(String(decoding: data, as: UTF8.self), forKey: name)
-            message = removed ? "已删除书签" : "已添加书签"
-            return
-        }
         guard let key = raw.key ?? key else { return }
         let existing = settings.bookmarks.matchingBookmarks(for: key, chapter: point.chapter, chapterID: raw.chapterID, in: point.range)
         if !existing.isEmpty {
@@ -639,27 +649,16 @@ private struct ReaderBookmarkRibbonShape: Shape {
     }
 }
 
-/// 独立观察本地 `ReaderBookmarkStore` 与在线小说 `UserDefaults`，让增删/同步后右上角丝带即时显隐。
+/// 独立观察 `ReaderBookmarkStore`，让增删/同步后右上角丝带即时显隐。
 private struct ReaderBookmarkRibbonOverlay: View {
     @ObservedObject var store: ReaderBookmarkStore
-    let defaults: UserDefaults
-    let online: Novel?
     let key: String?
     let page: (chapter: Int, range: Range<Double>)?
     let chapterID: String?
     let chromeVisible: Bool
-    @State private var defaultsRevision = 0
 
     private var isBookmarked: Bool {
         guard let page else { return false }
-        if let online {
-            _ = defaultsRevision
-            guard online.chapters.indices.contains(page.chapter) else { return false }
-            let name = SettingsKey.bookmarks(novelID: online.id)
-            let json = defaults.string(forKey: name) ?? "[]"
-            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
-            return ids.contains(online.chapters[page.chapter].id)
-        }
         guard let key else { return false }
         return store.hasBookmark(for: key, chapter: page.chapter, chapterID: chapterID, in: page.range)
     }
@@ -682,9 +681,7 @@ private struct ReaderBookmarkRibbonOverlay: View {
         }
         .animation(.easeInOut(duration: 0.18), value: chromeVisible)
         .allowsHitTesting(false)
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)) { _ in
-            if online != nil { defaultsRevision &+= 1 }
-        }
+
     }
 }
 

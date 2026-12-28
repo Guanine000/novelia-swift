@@ -26,6 +26,127 @@ final class ReaderAnnotationTests: XCTestCase {
         )
     }
 
+    func testFreeNotesStayOutOfSelectionsAndRoundTripThroughSync() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let book = try store.prepareNote(bookKey: "epub:a")
+        XCTAssertThrowsError(try store.commit(book, color: .yellow, note: "  \n"))
+        let whole = try store.commit(book, color: .yellow, note: "读后感")
+        let draft = try store.prepareNote(bookKey: "epub:a", chapter: 0, chapterID: "abc", title: "序章")
+        let section = try store.commit(draft, color: .yellow, note: "伏笔")
+        let other = try store.prepareNote(bookKey: "epub:a", chapter: 0, chapterID: "abc", title: "序章")
+        let last = try store.commit(other, color: .yellow, note: "第二条")
+        XCTAssertTrue(store.annotations(for: "epub:a", chapter: 0).isEmpty)
+        XCTAssertNil(ReaderAnnotationResolver.resolve(section, in: "正文"))
+        XCTAssertFalse(ReaderAnnotation.overlaps(section, annotation()))
+        XCTAssertFalse(book.value.isValidSyncRecord)
+        try store.toggleFavorite(section)
+        let restored = ReaderAnnotationStore(directory: directory)
+        let all = restored.annotations(for: "epub:a")
+        XCTAssertEqual(all.count, 3)
+        XCTAssertEqual(all.first, whole)
+        let hits = LibraryGlobalSearch.searchAnnotations(query: "读后感", annotations: all,
+                                                          bookTitlesByKey: ["epub:a": "测试"])
+        XCTAssertEqual(hits.first?.noteScope, .book)
+        XCTAssertEqual(hits.first?.note, whole.note)
+        XCTAssertEqual(restored.annotation(id: section.id)?.chapterID, "abc")
+        XCTAssertEqual(AnnotationQuery(kind: .chapter, keyword: "伏", favoritesOnly: true).results(in: all).map(\.id), [section.id])
+        XCTAssertEqual(AnnotationQuery(kind: .book).results(in: all), [whole])
+        XCTAssertTrue(AnnotationQuery(kind: .excerpt).results(in: all).isEmpty)
+        XCTAssertTrue(AnnotationQuery(ink: "yellow").results(in: all).isEmpty)
+        let text = AnnotationQuery.markdown(all, book: "测试") { _ in "第一章" }
+        XCTAssertTrue(text.contains("## 整书笔记\n\n读后感"))
+        XCTAssertTrue(text.contains("## 序章\n\n**章节笔记**"))
+        XCTAssertFalse(text.contains("> "))
+        let remote = ReaderAnnotationStore()
+        try remote.applySynced(ReaderAnnotation.mergedSync([:], restored.records))
+        XCTAssertEqual(remote.annotations(for: "epub:a"), all)
+        try remote.removeUnchanged(last)
+        try restored.applySynced(remote.records)
+        XCTAssertNil(restored.annotation(id: last.id))
+        XCTAssertEqual(restored.annotation(id: whole.id), whole)
+    }
+
+    func testFreeNoteDraftIdentityIsIndependentOfChapterAndSelection() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let one = try store.prepareNote(bookKey: "txt:a", chapter: 3, title: "旧章名")
+        let two = try store.prepareNote(bookKey: "txt:a", chapter: 3)
+        try store.drafts.save(one, note: "草稿一", color: .yellow)
+        XCTAssertNil(store.drafts.matching(two))
+        try store.drafts.save(two, note: "草稿二", color: .yellow)
+        let next = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(next.drafts.all(for: "txt:a").count, 2)
+        XCTAssertEqual(next.drafts.matching(one)?.target.value.sectionTitle, "旧章名")
+        XCTAssertEqual(next.drafts.matching(two)?.note, "草稿二")
+        XCTAssertTrue(next.annotations(for: "txt:a").isEmpty)
+        let item = try next.commit(one, color: .yellow, note: "定稿")
+        let edit = ReaderAnnotationStore.Draft(editing: item)
+        let updated = try next.commit(edit, color: .yellow, note: "修订")
+        XCTAssertEqual(updated.noteScope, .chapter)
+        XCTAssertEqual(updated.chapterIndex, 3)
+        XCTAssertThrowsError(try next.commit(edit, color: .yellow, note: "过期"))
+    }
+
+    func testBookQueryCombinesFiltersAndExportsOnlyVisibleRows() throws {
+        var first = annotation(start: 0, quote: "海边\n清晨", updated: 30)
+        first.note = "Blue 沙滩"
+        first.favorite = true
+        first.markStyle = .wavy
+        first.customColorHex = "aabbcc"
+        var second = annotation(start: 10, quote: "海边日记", updated: 10)
+        second.note = "  \n"
+        let third = annotation(start: 20, quote: "其他", updated: 20)
+        let deleted = annotation(start: 30, quote: "海边已删除", deleted: true)
+        let items = [first, second, third, deleted]
+        var query = AnnotationQuery(keyword: " 海边 ")
+        XCTAssertEqual(query.results(in: items), [first, second])
+        query.order = .oldest
+        XCTAssertEqual(query.results(in: items), [second, first])
+        query.order = .newest
+        XCTAssertEqual(query.results(in: items), [first, second])
+        query.notes = .withoutNote
+        XCTAssertEqual(query.results(in: items), [second])
+        query.keyword = "blue"
+        query.notes = .withNote
+        query.ink = "#AABBCC"
+        query.style = .wavy
+        query.favoritesOnly = true
+        let visible = query.results(in: items)
+        XCTAssertEqual(visible, [first])
+        let markdown = AnnotationQuery.markdown(visible, book: "测试书") { _ in "序章" }
+        XCTAssertTrue(markdown.contains("## 序章\n\n> 海边\n> 清晨\n\nBlue 沙滩"))
+        XCTAssertFalse(markdown.contains("日记"))
+        query.ink = "yellow"
+        XCTAssertTrue(query.results(in: items).isEmpty)
+        query.ink = nil
+        query.style = .highlight
+        XCTAssertTrue(query.results(in: items).isEmpty)
+    }
+
+    func testFavoriteSurvivesDraftAndSyncWithoutChangingNoteOrPreferences() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let old = annotation()
+        XCTAssertNil((try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])?["favorite"])
+        try store.applySynced([old.id.uuidString: old])
+        let draft = ReaderAnnotationStore.Draft(editing: old)
+        try store.toggleFavorite(old)
+        let reopened = ReaderAnnotationStore(directory: directory)
+        let saved = try XCTUnwrap(reopened.annotation(id: old.id))
+        XCTAssertTrue(saved.isFavorite)
+        XCTAssertTrue(ReaderAnnotation.mergedSync([old.id.uuidString: old], reopened.records)[old.id.uuidString]?.isFavorite == true)
+        XCTAssertThrowsError(try reopened.toggleFavorite(old))
+        try reopened.toggleFavorite(saved)
+        let unstarred = try XCTUnwrap(reopened.annotation(id: old.id))
+        let resumed = try reopened.commit(draft, color: old.color, note: old.note)
+        XCTAssertEqual(resumed, unstarred)
+        try reopened.toggleFavorite(unstarred)
+        let edited = try reopened.commit(draft, color: old.color, note: "继续写")
+        XCTAssertTrue(edited.isFavorite)
+        try reopened.toggleFavorite(edited)
+        XCTAssertThrowsError(try reopened.commit(draft, color: old.color, note: "不能覆盖"))
+        XCTAssertEqual(reopened.annotation(id: old.id)?.note, "继续写")
+        XCTAssertFalse(try XCTUnwrap(reopened.annotation(id: old.id)).isFavorite)
+    }
+
     func testAddUsesContextAndReplacesOverlaps() throws {
         let text = "第一段内容。第二段内容。"
         let store = ReaderAnnotationStore()

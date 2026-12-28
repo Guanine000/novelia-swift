@@ -34,14 +34,36 @@ def file_lock(path):
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+# 版本化框架的五个入口必须保留相对链接。真实内容由 Versions/A 中的文件独立参与摘要。
+ECH_FRAMEWORK = Path("Vendor/NoveliaECH/NoveliaECH.xcframework/ios-arm64_x86_64-maccatalyst/NoveliaECH.framework")
+ECH_LINKS = {ECH_FRAMEWORK / item: "Versions/Current/" + item
+             for item in ("Headers", "Modules", "NoveliaECH", "Resources")}
+ECH_LINKS[ECH_FRAMEWORK / "Versions/Current"] = "A"
+
+
+def source_hash(root, name):
+    path = root / name
+    expected = ECH_LINKS.get(Path(name))
+    if path.is_symlink() or expected is not None:
+        if not expected or not path.is_symlink() or os.readlink(path) != expected:
+            raise RuntimeError(f"Source symlink requires review: {name}")
+        # 禁止通过中间目录的其他链接逃出框架，拒绝失效入口。
+        target = root / ECH_FRAMEWORK / "Versions/A"
+        if expected != "A":
+            target = target / path.name
+        if path.resolve(strict=True) != target or target.is_symlink():
+            raise RuntimeError(f"Unexpected framework target: {name}")
+        return "link:" + expected
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def source_digest(root):
     names = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=root).decode().split('\0')
     files = {}
     for name in sorted(set(filter(None, names))):
         path = root / name
-        if path.is_symlink():
-            raise RuntimeError(f'Source symlink requires review: {name}')
-        files[name] = [hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o777] if path.is_file() else None
+        files[name] = ([source_hash(root, name), path.lstat().st_mode & 0o777]
+                       if path.is_symlink() or path.is_file() or Path(name) in ECH_LINKS else None)
     return digest(files)
 
 

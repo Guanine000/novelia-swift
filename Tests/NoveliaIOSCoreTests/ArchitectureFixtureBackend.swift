@@ -88,6 +88,9 @@ actor ArchitectureFixtureBackend: NovelCatalogService, NovelContentService, Wenk
     }
     func searchWenku(query: String, page: Int, pageSize: Int, level: Int) async throws -> WenkuNovelPage {
         try mark("searchWenku")
+        if level != 0 {
+            return WenkuNovelPage(novels: [.init(id: "wenku-one", title: "文库分级样本 \(level) · \(query)")], pageCount: 1)
+        }
         var books = [WenkuNovelOutline(id: "wenku-one", title: "架构验证文库", favored: wenkuFavorite ? "folder" : nil)]
         if query.isEmpty { books.append(WenkuNovelOutline(id: "wenku-gallery", title: "独立出版目录样本")) }
         return WenkuNovelPage(novels: books, pageCount: 1)

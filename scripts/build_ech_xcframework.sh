@@ -19,7 +19,7 @@ echo "==> Running Go unit tests in $ECH_DIR"
     go test github.com/inqadh/jissr-bypass
 )
 
-echo "==> Building NoveliaECH.xcframework (iOS 15.0+ device & simulator)"
+echo "==> Building NoveliaECH.xcframework (iOS 15.0+ device, simulator & Mac Catalyst)"
 rm -rf "$OUT"
 (
     # 在无开发者主目录路径的临时工作区中构建，配合 -trimpath 避免将本机路径写入二进制。
@@ -37,7 +37,7 @@ rm -rf "$OUT"
     export CGO_CFLAGS="-ffile-prefix-map=$WORK_DIR=."
     gomobile bind \
         -trimpath \
-        -target=ios,iossimulator \
+        -target=ios,iossimulator,maccatalyst \
         -iosversion=15.0 \
         -ldflags="-s -w" \
         -o "$OUT" \

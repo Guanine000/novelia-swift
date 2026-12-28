@@ -144,14 +144,18 @@ extension View {
         }
     }
 
-    /// 系统翻译面板（iOS 17.4+）；更早系统为无操作，菜单项由调用方按可用性隐藏。
+    /// 系统翻译面板（iOS 17.4+，Mac Catalyst 不可用）；更早系统或 Catalyst 为无操作，菜单项由调用方按可用性隐藏。
     @ViewBuilder
     func compatTranslationPresentation(isPresented: Binding<Bool>, text: String?) -> some View {
+        #if !targetEnvironment(macCatalyst)
         if #available(iOS 17.4, *), let text {
             self.translationPresentation(isPresented: isPresented, text: text)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     @ViewBuilder
@@ -794,5 +798,86 @@ struct SearchHistoryStrip: View {
                 }
             }
         }
+    }
+}
+
+/// 纯视图包装闭包：由 App 层 `RootEnvironmentModifier` 注入，避免 Shared 层引用 `AppServices`。
+/// 在 Mac Catalyst / SwiftUI 8 下，`.sheet` 的 `PresentationHostingController.init` 会早于
+/// 父环境挂载提前求值 rootView；通过本桥接在 `.sheet` 闭包内直接挂上全部根环境对象。
+struct RootEnvironmentBridge {
+    let apply: (AnyView) -> AnyView
+}
+
+private struct RootEnvironmentBridgeKey: EnvironmentKey {
+    static let defaultValue: RootEnvironmentBridge? = nil
+}
+
+extension EnvironmentValues {
+    var rootEnvironmentBridge: RootEnvironmentBridge? {
+        get { self[RootEnvironmentBridgeKey.self] }
+        set { self[RootEnvironmentBridgeKey.self] = newValue }
+    }
+}
+
+extension View {
+    func compatSheet<Content: View>(
+        isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        modifier(CompatSheetBoolModifier(isPresented: isPresented, onDismiss: onDismiss, sheetContent: content))
+    }
+
+    func compatSheet<Item: Identifiable, Content: View>(
+        item: Binding<Item?>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> Content
+    ) -> some View {
+        modifier(CompatSheetItemModifier(item: item, onDismiss: onDismiss, sheetContent: content))
+    }
+}
+
+private struct CompatSheetBoolModifier<SheetContent: View>: ViewModifier {
+    @Environment(\.rootEnvironmentBridge) private var bridge
+    @Binding var isPresented: Bool
+    let onDismiss: (() -> Void)?
+    let sheetContent: () -> SheetContent
+
+    func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        // 在 body 求值时按值捕获 bridge，绝不在 `.sheet` 闭包内重新读取 @Environment。
+        let envBridge = bridge
+        return content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+            if let envBridge {
+                envBridge.apply(AnyView(sheetContent()))
+            } else {
+                sheetContent()
+            }
+        }
+        #else
+        return content.sheet(isPresented: $isPresented, onDismiss: onDismiss, content: sheetContent)
+        #endif
+    }
+}
+
+private struct CompatSheetItemModifier<Item: Identifiable, SheetContent: View>: ViewModifier {
+    @Environment(\.rootEnvironmentBridge) private var bridge
+    @Binding var item: Item?
+    let onDismiss: (() -> Void)?
+    let sheetContent: (Item) -> SheetContent
+
+    func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        let envBridge = bridge
+        return content.sheet(item: $item, onDismiss: onDismiss) { value in
+            if let envBridge {
+                envBridge.apply(AnyView(sheetContent(value)))
+            } else {
+                sheetContent(value)
+            }
+        }
+        #else
+        return content.sheet(item: $item, onDismiss: onDismiss, content: sheetContent)
+        #endif
     }
 }

@@ -126,7 +126,7 @@ struct LibraryCompletionCardPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $session.isShowingCompletionCard) {
+            .compatSheet(isPresented: $session.isShowingCompletionCard) {
                 LibraryCompletionCardContainer(
                     book: book,
                     allowsMarkAsRead: true,

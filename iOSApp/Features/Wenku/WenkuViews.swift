@@ -4,6 +4,21 @@ import SwiftUI
 private struct WenkuTaskKey: Equatable {
     let value: String
     let session: AccountSessionIdentity?
+    var level: WenkuCatalogLevel = .all
+}
+
+private extension WenkuCatalogLevel {
+    var title: String {
+        switch self {
+        case .all: "全部小说"
+        case .lightNovel: "轻小说"
+        case .lightLiterature: "轻文学"
+        case .literature: "文学"
+        case .nonfiction: "非小说"
+        case .adultMale: "R18男性向"
+        case .adultFemale: "R18女性向"
+        }
+    }
 }
 
 struct WenkuView: View {
@@ -11,6 +26,28 @@ struct WenkuView: View {
     @EnvironmentObject private var localLibrary: WenkuLocalLibraryStore
     @EnvironmentObject private var store: WenkuStore
     @State private var query = ""
+    @State private var selectedLevel = WenkuCatalogLevel.all
+    private var levels: [WenkuCatalogLevel] { WenkuCatalogLevel.available(to: auth.novelClaims) }
+    private var level: WenkuCatalogLevel { levels.contains(selectedLevel) ? selectedLevel : .all }
+
+    private var levelMenu: some View {
+        Menu {
+            Picker("文库分级", selection: $selectedLevel) {
+                ForEach(levels, id: \.self) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+        } label: {
+            Label(level == .all ? "筛选" : level.title,
+                  systemImage: level == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                .font(.subheadline).lineLimit(1).minimumScaleFactor(0.85).frame(minHeight: 44)
+        }
+        .tint(NoveliaStyle.brandGreen)
+        .accessibilityLabel("文库分级")
+        .accessibilityValue(level.title)
+        .accessibilityIdentifier("wenku-level")
+    }
+
     @FocusState private var searchFocused: Bool
     @StateObject private var searchHistory = SearchHistoryStore(scope: .discoverWenku)
     /// 嵌入“发现”页时不设置自己的导航标题。
@@ -78,11 +115,11 @@ struct WenkuView: View {
                 }
                 .buttonStyle(.plain)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                levelMenu
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.top, 2)
             WenkuNovelList(novels: store.novels, loading: store.isLoading, error: store.errorMessage,
                            filtersBlocked: true,
                            pager: .init(page: store.page, pageCount: store.pageCount) { target in
@@ -96,10 +133,17 @@ struct WenkuView: View {
         .task {
             await localLibrary.refreshMissingMetadata()
         }
-        .task(id: WenkuTaskKey(value: query, session: auth.sessionIdentity)) {
-            guard !store.hasLoaded(query) else { return }
-            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
-            await store.search(query)
+        .onValueChange(of: levels) { _, options in
+            if !options.contains(selectedLevel) { selectedLevel = .all }
+        }
+        .onValueChange(of: auth.sessionIdentity) { _, _ in selectedLevel = .all }
+        .task(id: WenkuTaskKey(value: query, session: auth.sessionIdentity, level: level)) {
+            guard !store.hasLoaded(query, level: level) else { return }
+            if searchFocused {
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            await store.search(query, level: level)
         }
     }
 }
@@ -157,7 +201,7 @@ struct WenkuFavoritesView: View {
                 }
             }
         }
-        .sheet(isPresented: $showsFolders) {
+        .compatSheet(isPresented: $showsFolders) {
             CloudFolderEditor(folders: store.folders,
                               create: { try await store.createFolder(title: $0) },
                               rename: { try await store.renameFolder(id: $0, title: $1) },
@@ -468,7 +512,7 @@ struct WenkuDetailView: View {
         .fullScreenCover(item: $gallery) { item in
             VolumeArtViewer(covers: item.covers)
         }
-        .sheet(item: $downloadRequest) { request in
+        .compatSheet(item: $downloadRequest) { request in
             WenkuDownloadSheet(
                 detail: request.detail,
                 volume: request.volume,

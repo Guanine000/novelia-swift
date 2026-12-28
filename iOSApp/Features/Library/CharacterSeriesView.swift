@@ -25,6 +25,7 @@ struct CharacterSeriesView: View {
     @State private var concurrency = 2
     @State private var query = ""
     @State private var ready = false
+    @State private var graphLoadID = ""
     @State private var identities: [String: String] = [:]
     @State private var boundaries: [String: Int] = [:]
     @State private var statuses: [String: String] = [:]
@@ -144,6 +145,22 @@ struct CharacterSeriesView: View {
 
             if !readOnly, !confirmed {
                 volumeOrderSection
+            }
+
+            if ready, graphLoadID == loadID, confirmed, !currentBook.isEmpty {
+                Section {
+                    if order.count == 1 || store.order(work: workID) == order {
+                        NavigationLink {
+                            CharacterGraphView(scope: .init(work: workID, volumes: order, currentBook: currentBook,
+                                currentChapter: boundaries[currentBook] ?? 0, identities: identities, readBoundaries: boundaries),
+                                books: books, store: store, world: settings.worldview)
+                        } label: {
+                            Label("人物关系图谱", systemImage: "point.3.connected.trianglepath.dotted")
+                        }.accessibilityIdentifier("character-graph")
+                    } else {
+                        Text("请先在更新人物卡中确认卷序，再查看人物关系图谱。").font(.footnote)
+                    }
+                }
             }
 
             if let scope {
@@ -376,7 +393,7 @@ struct CharacterSeriesView: View {
                 if !readOnly { EditButton().disabled(progress != nil) }
             }
         }
-        .sheet(isPresented: $showingAILog) {
+        .compatSheet(isPresented: $showingAILog) {
             CharacterAILogView(workID: workID, store: store, ai: ai,
                 canContinue: ready && confirmed && ai.isReadyForGeneration,
                 onContinue: generate)
@@ -538,10 +555,12 @@ struct CharacterSeriesView: View {
             } catch is CancellationError { return }
             catch {
                 guard loadID == snapshot, !Task.isCancelled else { return }
+                identities[key] = nil; boundaries[key] = nil
                 statuses[key] = "本轮跳过：" + error.localizedDescription
             }
         }
         guard loadID == snapshot, !Task.isCancelled else { return }
+        graphLoadID = snapshot
         ready = true
     }
     private func generate() {
@@ -799,16 +818,16 @@ private struct CharacterCardView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { updateBar }
-        .sheet(item: $editing) { fact in
+        .compatSheet(item: $editing) { fact in
             CharacterFactEditor(fact: fact) { text in try store.edit(fact: fact.id, entity: id, text: text, scope: scope) }
         }
-        .sheet(isPresented: $showingConversation) {
+        .compatSheet(isPresented: $showingConversation) {
             CharacterAILogView(workID: conversationIsDetail ? enrichmentKey : initialScope.work, store: store, ai: ai,
                 canContinue: ai.isReadyForGeneration && person != nil,
                 onContinue: { if conversationIsDetail { enrich() } else { update() } })
         }
-        .sheet(isPresented: $managingPortrait) { portraitEditor }
-        .sheet(isPresented: $addingFact) {
+        .compatSheet(isPresented: $managingPortrait) { portraitEditor }
+        .compatSheet(isPresented: $addingFact) {
             CharacterFactCreator { text, category in
                 try store.addManualFact(to: id, text: text, category: category, scope: scope)
             }
@@ -821,7 +840,7 @@ private struct CharacterCardView: View {
         } message: {
             Text("该人物卡及其全部事实会被删除，并在当前正文版本记为已否决，重新扫描不会自动恢复。")
         }
-        .sheet(isPresented: $showingPortrait) {
+        .compatSheet(isPresented: $showingPortrait) {
             NavigationView {
                 CharacterPortraitImage(store: store, id: id, scope: scope, name: person?.name ?? "", compact: false, fits: true)
                     .padding().navigationTitle("角色形象")
@@ -1418,4 +1437,163 @@ private struct CharacterCardView: View {
         .buttonStyle(.plain)
     }
     private func perform(_ action: () throws -> Void) { do { try action() } catch { self.error = error.localizedDescription } }
+}
+
+/// 只展开中心人物的一层关系，按证据逐条选择，避免多条线在窄屏上相交。
+@MainActor
+private struct CharacterGraphView: View {
+    let scope: CharacterScope
+    let books: [LibraryBook]
+    @ObservedObject var store: CharacterLexiconStore
+    @ObservedObject var world: WorldviewLexiconStore
+    @State private var focus = ""
+    @State private var selection = ""
+    @State private var editing: CharacterGraph.Link?
+
+    var body: some View {
+        let graph = CharacterGraph(scope: scope, entities: store.entities, entries: world.entries(for: scope.work))
+        List {
+            if let person = graph.people.first(where: { $0.id == focus }) ?? graph.people.first(where: { $0.id == graph.links.first?.owner }) {
+                let links = graph.adjacent(person.id)
+                let selected = links.first(where: { $0.id == selection }) ?? links.first
+                Section {
+                    Menu {
+                        ForEach(graph.people) { p in
+                            Button(p.name) { focus = p.id; selection = "" }
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: "person.circle.fill").font(.title)
+                            Text(person.name).font(.headline)
+                            Image(systemName: "chevron.down").font(.caption)
+                        }.padding(.horizontal, 18).padding(.vertical, 10)
+                            .background(NoveliaStyle.brandGreen.opacity(0.13), in: Capsule())
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.borderless).accessibilityLabel("切换中心人物，当前为" + person.name)
+                    ForEach(links) { edge in
+                        branch(edge, person: person, active: selected?.id == edge.id, last: edge.id == links.last?.id)
+                    }
+                } header: {
+                    Text("已读范围 · \(links.count) 条关系")
+                } footer: {
+                    Text("只显示各卷已读完整章节中的人物关系。点人物名切换中心，点连线旁的关系查看出处。")
+                }.listRowSeparator(.hidden)
+                if let selected { evidence(selected, person: person, graph: graph) }
+            } else {
+                Section {
+                    Label("当前进度内还没有关系", systemImage: "person.2")
+                    Text("请先阅读完整章节并更新人物卡，再到人物详情点「补充细节」。有原文引证的关系会在这里显示。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("人物关系图谱").navigationBarTitleDisplayMode(.inline)
+        .tint(NoveliaStyle.brandGreen)
+        .compatSheet(item: $editing) { edge in
+            RelationEditor(link: edge) { name, text in
+                try store.correctRelation(edge, name: name, text: text, scope: scope)
+            }
+        }
+    }
+
+    private func branch(_ edge: CharacterGraph.Link, person: VisibleCharacter, active: Bool, last: Bool) -> some View {
+        let other = edge.owner == person.id ? edge.label : edge.fact.name
+        return Button { selection = edge.id } label: {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 38)
+                    .overlay {
+                        GeometryReader { proxy in
+                            let middle = proxy.size.height / 2
+                            Path { path in
+                                path.move(to: CGPoint(x: 12, y: 0))
+                                path.addLine(to: CGPoint(x: 12, y: middle))
+                                path.addLine(to: CGPoint(x: 38, y: middle))
+                                if !last {
+                                    path.move(to: CGPoint(x: 12, y: middle))
+                                    path.addLine(to: CGPoint(x: 12, y: proxy.size.height))
+                                }
+                            }.stroke(NoveliaStyle.brandGreen.opacity(0.5), lineWidth: 1.5)
+                        }
+                    }
+                HStack {
+                    Text(other).font(.headline).lineLimit(1)
+                    Spacer()
+                    Text(edge.fact.text).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+                    if edge.fact.needsReview == true { Image(systemName: "questionmark.circle") }
+                    if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(NoveliaStyle.brandGreen) }
+                }.padding(.horizontal, 12).frame(minHeight: 44)
+                    .background(active ? NoveliaStyle.brandGreen.opacity(0.13) : Color.secondary.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.vertical, 5)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    @ViewBuilder private func evidence(_ edge: CharacterGraph.Link, person: VisibleCharacter, graph: CharacterGraph) -> some View {
+        let fact = edge.fact
+        let other = edge.owner == person.id ? edge.target : edge.owner
+        let terms = graph.mentions(edge)
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(fact.name + " → " + edge.label).font(.headline)
+                Text(verbatim: fact.text)
+                Text(verbatim: fact.quote).font(.callout).foregroundStyle(.secondary)
+                    .padding(.leading, 12).overlay(alignment: .leading) {
+                        Capsule().fill(NoveliaStyle.brandGreen).frame(width: 3)
+                    }
+                if !terms.isEmpty { Text("世界观 · " + terms.joined(separator: "、")).font(.footnote) }
+                if other == nil { Text("暂未匹配到唯一人物卡").font(.caption).foregroundStyle(.secondary) }
+            }.padding(.vertical, 6)
+            NavigationLink {
+                CharacterEvidenceView(fact: fact, scope: scope, books: books)
+            } label: {
+                Label("查看原文 · 第\((scope.volumes.firstIndex(of: fact.book) ?? 0) + 1)卷 第\(fact.chapter + 1)章", systemImage: "book")
+            }
+            if let other, let target = graph.people.first(where: { $0.id == other }) {
+                Button("以\(target.name)为中心") { focus = other; selection = edge.id }
+            }
+            Button("修正关系") { editing = edge }
+        } header: {
+            Text(fact.needsReview == true ? "关系证据 · 待确认" : (fact.manual ? "关系证据 · 手工修订" : "关系证据"))
+        }
+    }
+}
+
+private struct RelationEditor: View {
+    let link: CharacterGraph.Link
+    let save: (String?, String) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var text = ""
+    @State private var error: String?
+    @State private var removing = false
+
+    var body: some View {
+        CompatNavigationStack {
+            Form {
+                Section("原文依据") { Text(verbatim: link.fact.quote) }
+                Section("关系对象 · 使用原文中的名字") { TextField("对方姓名", text: $name) }
+                Section("关系描述") { TextEditor(text: $text).frame(minHeight: 72) }
+                if let error { Text(error).foregroundStyle(NoveliaStyle.danger) }
+                Button("解除关联", role: .destructive) { removing = true }
+            }
+            .navigationTitle("修正关系").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("保存") { apply(name) } }
+            }
+            .alert("解除这条关联？", isPresented: $removing) {
+                Button("解除关联", role: .destructive) { apply(nil) }
+                Button("取消", role: .cancel) {}
+            } message: { Text("原有描述和引文将保留在人物卡的经历中。") }
+            .onAppear { name = link.fact.relatedName ?? ""; text = link.fact.text }
+        }
+    }
+
+    private func apply(_ target: String?) {
+        do { try save(target, text); dismiss() }
+        catch { self.error = error.localizedDescription }
+    }
 }

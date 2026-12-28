@@ -37,7 +37,10 @@ extension AppServices {
             try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let sentence = ProcessInfo.processInfo.arguments.contains("-architectureCharacterPortrait")
                 ? "林舟是港口调查员，沉着寡言，重视承诺。\n林舟在寻找失踪的妹妹林澈，始终没有放弃。\n林舟与白岚是同行伙伴，两人决定共同调查。\n林舟在旧码头发现妹妹失踪的线索，并收起了地图。\n林舟猜想面具人来自北方，但尚未找到确切证据。\n林舟可能知道旧仓库的秘密，但他没有说明。\n\n" : "本地TXT验证正文，通过原有分章和Readium管线阅读。\n\n"
-            let text = "第一章 起点\n" + String(repeating: sentence, count: 80)
+            // 同一组本机 AI 验证数据包含倒叙与推测，便于对照叙述顺序和实际日期。
+            let prologue = ProcessInfo.processInfo.arguments.contains("-architectureBookQuestion")
+                ? "2024年4月3日，林舟在旧港收到一封信。\n他想起2021年9月6日，白岚独自乘船离开。\n信封上的笔迹似乎和白岚的一样。\n" : ""
+            let text = "第一章 起点\n" + prologue + String(repeating: sentence, count: 80)
                 + "第二章 续听\n" + String(repeating: ProcessInfo.processInfo.arguments.contains("-architectureCharacterPortrait") ? "林舟决定与白岚共同调查，并约定次日在旧码头会合。\n\n" : "第二章验证正文，用于跨章续听和重启恢复。\n\n", count: 80)
                 + "第三章 终点\n" + String(repeating: "第三章验证正文，用于完整分章识别。\n\n", count: 80)
             try! Data(text.utf8).write(to: directory.appendingPathComponent("architecture.txt"))
@@ -115,6 +118,13 @@ extension AppServices {
                 let plan = try! CharacterExtractionPlan(scope: scope, book: book.key, identity: volume.source.identity, chapters: chapters)
                 let signature = try! CharacterAutomaticUpdater.signature(identity: volume.source.identity, scope: scope, configuration: ReadingAIConfiguration())
                 try! local.readerSettings.characters.applyAutomatic([.init(id: id, facts: facts)], plan: plan, signature: signature)
+                if standalone {
+                    // 一张有对端卡片、一张只有称呼，分别验证反向导航和未建卡展示。
+                    let sister = CharacterFact(book: book.key, identity: volume.source.identity, chapter: 0,
+                        offset: (chapters[0].text as NSString).range(of: goalQuote).location,
+                        name: "林澈", text: "林舟失踪的妹妹", quote: goalQuote, category: "身份")
+                    _ = try! local.readerSettings.characters.accept(.init(facts: [sister]), scope: scope)
+                }
                 let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 800)).pngData { context in
                     UIColor(red: 0.33, green: 0.59, blue: 0.46, alpha: 1).setFill()
                     context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
@@ -200,7 +210,15 @@ extension AppServices {
             tokenStore: FixtureTokenStore(username: ArchitectureFixtureBackend.username),
             refreshQueue: refreshQueue, cookieStore: cookieStore)
         let conversationAI: ReadingAIStore?
-        if ProcessInfo.processInfo.arguments.contains("-architectureCharacterConversation") {
+        if ProcessInfo.processInfo.arguments.contains("-architectureBookQuestion") {
+            let ai = ReadingAIStore(defaults: local.readerSettings.defaults, keys: MemoryReadingAIKeys(), client: ArchitectureBookQuestionAI())
+            var value = ReadingAIConfiguration()
+            value.isEnabled = true
+            value.baseURL = "https://unused.example/v1"
+            value.model = "fixture"
+            try! ai.save(value, newKey: "synthetic-fixture-key")
+            conversationAI = ai
+        } else if ProcessInfo.processInfo.arguments.contains("-architectureCharacterConversation") {
             let ai = ReadingAIStore(defaults: local.readerSettings.defaults, keys: MemoryReadingAIKeys(), client: ArchitectureCharacterReplyAI())
             var value = ReadingAIConfiguration(); value.baseURL = "https://unused.example/v1"; value.model = "fixture"
             try! ai.save(value, newKey: "synthetic-fixture-key")
@@ -349,6 +367,30 @@ private enum ArchitectureWebEPUBFixture {
     }
 }
 /// 合成流式回复，只供独立验证 App 检查消息展示，不连接外部接口。
+/// 只接受用户勾选的片段，从第一个片段原样截取引文，不访问真实模型。
+private struct ArchitectureBookQuestionAI: ReadingAICompleting {
+    func complete(configuration: ReadingAIConfiguration, apiKey: String, request: ReadingAIRequest) async throws -> ReadingAIResponse {
+        if request.instruction == TimelineChapterPlan.instruction,
+           let input = try JSONSerialization.jsonObject(with: Data(request.input.utf8)) as? [String: Any],
+           let text = input["text"] as? String {
+            let rows = [
+                ["summary": "林舟在旧港收到来信。", "quote": "2024年4月3日，林舟在旧港收到一封信。", "phase": "main", "kind": "fact", "time": "2024年4月3日"],
+                ["summary": "白岚独自乘船离开。", "quote": "2021年9月6日，白岚独自乘船离开。", "phase": "past", "kind": "fact", "time": "2021年9月6日"],
+                ["summary": "寄信人可能是白岚。", "quote": "信封上的笔迹似乎和白岚的一样。", "phase": "unknown", "kind": "inference", "time": ""]
+            ].filter { text.contains($0["quote"] ?? "") }
+            let data = try JSONSerialization.data(withJSONObject: ["events": rows])
+            return .init(text: String(decoding: data, as: UTF8.self), inputTokens: nil, outputTokens: nil)
+        }
+        guard let input = try JSONSerialization.jsonObject(with: Data(request.input.utf8)) as? [String: Any],
+              let rows = input["passages"] as? [[String: Any]], let text = rows.first?["text"] as? String,
+              rows.count <= 2, input.count == 2 else { throw ReadingAIError.invalidResponse }
+        let quote = text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(40)) } ?? String(text.prefix(40))
+        let answer: [String: Any] = ["source": 1, "statement": "验证回答", "quote": quote.count < 6 ? String(text.prefix(40)) : quote]
+        let data = try JSONSerialization.data(withJSONObject: ["answers": [answer]])
+        return .init(text: String(decoding: data, as: UTF8.self), inputTokens: nil, outputTokens: nil)
+    }
+}
+
 private struct ArchitectureCharacterReplyAI: ReadingAICompleting {
     func complete(configuration: ReadingAIConfiguration, apiKey: String, request: ReadingAIRequest) async throws -> ReadingAIResponse {
         .init(text: #"{"candidates":[{"name":"林舟","facts":[{"text":"港口调查员，沉着寡言，重视承诺。"},{"text":"正在寻找失踪的妹妹林澈。"}]}]}"#, inputTokens: nil, outputTokens: nil)

@@ -33,6 +33,8 @@ Go 下载传输的本机回归运行 `scripts/test_ech_downloads.sh`，通过回
 
 ## 本机构建 Release
 
+仅打主版测试包时，使用 `python3 -I scripts/build_local_release.py --main-test --simulator <UDID>`。两个目标仍编译并校验，只有主版生成带 `test` 标识的未签名 IPA，同时生成对应源码、依赖、构建信息和摘要。此选项不能与 `--public-release` 同用。
+
 无需 GitHub Actions 或处理账单即可在 macOS／Xcode 本机构建。先按 [VERSIONING.md](../VERSIONING.md) 设置 Debug／Release 一致的版本与新构建号，再运行：
 
 ```sh

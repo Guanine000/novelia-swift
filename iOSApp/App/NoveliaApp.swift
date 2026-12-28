@@ -354,6 +354,69 @@ struct NoveliaListSkeletonCard: View {
     }
 }
 
+/// 统一挂载 RootView 持有的全部环境对象与主题色（不含副作用修饰符）。
+/// 供 RootView 及 Mac Catalyst 的 `NavigationSplitView` 详情列 / 全窗口阅读器复用，
+/// 避免 SwiftUI 8 子托管控制器内弹出 `.sheet` 时丢失 `@EnvironmentObject`。
+struct RootEnvironmentModifier: ViewModifier {
+    let services: AppServices
+    let auth: AccountAuthStore
+    let forumAuth: ForumAuthStore
+    let favorites: FavoritesStore
+    let readingHistory: ReadingHistoryStore
+    let shelfPreferences: ShelfPreferences
+    let downloadQueue: DownloadQueue
+    let wenkuIntake: WenkuEPUBIntake
+    let wenkuDownloads: WenkuLocalLibraryStore
+    let wenkuStore: WenkuStore
+    let webNovelDownloads: WebNovelDownloadStore
+    let webDAVSync: WebDAVSyncStore
+    let libraryWordCounts: LibraryWordCountStore
+    let updates: NoveliaUpdateStore
+    let incomingDocuments: IncomingDocumentCoordinator
+    let tintColor: Color
+
+    func body(content: Content) -> some View {
+        content
+            .tint(tintColor)
+            .environmentObject(services)
+            .environmentObject(services.readerDependencies)
+            .environmentObject(services.libraryDependencies)
+            .environmentObject(services.communityDependencies)
+            .environmentObject(services.syncDependencies)
+            .environmentObject(services.discoverDependencies)
+            .environmentObject(services.wenkuDependencies)
+            .environmentObject(services.settingsDependencies)
+            .environmentObject(services.local.readerSettings)
+            .environmentObject(services.local.readerSettings.offlineChapterBatch)
+            .environmentObject(services.local.library)
+            .environmentObject(services.local.cloudBooks)
+            .environmentObject(services.local.statistics)
+            .environmentObject(services.local.recording)
+            .environmentObject(services.local.blockedTags)
+            .environmentObject(services.local.backgrounds)
+            .environmentObject(auth)
+            .environmentObject(forumAuth)
+            .environmentObject(favorites)
+            .environmentObject(readingHistory)
+            .environmentObject(shelfPreferences)
+            .environmentObject(downloadQueue)
+            .environmentObject(wenkuIntake)
+            .environmentObject(wenkuDownloads)
+            .environmentObject(wenkuStore)
+            .environmentObject(webNovelDownloads)
+            .environmentObject(webDAVSync)
+            .environmentObject(libraryWordCounts)
+            .environmentObject(updates)
+            .environmentObject(incomingDocuments)
+            .environment(\.speechHandoff, services.speechHandoff)
+            #if targetEnvironment(macCatalyst)
+            .environment(\.rootEnvironmentBridge, RootEnvironmentBridge { view in
+                AnyView(view.modifier(self))
+            })
+            #endif
+    }
+}
+
 struct RootView: View {
     private static let lifecycleLogger = ShareableLogger(category: "lifecycle")
     private static func phaseName(_ phase: ScenePhase) -> String {
@@ -461,7 +524,7 @@ struct RootView: View {
         }
     }
 
-    var body: some View {
+    private var tabViewRoot: some View {
         TabView(selection: $selectedTab) {
             ForEach(tabOrder) { tab in
                 tabContent(tab)
@@ -476,6 +539,46 @@ struct RootView: View {
         }
         // 调整顺序后整体重建底栏；就地重排时系统底栏的图标不会随标题更新。
         .id(tabOrderRaw)
+    }
+
+    private var rootEnvironment: RootEnvironmentModifier {
+        RootEnvironmentModifier(
+            services: services,
+            auth: auth,
+            forumAuth: forumAuth,
+            favorites: favorites,
+            readingHistory: readingHistory,
+            shelfPreferences: shelfPreferences,
+            downloadQueue: downloadQueue,
+            wenkuIntake: wenkuIntake,
+            wenkuDownloads: wenkuDownloads,
+            wenkuStore: wenkuStore,
+            webNovelDownloads: webNovelDownloads,
+            webDAVSync: webDAVSync,
+            libraryWordCounts: libraryWordCounts,
+            updates: updates,
+            incomingDocuments: incomingDocuments,
+            tintColor: AppThemeColor.color(for: appThemeColorRaw, customHex: appThemeCustomHex)
+        )
+    }
+
+    var body: some View {
+        Group {
+            #if targetEnvironment(macCatalyst)
+            if #available(iOS 16, *) {
+                MacNavigationRoot(
+                    selectedTab: $selectedTab,
+                    tabOrder: tabOrder,
+                    speechHandoff: services.speechHandoff,
+                    rootEnvironment: rootEnvironment
+                )
+            } else {
+                tabViewRoot
+            }
+            #else
+            tabViewRoot
+            #endif
+        }
         .onValueChange(of: selectedTab) { _, tab in
             UserDefaults.standard.set(tab.rawValue, forKey: SettingsKey.tabBarLastSelected)
         }
@@ -489,44 +592,13 @@ struct RootView: View {
             incomingDocuments.receive(url)
             selectedTab = .library
         }
-        .tint(AppThemeColor.color(for: appThemeColorRaw, customHex: appThemeCustomHex))
         .background(NoveliaStyle.paper.ignoresSafeArea())
         // 纸面/卡片的动态色提供器只在视图重新求值时重新解析；换底色预设时用行身份
         // 重建整棵 TabView 让全部界面立即跟随（tab 选择状态在本视图上，不受影响）。
         .id(paperStyleRaw)
-        .environmentObject(services)
-        .environmentObject(services.readerDependencies)
-        .environmentObject(services.libraryDependencies)
-        .environmentObject(services.communityDependencies)
-        .environmentObject(services.syncDependencies)
-        .environmentObject(services.discoverDependencies)
-        .environmentObject(services.wenkuDependencies)
-        .environmentObject(services.settingsDependencies)
-        .environmentObject(services.local.readerSettings)
-        .environmentObject(services.local.readerSettings.offlineChapterBatch)
-        .environmentObject(services.local.library)
-        .environmentObject(services.local.cloudBooks)
-        .environmentObject(services.local.statistics)
-        .environmentObject(services.local.recording)
-        .environmentObject(services.local.blockedTags)
-        .environmentObject(services.local.backgrounds)
-        .environmentObject(auth)
-        .environmentObject(forumAuth)
-        .environmentObject(favorites)
-        .environmentObject(readingHistory)
-        .environmentObject(shelfPreferences)
-        .environmentObject(downloadQueue)
-        .environmentObject(wenkuIntake)
+        .modifier(rootEnvironment)
         .task(id: downloadQueue.pendingIntakes.map(\.id)) { await wenkuIntake.refresh(downloadQueue) }
         .background(WenkuIntakeAnchor(intake: wenkuIntake, tint: AppThemeColor.color(for: appThemeColorRaw, customHex: appThemeCustomHex)).frame(width: 0, height: 0))
-        .environmentObject(wenkuDownloads)
-        .environmentObject(wenkuStore)
-        .environmentObject(webNovelDownloads)
-        .environmentObject(webDAVSync)
-        .environmentObject(libraryWordCounts)
-        .environmentObject(updates)
-        .environmentObject(incomingDocuments)
-        .environment(\.speechHandoff, services.speechHandoff)
         .modifier(WebDAVAutoSyncTriggers(sync: webDAVSync, web: webNovelDownloads, wenku: wenkuDownloads,
                                          library: services.local.library, blockedTags: services.local.blockedTags,
                                          identityMaps: services.local.readerSettings.webEPUBMaps, bookmarks: services.local.bookmarks,
@@ -624,6 +696,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $auth.isLoginPresented) {
             NoveliaLoginSheet(auth: auth)
+                .modifier(rootEnvironment)
         }
         .fullScreenCover(isPresented: .constant(opensSampleReaderDirectly)) {
             // 全屏呈现不继承上面注入的环境对象，阅读器需要的对象在此单独注入。

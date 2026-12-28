@@ -197,7 +197,7 @@ struct LibraryBookDetailView: View {
                 .accessibilityIdentifier("library-detail-read")
                 .padding(.horizontal, 20).padding(.vertical, 10).background(.regularMaterial)
             }
-            .sheet(isPresented: $editing) {
+            .compatSheet(isPresented: $editing) {
                 if case .wenku(let record) = book.origin {
                     LibraryBookInfoEditor(record: record, coverURL: book.coverURL) { title, author, description, cover in
                         try await wenkuDownloads.updateMetadata(id: record.id, title: title, author: author,
@@ -217,10 +217,10 @@ struct LibraryBookDetailView: View {
             .task {
                 if let hash { wordCounts.request(book, hash: hash) }
             }
-            .sheet(isPresented: $isShowingCompletionCard) {
+            .compatSheet(isPresented: $isShowingCompletionCard) {
                 LibraryCompletionCardContainer(book: book)
             }
-            .sheet(isPresented: $isShowingPreviousVolumeRecap) {
+            .compatSheet(isPresented: $isShowingPreviousVolumeRecap) {
                 if let previousVolume {
                     PreviousVolumeRecapSheet(
                         previousBook: previousVolume,

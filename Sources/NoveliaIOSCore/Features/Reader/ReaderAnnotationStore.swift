@@ -51,12 +51,17 @@ final class ReaderAnnotationStore: ObservableObject {
     /// 一本书未删除的标注，按章节与章内起点排序。
     func annotations(for bookKey: String) -> [ReaderAnnotation] {
         records.values.filter { $0.bookKey == bookKey && !$0.isDeleted }.sorted {
-            ($0.chapterIndex, $0.startUTF16, $0.createdAt) < ($1.chapterIndex, $1.startUTF16, $1.createdAt)
+            if ($0.noteScope == .book) != ($1.noteScope == .book) { return $0.noteScope == .book }
+            return ($0.chapterIndex, $0.startUTF16, $0.createdAt) < ($1.chapterIndex, $1.startUTF16, $1.createdAt)
         }
     }
 
-    func annotations(for bookKey: String, chapter: Int) -> [ReaderAnnotation] {
-        annotations(for: bookKey).filter { $0.chapterIndex == chapter }
+    func annotations(for bookKey: String, chapter: Int, chapterID: String? = nil) -> [ReaderAnnotation] {
+        annotations(for: bookKey).filter { item in
+            guard item.noteScope == nil else { return false }
+            if bookKey.hasPrefix("online:"), let chapterID { return item.chapterID == chapterID }
+            return item.chapterIndex == chapter
+        }
     }
 
     func annotation(id: UUID) -> ReaderAnnotation? {
@@ -131,8 +136,21 @@ final class ReaderAnnotationStore: ObservableObject {
         return Draft(new: candidate, conflicts: existing)
     }
 
+    /// 章节信息在开始撰写时固定，续写草稿时不会跟随阅读进度漂移。
+    func prepareNote(bookKey: String, chapter: Int? = nil, chapterID: String? = nil, title: String? = nil) throws -> Draft {
+        let now = Date()
+        let value = ReaderAnnotation(
+            id: UUID(), bookKey: bookKey, chapterIndex: chapter ?? 0, chapterID: chapter == nil ? nil : chapterID,
+            resourceHref: nil, progression: nil, startUTF16: 0, endUTF16: 0, quote: "", prefix: "", suffix: "",
+            projectionIdentity: "", color: .yellow, note: "", createdAt: now, updatedAt: now, deleted: nil,
+            markStyle: .noteOnly, noteScope: chapter == nil ? .book : .chapter,
+            sectionTitle: chapter == nil ? nil : title.map { String($0.prefix(256)) })
+        guard value.isValidDraftTarget else { throw ReaderAnnotationError.invalidSelection }
+        return Draft(new: value, conflicts: [])
+    }
+
     private func conflicts(for candidate: ReaderAnnotation) -> [ReaderAnnotation] {
-        annotations(for: candidate.bookKey, chapter: candidate.chapterIndex)
+        annotations(for: candidate.bookKey, chapter: candidate.chapterIndex, chapterID: candidate.chapterID)
             .filter { ReaderAnnotation.overlaps(candidate, $0) }
     }
 
@@ -153,9 +171,9 @@ final class ReaderAnnotationStore: ObservableObject {
     func commit(_ draft: Draft, color: ReaderAnnotation.Color, note: String,
                 style: ReaderAnnotation.MarkStyle? = nil, customHex: String? = nil, replace: Bool = false, now: Date = Date()) throws -> ReaderAnnotation {
         guard note.utf16.count <= ReaderAnnotation.maxNoteLength else { throw ReaderAnnotationError.invalidNote }
-        guard draft.value.isValid, !draft.value.isDeleted,
+        guard draft.value.isValidDraftTarget, !draft.value.isDeleted,
               !draft.editing || draft.conflicts.isEmpty else { throw ReaderAnnotationError.invalidSelection }
-        let chosen = style ?? draft.value.style
+        let chosen = draft.value.noteScope == nil ? (style ?? draft.value.style) : .noteOnly
         guard chosen != .noteOnly || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ReaderAnnotationError.emptyNote
         }
@@ -163,7 +181,12 @@ final class ReaderAnnotationStore: ObservableObject {
         guard customHex == nil || hex != nil else { throw ReaderAnnotationError.invalidSelection }
         var candidate = draft.value
         if draft.editing {
-            guard annotation(id: candidate.id) == candidate else { throw ReaderAnnotationError.changed }
+            // 本机草稿可能早于收藏操作。仅允许收藏字段和对应时间变化，正文等仍须完整匹配。
+            guard let current = annotation(id: candidate.id) else { throw ReaderAnnotationError.changed }
+            // 收藏再取消时只有时间发生变化，不能因此阻止续写。
+            candidate.favorite = current.favorite
+            candidate.updatedAt = current.updatedAt
+            guard current == candidate else { throw ReaderAnnotationError.changed }
             if candidate.color == color && candidate.customColorHex == hex && candidate.note == note && candidate.style == chosen { return candidate }
         } else {
             guard draft.conflicts.isEmpty || replace else { throw ReaderAnnotationError.overlap }
@@ -189,12 +212,22 @@ final class ReaderAnnotationStore: ObservableObject {
         next[candidate.id.uuidString] = candidate
         try save(next)
         // 只有成功创建或主动调整样式时才记忆，单纯修改旧笔记不影响下一次选择。
-        if !draft.editing || color != draft.value.color || hex != draft.value.customColorHex || chosen != draft.value.style {
+        if candidate.noteScope == nil, !draft.editing || color != draft.value.color || hex != draft.value.customColorHex || chosen != draft.value.style {
             if let hex { preferences?.set(hex, forKey: SettingsKey.annotationCustomColorHex) }
             preferences?.set(hex == nil ? color.rawValue : "custom", forKey: SettingsKey.annotationColor)
             preferences?.set(chosen.rawValue, forKey: SettingsKey.annotationStyle)
         }
         return candidate
+    }
+
+    func toggleFavorite(_ original: ReaderAnnotation, now: Date = Date()) throws {
+        guard annotation(id: original.id) == original else { throw ReaderAnnotationError.changed }
+        var next = records
+        var item = original
+        item.favorite = item.isFavorite ? nil : true
+        item.updatedAt = now
+        next[item.id.uuidString] = item
+        try save(next)
     }
 
     func removeUnchanged(_ original: ReaderAnnotation) throws {
@@ -242,7 +275,7 @@ enum ReaderAnnotationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .emptyNote: "无高亮模式下请先输入笔记。"
+        case .emptyNote: "请先输入笔记内容。"
         case .overlap: "选区与已有标注重叠，请先确认要替换的内容。"
         case .changed: "原标注已变更或被删除。请复制要保留的笔记，再重新打开标注。"
         case .invalidSelection: "无法保存这段标注，请重新选择正文。"
@@ -277,7 +310,7 @@ final class AnnotationDraftLibrary: ObservableObject {
             guard let data = try? Data(contentsOf: file),
                   let entry = try? JSONDecoder().decode(Entry.self, from: data),
                   file.lastPathComponent == entry.id.uuidString + ".json",
-                  entry.target.value.isValid, !entry.target.value.isDeleted else { continue }
+                  entry.target.value.isValidDraftTarget, !entry.target.value.isDeleted else { continue }
             entries[entry.id] = entry
         }
     }
@@ -290,7 +323,7 @@ final class AnnotationDraftLibrary: ObservableObject {
         let value = target.value
         // 已保存标注以 ID 为准。新选区每次都会生成 UUID，必须再比对书、章节、范围与引文。
         if let entry = entries[target.id], entry.target.value.bookKey == value.bookKey { return entry }
-        guard !target.editing else { return nil }
+        guard !target.editing, value.noteScope == nil else { return nil }
         return all(for: value.bookKey).first {
             let old = $0.target.value
             return !$0.target.editing && old.chapterIndex == value.chapterIndex && old.chapterID == value.chapterID

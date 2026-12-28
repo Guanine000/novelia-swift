@@ -290,3 +290,37 @@ final class WorldviewLexiconStore: ObservableObject {
         defaults.set(data, forKey: Self.storageKey)
     }
 }
+
+extension ReadingRecapStore {
+    private struct TimelineRecord: Codable {
+        let key: String
+        let blocks: [TimelineChapterPlan.Block]
+    }
+
+    /// 只保存通过校验的结构化输出。重开时重新定位原文，不信任持久化的偏移或日期。
+    private static let timelineKey = "reader.recap.timeline.v1"
+    private var timelineRecords: [TimelineRecord] {
+        guard let data = defaults.data(forKey: Self.timelineKey), data.count <= 1_048_576,
+              let records = try? JSONDecoder().decode([TimelineRecord].self, from: data) else { return [] }
+        return records
+    }
+
+    func timeline(_ plan: TimelineChapterPlan) -> [TimelineEvent]? {
+        guard let hit = timelineRecords.first(where: { $0.key == plan.id }) else { return nil }
+        return try? plan.verified(hit.blocks)
+    }
+
+    func saveTimeline(_ blocks: [TimelineChapterPlan.Block], plan: TimelineChapterPlan) throws {
+        _ = try plan.verified(blocks)
+        var records = Array(timelineRecords.filter { $0.key != plan.id }.prefix(255))
+        records.insert(.init(key: plan.id, blocks: blocks), at: 0)
+        let encoder = JSONEncoder()
+        var data = try encoder.encode(records)
+        while data.count > 1_048_576 {
+            guard records.count > 1 else { throw ReadingRecapError.tooLarge }
+            records.removeLast()
+            data = try encoder.encode(records)
+        }
+        defaults.set(data, forKey: Self.timelineKey)
+    }
+}

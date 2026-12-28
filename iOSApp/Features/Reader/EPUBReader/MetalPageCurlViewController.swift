@@ -28,6 +28,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
     }
 
     var isRightToLeft = false
+    /// 在线章节的纸面已提前准备好，缩短点击与松手后的动画，保留拖动跟手和取消曲线。
+    var usesShortTurns = false
     var isDarkMode = false
     var backPaperColor: UIColor = .systemBackground
     /// 原生引擎静止时由内部 `restingImageView` 展示当前页；Readium 静止时隐藏以露出真实 WebView。
@@ -354,7 +356,8 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         let endTilt: CGFloat = tiltAngle * 0.34
         // 连续快翻时自适应缩短单页时长，让连翻节奏更轻快连贯。
         let isRapidChain = (CACurrentMediaTime() - lastTurnFinishedTime) < 0.45
-        let duration: CFTimeInterval = isRapidChain ? 0.24 : 0.37
+        let duration: CFTimeInterval = usesShortTurns
+            ? (isRapidChain ? 0.17 : 0.23) : (isRapidChain ? 0.24 : 0.37)
         startAnimation(to: endProgress, endTilt: endTilt, duration: duration, isTap: !isRapidChain, initialVelocity: 0)
         return true
     }
@@ -531,7 +534,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
             startAnimation(
                 to: endProgress,
                 endTilt: endTilt,
-                duration: releaseDuration,
+                duration: usesShortTurns && completed ? releaseDuration * 0.65 : releaseDuration,
                 isTap: false,
                 initialVelocity: progressVelocity
             )
@@ -703,7 +706,7 @@ final class MetalPageCurlViewController: UIViewController, MTKViewDelegate, UIGe
         targetTiltAngle = endTilt
         isTapAnimation = isTap
         animationStartTime = CACurrentMediaTime()
-        let minimumDuration: CFTimeInterval = isTap ? 0.30 : 0.14
+        let minimumDuration: CFTimeInterval = isTap ? (usesShortTurns ? 0.18 : 0.30) : 0.14
         let finalDuration = max(duration * max(abs(target - startProgress), 0.35), minimumDuration)
         animationDuration = finalDuration
         let remaining = targetProgress - startProgress

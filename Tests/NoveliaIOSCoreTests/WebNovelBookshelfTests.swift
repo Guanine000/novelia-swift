@@ -327,7 +327,7 @@ final class WebNovelBookshelfTests: XCTestCase {
         let positions = ReadingPositionStore(defaults: defaults)
         positions.recordWeb(id: bookA.id, chapterIndex: 0)
         let bookmarks = ReaderBookmarkStore(directory: nil)
-        _ = try bookmarks.add(bookKey: "online:" + bookA.id, chapterIndex: 0, progression: 0.25, chapterTitle: "第一章", snippet: "摘录")
+        _ = try bookmarks.add(bookKey: "online:" + bookA.id, chapterIndex: 0, progression: 0.25, chapterTitle: ch1.title, snippet: "摘录", chapterID: ch1.id)
 
         try await store.remove(account: "account:alice", bookID: bookA.id)
 
@@ -338,7 +338,7 @@ final class WebNovelBookshelfTests: XCTestCase {
         XCTAssertTrue(aliceEntriesAfterClear.isEmpty)
         XCTAssertEqual(bobAfterClear.map(\.bookID), [bookB.id])
         XCTAssertEqual(positions.all()["web:\(bookA.id)"]?.chapterIndex, 0)
-        XCTAssertEqual(bookmarks.bookmarks(for: "online:" + bookA.id).count, 1)
+        XCTAssertEqual(bookmarks.bookmarks(for: "online:" + bookA.id).map(\.chapterID), [ch1.id])
     }
 }
 

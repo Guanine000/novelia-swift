@@ -191,6 +191,7 @@ struct LocalRecapSource {
 
 private struct CharacterLookupKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }
 private struct AIContextExplainKey: EnvironmentKey { static let defaultValue: ((String, String?) -> Void)? = nil }
+private struct TimelineActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct ReadingRecapActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct CharacterCardsKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct CharacterCardsReadOnlyKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
@@ -205,6 +206,10 @@ extension EnvironmentValues {
     var aiContextExplain: ((String, String?) -> Void)? {
         get { self[AIContextExplainKey.self] }
         set { self[AIContextExplainKey.self] = newValue }
+    }
+    var timelineAction: (() -> Void)? {
+        get { self[TimelineActionKey.self] }
+        set { self[TimelineActionKey.self] = newValue }
     }
     var readingRecapAction: (() -> Void)? {
         get { self[ReadingRecapActionKey.self] }
@@ -231,6 +236,7 @@ extension EnvironmentValues {
 @MainActor
 struct ReaderRecapMenu: View {
     @ObservedObject var store: ReadingRecapStore
+    @Environment(\.timelineAction) private var timeline
     @Environment(\.readingRecapAction) private var open
     @Environment(\.characterCards) private var cards
     @Environment(\.characterCardsReadOnly) private var readOnlyCards
@@ -242,6 +248,7 @@ struct ReaderRecapMenu: View {
             Button("查看人物卡") { readOnlyCards?() }.disabled(readOnlyCards == nil)
             Button("世界观词条") { worldview?() }.disabled(worldview == nil)
             Button("回顾上一卷") { previousVolume?() }.disabled(previousVolume == nil)
+            Button("章节摘要与时间线") { timeline?() }.disabled(timeline == nil)
             Button("生成 AI 前情回顾") { open?() }.disabled(open == nil)
         } label: { Label("AI 阅读辅助", systemImage: "sparkles") }
     }
@@ -259,6 +266,7 @@ struct ReaderRecapPresentation: ViewModifier {
     @State private var visitedBook: String?
     @State private var prompts = false
     @State private var showing = false
+    @State private var showingTimeline = false
     @State private var showingCharacters = false
     @State private var showingCards = false
     @State private var showingCardsReadOnly = false
@@ -274,6 +282,7 @@ struct ReaderRecapPresentation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.readingRecapAction, openAction)
+            .environment(\.timelineAction, source == nil ? nil : { showingTimeline = true })
             .environment(\.characterLookup, source == nil ? nil : { text in characterQuery = text; showingCharacters = true })
             .environment(\.aiContextExplain, readerDeps.readingAI.configuration.isEnabled ? { selection, context in
                 let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -298,9 +307,9 @@ struct ReaderRecapPresentation: ViewModifier {
                     store.recordReading(book: source.bookKey)
                 }
             }
-            .onValueChange(of: source?.identity) { _, _ in showing = false; showingCharacters = false; showingCards = false; explainRequest = nil }
+            .onValueChange(of: source?.identity) { _, _ in showing = false; showingTimeline = false; showingCharacters = false; showingCards = false; explainRequest = nil }
             .onValueChange(of: source?.currentChapter) { previous, _ in
-                if previous != nil { showing = false; showingCharacters = false; showingCards = false; prompts = false; explainRequest = nil }
+                if previous != nil { showing = false; showingTimeline = false; showingCharacters = false; showingCards = false; prompts = false; explainRequest = nil }
             }
             .alert("要生成前情回顾吗？", isPresented: $prompts) {
                 Button("继续阅读", role: .cancel) {}
@@ -308,7 +317,7 @@ struct ReaderRecapPresentation: ViewModifier {
             } message: {
                 Text("你已经有一段时间没读《\(source?.title ?? "这本书")》了。回顾只使用当前章之前的本地正文，发送范围将在生成前显示。")
             }
-            .sheet(isPresented: $showingCharacters) {
+            .compatSheet(isPresented: $showingCharacters) {
                 NavigationView {
                     if let source {
                         ReadingCharactersEntry(libraryBook: libraryBookKey, source: source, query: characterQuery)
@@ -316,23 +325,23 @@ struct ReaderRecapPresentation: ViewModifier {
                     }
                 }
             }
-            .sheet(isPresented: $showingCardsReadOnly) {
+            .compatSheet(isPresented: $showingCardsReadOnly) {
                 NavigationView {
                     if let libraryBookKey {
-                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey, readOnly: true)
+                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey, source: source, readOnly: true)
                             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回阅读") { showingCardsReadOnly = false } } }
                     }
                 }
             }
-            .sheet(isPresented: $showingCards) {
+            .compatSheet(isPresented: $showingCards) {
                 NavigationView {
                     if let libraryBookKey {
-                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey)
+                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey, source: source)
                             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回阅读") { showingCards = false } } }
                     }
                 }
             }
-            .sheet(isPresented: $showingWorldview) {
+            .compatSheet(isPresented: $showingWorldview) {
                 NavigationView {
                     if let libraryBookKey {
                         ReadingWorldviewEntry(libraryBookKey: libraryBookKey)
@@ -340,15 +349,18 @@ struct ReaderRecapPresentation: ViewModifier {
                     }
                 }
             }
-            .sheet(isPresented: $showingPreviousVolume) {
+            .compatSheet(isPresented: $showingPreviousVolume) {
                 if let libraryBookKey {
                     ReadingPreviousVolumeEntry(libraryBookKey: libraryBookKey)
                 }
             }
-            .sheet(isPresented: $showing) {
+            .compatSheet(isPresented: $showingTimeline) {
+                if let source { TimelineSheet(source: source, store: store, ai: readerDeps.readingAI) }
+            }
+            .compatSheet(isPresented: $showing) {
                 if let source { ReadingRecapSheet(source: source, store: store, ai: readerDeps.readingAI) }
             }
-            .sheet(item: $explainRequest) { request in
+            .compatSheet(item: $explainRequest) { request in
                 ReaderAIExplainSheet(request: request, ai: readerDeps.readingAI)
             }
     }
@@ -892,5 +904,405 @@ struct RecapEvidenceView: View {
                 }.padding().textSelection(.enabled)
             }.task { proxy.scrollTo("evidence", anchor: .center) }
         }.navigationTitle(chapter.title)
+    }
+}
+
+// MARK: - 书内问答
+
+/// 打开时固定本次检索的上界。在线阅读器只提供本机缓存读取，不获得自动下载权限。
+struct BookQuestionSource: Identifiable {
+    let id = UUID()
+    let chapter: Int
+    let prefix: @MainActor () async -> Int
+    let load: @MainActor (Int) async throws -> RecapChapter
+    let jump: @MainActor (BookTextSearch.Hit) -> Void
+}
+
+struct BookQuestionSheet: View {
+    let source: BookQuestionSource
+    @EnvironmentObject private var dependencies: ReaderDependencies
+
+    var body: some View {
+        BookQuestionContent(source: source, ai: dependencies.readingAI)
+    }
+}
+
+private struct BookQuestionContent: View {
+    let source: BookQuestionSource
+    @ObservedObject var ai: ReadingAIStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var question = ""
+    @State private var allPrevious = false
+    @State private var plan: BookQuestionPlan?
+    @State private var selected = Set<String>()
+    @State private var answers: [BookQuestionPlan.Answer]?
+    @State private var message: String?
+    @State private var work: Task<Void, Never>?
+    @State private var operation = UUID()
+    @State private var status = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        CompatNavigationStack {
+            List {
+                Section {
+                    TextField("例如，林舟在哪里找到钥匙？", text: $question)
+                        .accessibilityIdentifier("book-question-input")
+                        .focused($editing).submitLabel(.search).onSubmit { search() }
+                    Toggle("检索全部前文", isOn: $allPrevious)
+                    Button { search() } label: {
+                        Label("在本机查找原文", systemImage: "magnifyingglass")
+                    }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+                } footer: {
+                    Text("默认查前 30 章或分页单元，含跳读过的前文。只查本机，截止到当前可见位置之前。")
+                }.disabled(work != nil)
+
+                if work != nil {
+                    HStack {
+                        ProgressView()
+                        Text(status).font(.callout)
+                        Spacer()
+                        Button("停止") { stop() }
+                    }
+                }
+                if let message { Text(verbatim: message).font(.callout).foregroundStyle(.secondary) }
+                if let answers {
+                    Section {
+                        if answers.isEmpty { Text("所选片段不足以回答这个问题。可以更换关键词再查。") }
+                        ForEach(answers) { row in
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(verbatim: row.statement).fixedSize(horizontal: false, vertical: true)
+                                Button { visit(row.source, quote: row.quote) } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(verbatim: row.quote).font(.callout).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                        Label("查看原文 · " + row.source.title, systemImage: "book")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                                    .background(NoveliaStyle.brandGreen.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                                }.buttonStyle(.plain).accessibilityIdentifier("book-question-citation-\(row.id)")
+                            }.padding(.vertical, 5)
+                        }
+                    } header: { Text("回答与出处") } footer: {
+                        Text("已核对引用文字。AI 对原文的理解可能有误，点击引文可回书中核对。")
+                    }
+                }
+                if let plan {
+                    Section {
+                        if ai.isReadyForGeneration {
+                            Button { send(plan) } label: {
+                                Label("发送问题和所选 \(selected.count) 段", systemImage: "paperplane")
+                            }.disabled(selected.isEmpty || work != nil)
+                        } else {
+                            Text("可以直接查看原文。如需生成回答，请在设置的「AI 阅读辅助」中启用并配置服务。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        if ai.isReadyForGeneration {
+                            let host = (try? ai.configuration.endpoint().host) ?? ""
+                            Text(verbatim: "仅发送问题和勾选文字至 \(host) · \(ai.configuration.model)。服务商可能收费。")
+                        }
+                    }
+                    Section {
+                        ForEach(plan.passages) { item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Button {
+                                        if !selected.insert(item.id).inserted { selected.remove(item.id) }
+                                        answers = nil
+                                        message = nil
+                                    } label: {
+                                        Label(item.title, systemImage: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                            .font(.subheadline.weight(.medium)).lineLimit(2)
+                                    }.accessibilityValue(selected.contains(item.id) ? "已选" : "未选")
+                                    Spacer()
+                                    Button("看原文") { visit(item) }.font(.callout)
+                                }.buttonStyle(.borderless)
+                                Text(verbatim: item.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            }.padding(.vertical, 4)
+                        }
+                    } header: { Text("本机匹配 · \(plan.passages.count) 段") } footer: {
+                        if plan.skipped > 0 { Text("已跳过 \(plan.skipped) 个未缓存或无法读取的章节。") }
+                    }.disabled(work != nil)
+                }
+            }
+            .navigationTitle("书内问答").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { Button("关闭") { stop(); dismiss() } } }
+            .onValueChange(of: question) { _, _ in reset() }
+            .onValueChange(of: allPrevious) { _, _ in reset() }
+            .onAppear { ai.refreshKeyStatus() }
+            .onDisappear { stop() }
+        }
+        .tint(NoveliaStyle.brandGreen)
+    }
+
+    private func stop() {
+        operation = UUID()
+        work?.cancel()
+        work = nil
+    }
+
+    private func reset() {
+        stop()
+        plan = nil
+        selected = []
+        answers = nil
+        message = nil
+    }
+
+    private func run(_ title: String, action: @escaping @MainActor () async throws -> Void) {
+        guard work == nil else { return }
+        editing = false
+        status = title
+        message = nil
+        let token = UUID()
+        operation = token
+        work = Task { @MainActor in
+            defer { if operation == token { work = nil } }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { if operation == token { message = error.localizedDescription } }
+        }
+    }
+
+    private func search() {
+        guard work == nil else { return }
+        reset()
+        run("正在本机查找…") {
+            let prefix = await source.prefix()
+            let result = try await BookQuestionPlan.retrieve(question: question, chapter: source.chapter,
+                prefix: prefix, allPrevious: allPrevious, load: source.load)
+            try Task.checkCancellation()
+            plan = result
+            selected = Set(result.passages.prefix(2).map(\.id))
+        }
+    }
+
+    private func send(_ result: BookQuestionPlan) {
+        let config = ai.configuration
+        answers = nil
+        run("正在生成并核对引用…") {
+            let submission = try result.submission(selected: selected)
+            // 预览之后缓存可能已刷新。只核对选中的片段，变化时不静默替换后发送。
+            for passage in submission.sources {
+                try Task.checkCancellation()
+                let item = try await source.load(passage.chapter)
+                guard item.index == passage.chapter else { throw BookQuestionPlan.Failure.changed }
+                _ = try passage.hit(in: item.text)
+            }
+            try Task.checkCancellation()
+            guard config == ai.configuration else { throw BookQuestionPlan.Failure.changed }
+            let reply = try await ai.generate(submission.request)
+            try Task.checkCancellation()
+            guard config == ai.configuration else { throw BookQuestionPlan.Failure.changed }
+            answers = try submission.validate(reply.text)
+        }
+    }
+
+    private func visit(_ passage: BookQuestionPlan.Passage, quote: String? = nil) {
+        run("正在核对原文…") {
+            let item = try await source.load(passage.chapter)
+            try Task.checkCancellation()
+            guard item.index == passage.chapter else { throw BookQuestionPlan.Failure.changed }
+            let hit = try passage.hit(in: item.text, quote: quote)
+            dismiss()
+            source.jump(hit)
+        }
+    }
+}
+
+/// 默认只读本机缓存，明确点击后逐章发送。每次切换范围重新按已读上界取正文。
+@MainActor
+private struct TimelineSheet: View {
+    let source: LocalRecapSource
+    @ObservedObject var store: ReadingRecapStore
+    @ObservedObject var ai: ReadingAIStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var end: Int
+    @State private var count: Int
+    @State private var plans = [TimelineChapterPlan]()
+    @State private var results = [String: [TimelineEvent]]()
+    @State private var story = false
+    @State private var factsOnly = false
+    @State private var error: String?
+    @State private var progress: String?
+    @State private var work: Task<Void, Never>?
+    @State private var token = UUID()
+
+    init(source: LocalRecapSource, store: ReadingRecapStore, ai: ReadingAIStore) {
+        self.source = source; self.store = store; self.ai = ai
+        _end = State(initialValue: source.currentChapter)
+        _count = State(initialValue: max(1, min(3, source.currentChapter)))
+    }
+
+    private var start: Int { max(0, end - count) }
+    private var pending: [TimelineChapterPlan] { plans.filter { results[$0.id] == nil } }
+    private var scopeID: String { "\(start)-\(end)-\(count)" }
+
+    var body: some View {
+        CompatNavigationStack {
+            List {
+                if source.currentChapter > 0 {
+                    controls
+                    if let error { Text(error).foregroundStyle(NoveliaStyle.danger) }
+                    if !results.isEmpty { timeline }
+                } else {
+                    Text("读完第一章后，就能在这里整理章节摘要。")
+                }
+            }
+            .navigationTitle("章节摘要与时间线").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { stop(); dismiss() } } }
+        }
+        .tint(NoveliaStyle.brandGreen)
+        .task(id: scopeID) { await prepare() }
+        .onValueChange(of: ai.configuration) { _, _ in stop(); dismiss() }
+        .onDisappear { stop() }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if source.currentChapter > 1 {
+            Section {
+                HStack {
+                    Button("更早") { end = start }.disabled(start == 0)
+                    Spacer()
+                    Text(start + 1 == end ? "第 \(end) 章" : "第 \(start + 1)–\(end) 章").font(.headline)
+                    Spacer()
+                    Button("更晚") { end = min(source.currentChapter, end + count) }.disabled(end == source.currentChapter)
+                }.buttonStyle(.borderless)
+                Stepper("每次最多 \(count) 章", value: $count, in: 1...min(5, max(1, source.currentChapter)))
+            } footer: {
+                Text("只整理当前章之前的完整章节，跳读时可能包含略过的内容。前言、目录等非剧情页会跳过。")
+            }.disabled(work != nil)
+        }
+        Section {
+            if let progress {
+                HStack {
+                    ProgressView()
+                    Text(progress).font(.callout)
+                    Spacer()
+                    if work != nil { Button("停止") { stop() } }
+                }
+            } else if !pending.isEmpty {
+                ForEach(pending) { plan in
+                    Text(plan.chapter.title.isEmpty ? "第 \(plan.chapter.index + 1) 章" : plan.chapter.title)
+                        .font(.callout).lineLimit(2)
+                }
+                Button("生成 \(pending.count) 章摘要") { generate() }
+                    .disabled(!ai.isReadyForGeneration).accessibilityIdentifier("timeline-generate")
+            } else if !plans.isEmpty {
+                Label("已载入 \(plans.count) 章摘要", systemImage: "checkmark.circle")
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+            }
+        } header: {
+            if source.currentChapter == 1 && results.isEmpty { Text("当前章之前 · 仅第 1 章") }
+            else if !pending.isEmpty { Text("待生成 · 已缓存 \(results.count) 章") }
+        } footer: {
+            if !pending.isEmpty {
+                if ai.isReadyForGeneration {
+                    Text("仅发送上列章节正文至 \((try? ai.configuration.endpoint().host) ?? "已配置接口") · \(ai.configuration.model)，共 \(pending.reduce(0) { $0 + $1.chunks.count }) 次请求，可能产生费用。")
+                } else { Text("请先在「AI 阅读辅助」启用并配置服务。已缓存章节仍可查看。") }
+            }
+        }
+    }
+
+    @ViewBuilder private var timeline: some View {
+        let events = TimelineEvent.ordered(plans.flatMap { results[$0.id] ?? [] }
+            .filter { !factsOnly || $0.kind == .fact }, story: story)
+        Section {
+            Picker("排列方式", selection: $story) {
+                Text("叙述顺序").tag(false)
+                Text("故事时间").tag(true)
+            }.pickerStyle(.segmented)
+            Toggle("隐藏推测", isOn: $factsOnly)
+        } footer: {
+            Text(story ? "完整日期按先后排列。其余按回忆、主线、预叙和时间未明分组，组内保留叙述顺序。" : "按章节和引文位置排列。事实与推测由 AI 标注，点击摘要可核对原文。")
+        }
+        if events.isEmpty { Text(factsOnly ? "没有标注为事实的事件。" : "这些章节没有可提取的事件。") }
+        let groups = Dictionary(grouping: events, by: group)
+        ForEach(groupTitles(events), id: \.self) { title in
+            Section {
+                ForEach(groups[title] ?? []) { item in
+                    if let chapter = plans.first(where: { $0.chapter.index == item.evidence.chapter })?.chapter {
+                        NavigationLink {
+                            RecapEvidenceView(chapter: chapter, event: item.evidence)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack {
+                                    Text(item.kind == .fact ? "原文事实" : "AI 推测")
+                                        .foregroundStyle(item.kind == .fact ? NoveliaStyle.brandGreen : Color.orange)
+                                    if story { Text("第 \(chapter.index + 1) 章") }
+                                    if !item.time.isEmpty && (!story || item.dateKey == nil) { Text(verbatim: item.time) }
+                                }.font(.caption.weight(.medium))
+                                Text(verbatim: item.evidence.summary)
+                                Text(verbatim: item.evidence.quote).lineLimit(2).font(.footnote).foregroundStyle(.secondary)
+                            }.padding(.vertical, 4)
+                        }.accessibilityIdentifier("timeline-" + item.kind.rawValue)
+                    }
+                }
+            } header: {
+                if !story, let first = groups[title]?.first, !first.evidence.title.isEmpty {
+                    Text(verbatim: first.evidence.title)
+                } else { Text(verbatim: title) }
+            }
+        }
+    }
+
+    private func group(_ item: TimelineEvent) -> String {
+        if story {
+            guard let date = item.dateKey else { return item.phase.title }
+            return "\(date / 10000)年\(date / 100 % 100)月\(date % 100)日"
+        }
+        return "第 \(item.evidence.chapter + 1) 章"
+    }
+
+    private func groupTitles(_ events: [TimelineEvent]) -> [String] {
+        var seen = Set<String>()
+        return events.map(group).filter { seen.insert($0).inserted }
+    }
+
+    private func prepare() async {
+        stop()
+        plans = []; results = [:]; error = nil
+        guard end > 0 else { return }
+        let id = token
+        ai.refreshKeyStatus()
+        progress = "正在核对本机章节…"
+        defer { if id == token { progress = nil } }
+        do {
+            let chapters = try await source.load(start..<end)
+            try Task.checkCancellation()
+            guard id == token else { return }
+            let prepared = try chapters.filter {
+                !CharacterExtractionPlan.isNonStoryTitle($0.title) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }.map {
+                try TimelineChapterPlan(chapter: $0, boundary: source.currentChapter, identity: source.identity, configuration: ai.configuration)
+            }
+            guard !prepared.isEmpty else { throw ReadingRecapError.invalidScope }
+            plans = prepared
+            for plan in prepared { results[plan.id] = store.timeline(plan) }
+        } catch { if id == token && !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+
+    private func stop() {
+        token = UUID()
+        work?.cancel(); work = nil; progress = nil
+    }
+
+    private func generate() {
+        guard work == nil else { return }
+        let id = token, queue = pending
+        error = nil
+        work = Task { @MainActor in
+            defer { if token == id { work = nil; progress = nil } }
+            do {
+                for (index, plan) in queue.enumerated() {
+                    try Task.checkCancellation()
+                    progress = "正在整理 \(index + 1)/\(queue.count) 章"
+                    let values = try await plan.generate(ai: ai, store: store)
+                    guard id == token else { return }
+                    results[plan.id] = values
+                }
+            } catch { if id == token && !Task.isCancelled { self.error = error.localizedDescription } }
+        }
     }
 }

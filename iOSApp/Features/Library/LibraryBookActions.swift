@@ -345,7 +345,7 @@ struct LibrarySeriesTarget: Identifiable, Equatable {
     let name: String
 }
 
-/// 收拢书籍操作页的全部弹窗状态，避免同一视图堆叠多个 `.sheet(item:)` 引发跨系统版本时序竞争。
+/// 收拢书籍操作页的全部弹窗状态，避免同一视图堆叠多个 `.compatSheet(item:)` 引发跨系统版本时序竞争。
 private enum LibraryBookActiveSheet: Identifiable {
     case updateConfiguration(DownloadedWebNovel)
     case chapterUpdate(DownloadedWebNovel)
@@ -464,11 +464,11 @@ struct LibraryBookActionDialogs: ViewModifier {
             .compatNavigationDestination(item: $actions.characterBook) { book in
                 characterEntry(for: book)
             }
-            .sheet(item: $actions.panelBook, onDismiss: actions.finishPresentation) { book in
+            .compatSheet(item: $actions.panelBook, onDismiss: actions.finishPresentation) { book in
                 LibraryBookMenuItems(book: book, actions: actions, open: open, panel: true)
                     .compatPresentationDetents(.height(panelHeight(for: book)), .large)
             }
-            .sheet(item: activeSheet, onDismiss: actions.finishPresentation) { sheet in
+            .compatSheet(item: activeSheet, onDismiss: actions.finishPresentation) { sheet in
                 sheetContent(for: sheet)
             }
             .alert("《\(actions.missingCloudBook?.title ?? "")》的云端文件缺失",

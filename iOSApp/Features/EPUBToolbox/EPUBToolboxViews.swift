@@ -317,7 +317,7 @@ struct EPUBToolboxView: View {
                 model.selectLibraryBook(initialBook)
             }
         }
-        .sheet(isPresented: $isShowingLibraryPicker) {
+        .compatSheet(isPresented: $isShowingLibraryPicker) {
             CompatNavigationStack {
                 EPUBToolboxLibraryPickerView(books: localEPUBBooks) { selected in
                     isShowingLibraryPicker = false
@@ -325,7 +325,7 @@ struct EPUBToolboxView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingMetadataEditor) {
+        .compatSheet(isPresented: $isShowingMetadataEditor) {
             if let target = model.source {
                 EPUBMetadataEditorSheet(
                     sourceURL: target.fileURL,
@@ -335,7 +335,7 @@ struct EPUBToolboxView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingTOCEditor) {
+        .compatSheet(isPresented: $isShowingTOCEditor) {
             if let target = model.source {
                 EPUBTOCEditorSheet(
                     sourceURL: target.fileURL,
@@ -345,7 +345,7 @@ struct EPUBToolboxView: View {
                 }
             }
         }
-        .sheet(isPresented: Binding(
+        .compatSheet(isPresented: Binding(
             get: { shareURL != nil },
             set: { if !$0 { shareURL = nil } }
         )) {

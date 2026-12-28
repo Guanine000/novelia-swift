@@ -15,6 +15,24 @@ spec.loader.exec_module(release)
 
 
 class LocalReleaseTests(unittest.TestCase):
+    def test_framework_links_are_exact_and_internal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            framework = root / release.cache.ECH_FRAMEWORK
+            (framework / "Versions/A/Headers").mkdir(parents=True)
+            (framework / "Versions/Current").symlink_to("A")
+            entry = framework / "Headers"
+            entry.symlink_to("Versions/Current/Headers")
+            name = entry.relative_to(root)
+            self.assertEqual(release.cache.source_hash(root, name), "link:Versions/Current/Headers")
+            entry.unlink()
+            entry.symlink_to("Versions/A/Headers")
+            with self.assertRaises(RuntimeError):
+                release.cache.source_hash(root, name)
+            (root / "other").symlink_to("Versions/Current")
+            with self.assertRaises(RuntimeError):
+                release.cache.source_hash(root, "other")
+
     def test_release_pagination_and_validation_symbols(self):
         script = Path(__file__).with_name("check_architecture_release.py")
         with tempfile.TemporaryDirectory() as directory:
@@ -268,12 +286,12 @@ packages:
                 build.assert_called_once()
 
     def test_both_ipa_modes_share_checks_and_preserve_names(self):
-        for prefix, names in [(None, ["Novelia", "NoveliaLegacy"]), ("test", ["test", "test-ios15"])]:
+        for prefix, names in [(None, ["Novelia", "NoveliaLegacy"]), ("test", ["test", "test-ios15"]), ("main-test", ["main-test"])]:
             with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as directory, \
                     mock.patch.object(release, "source_files", return_value=[]), \
                     mock.patch.object(release, "run") as run, mock.patch.object(release, "validate_ipa") as validate:
                 out = Path(directory)
-                paths = release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {}, prefix=prefix)
+                paths = release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {}, prefix=prefix, main_test=prefix == "main-test")
                 self.assertEqual(paths, [out / (name + "-unsigned.ipa") for name in names])
                 commands = [call.args[0] for call in run.call_args_list]
                 builds = [cmd for cmd in commands if cmd[0] == "xcodebuild"]

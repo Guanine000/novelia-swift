@@ -140,7 +140,7 @@ struct DownloadQueueView: View {
         .safeAreaInset(edge: .bottom) { if editing { batchBar } }
         .onValueChange(of: kind) { _, _ in selected.removeAll() }
         .onValueChange(of: visibleIDs) { _, ids in selected.formIntersection(ids) }
-        .sheet(item: $detail) { item in
+        .compatSheet(item: $detail) { item in
             DownloadTaskPanel(original: item, queue: queue)
         }
         .alert(item: $confirmation) { prompt in

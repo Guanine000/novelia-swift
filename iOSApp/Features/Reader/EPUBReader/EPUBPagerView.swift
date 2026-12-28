@@ -87,6 +87,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     var onAnnotationTap: (UUID) -> Void = { _ in }
     var onHighlightSelection: (NSRange, String) -> Void = { _, _ in }
     var onStyleSelection: (NSRange, String) -> Void = { _, _ in }
+    var onBookmarkSelection: ((NSRange, String) -> Void)? = nil
     var onNoteSelection: (NSRange, String) -> Void = { _, _ in }
     /// 选区状态变化回调（供外层实时屏蔽下拉书签手势）。
     var onSelectionChange: (Bool) -> Void = { _ in }
@@ -130,6 +131,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
         view.annotationTapHandler = onAnnotationTap
         view.highlightSelectionHandler = onHighlightSelection
         view.styleSelectionHandler = onStyleSelection
+        view.bookmarkSelectionHandler = onBookmarkSelection
         view.noteSelectionHandler = onNoteSelection
         view.selectionChangeHandler = onSelectionChange
         container.update(images: images, curl: curlEnabled, isRightToLeft: isRightToLeft,
@@ -168,6 +170,7 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
     var annotationTapHandler: ((UUID) -> Void)?
     var highlightSelectionHandler: ((NSRange, String) -> Void)?
     var styleSelectionHandler: ((NSRange, String) -> Void)?
+    var bookmarkSelectionHandler: ((NSRange, String) -> Void)?
     var noteSelectionHandler: ((NSRange, String) -> Void)?
     private let strip = UIView()
     private let speechLayer = CAShapeLayer()
@@ -746,6 +749,12 @@ extension EPUBPagerUIView: UIEditMenuInteractionDelegate {
             self.clearSelection(); self.styleSelectionHandler?(range, selectedText)
         }
         var items: [UIMenuElement] = [highlight, note, mark, copy, lookup]
+        if let handler = bookmarkSelectionHandler, let range = selectedRange {
+            items.insert(UIAction(title: "段落书签", image: UIImage(systemName: "bookmark")) { [weak self] _ in
+                self?.clearSelection()
+                handler(range, selectedText)
+            }, at: 3)
+        }
         if let handler = characterLookupHandler {
             items.append(UIAction(title: "人物词条", image: UIImage(systemName: "person.text.rectangle")) { [weak self] _ in
                 self?.clearSelection(); handler(selectedText)

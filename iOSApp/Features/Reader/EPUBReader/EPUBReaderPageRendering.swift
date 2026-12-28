@@ -257,7 +257,7 @@ extension EPUBReaderModel {
         guard let bookKey = bookmarkKey, let pageBook,
               let text = pageBook.sourceText(spineIndex: spineIndex),
               spineIndex >= 0, pageIndex >= 0 else { return [] }
-        let annotations = settings.annotations.annotations(for: bookKey, chapter: spineIndex)
+        let annotations = settings.annotations.annotations(for: bookKey, chapter: spineIndex, chapterID: webChapterID(spineIndex))
         guard !annotations.isEmpty else { return [] }
         var result: [EPUBPagerView.PageHighlight] = []
         for annotation in annotations {
@@ -344,6 +344,17 @@ extension EPUBReaderModel {
         return nsText.substring(with: NSRange(location: start, length: end - start))
     }
 
+    func bookmarkSelection(_ range: NSRange, quote: String) {
+        let index = location.spineIndex
+        guard let novel = onlineNovelForBookmarks, let id = novel.passageChapter(index),
+              let text = pageBook?.sourceText(spineIndex: index), !text.isEmpty, NSMaxRange(range) <= text.utf16.count else { return }
+        do {
+            try settings.bookmarks.add(bookKey: novel.passageKey, chapterIndex: index,
+                progression: Double(range.location) / Double(text.utf16.count),
+                chapterTitle: novel.chapters[index].title, snippet: quote, chapterID: id)
+        } catch { annotationError = error.localizedDescription }
+    }
+
     /// 打开编辑器前固定选区，保存时不会误用翻页或重排后的章节。
     func prepareAnnotation(range: NSRange, quote: String, edit: Bool, quick: Bool = false) -> AnnotationPresentation? {
         guard let bookKey = bookmarkKey,
@@ -372,6 +383,14 @@ extension EPUBReaderModel {
     }
 
     func jump(to annotation: ReaderAnnotation) {
+        if let online = onlineNovelForBookmarks {
+            guard let chapter = online.chapters.firstIndex(where: { $0.id == annotation.chapterID }) else {
+                annotationError = "原章节已不在目录中，摘录快照仍然保留。"
+                return
+            }
+            jump(toPassage: ReaderPassage(chapter: chapter, annotation: annotation))
+            return
+        }
         jump(toChapter: annotation.chapterIndex, progression: annotation.progression ?? 0,
              exactOffset: annotation.startUTF16)
     }
@@ -383,7 +402,7 @@ extension EPUBReaderModel {
             if !annotationHighlights.isEmpty { annotationHighlights = [] }
             return
         }
-        let annotations = settings.annotations.annotations(for: bookKey, chapter: location.spineIndex)
+        let annotations = settings.annotations.annotations(for: bookKey, chapter: location.spineIndex, chapterID: webChapterID(location.spineIndex))
         var next: [AnnotationHighlight] = []
         for annotation in annotations {
             guard annotation.style != .noteOnly, let range = ReaderAnnotationResolver.resolve(annotation, in: text) else { continue }

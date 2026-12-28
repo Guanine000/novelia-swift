@@ -63,3 +63,28 @@ extension WenkuVolumeSnapshotTests {
         XCTAssertNil(WenkuVolumeSnapshot.make(from: try detail([], metadata: covers)))
     }
 }
+
+final class WenkuCatalogLevelTests: XCTestCase {
+    func testWebLevelCodesAndAccountEligibility() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cutoff = now.addingTimeInterval(-30 * 86400)
+        let basic: [WenkuCatalogLevel] = [.all, .lightNovel, .lightLiterature, .literature, .nonfiction]
+        XCTAssertEqual(WenkuCatalogLevel.available(to: nil), basic)
+        XCTAssertEqual(basic.map(\.rawValue), [0, 1, 2, 3, 4])
+        var claims = NoveliaAccountClaims(username: "test", role: "member", userID: 1, createdAt: cutoff.addingTimeInterval(1))
+        XCTAssertEqual(WenkuCatalogLevel.available(to: claims, now: now), basic)
+        claims.createdAt = cutoff
+        for role in ["member", "restricted", "trusted", "admin"] {
+            claims.role = role
+            XCTAssertEqual(WenkuCatalogLevel.available(to: claims, now: now), basic + [.adultMale, .adultFemale])
+        }
+        XCTAssertEqual(WenkuCatalogLevel.adultMale.rawValue, 5)
+        XCTAssertEqual(WenkuCatalogLevel.adultFemale.rawValue, 6)
+        for role in ["banned", "unknown"] {
+            claims.role = role
+            XCTAssertEqual(WenkuCatalogLevel.available(to: claims, now: now), basic)
+        }
+        claims.role = "admin"; claims.createdAt = nil
+        XCTAssertEqual(WenkuCatalogLevel.available(to: claims, now: now), basic)
+    }
+}

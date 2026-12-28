@@ -65,6 +65,18 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
     var markStyle: MarkStyle? = nil
     // 保留原有五色枚举作为旧客户端的回退值，精确 RGB 独立随标注同步。
     var customColorHex: String? = nil
+    /// 收藏归这条摘录所有，与本机的收藏色板互不影响。旧记录缺省为未收藏。
+    var favorite: Bool? = nil
+    // 旧记录没有范围字段，仍按正文选区处理。自由笔记不使用虚构引文或页内定位。
+    enum NoteScope: String, Codable, Sendable {
+        case book, chapter
+        var title: String { self == .book ? "整书笔记" : "章节笔记" }
+    }
+    var noteScope: NoteScope? = nil
+    var sectionTitle: String? = nil
+    var isFavorite: Bool { favorite == true }
+    var inkKey: String { Self.normalizedHex(customColorHex).map { "#" + $0 } ?? color.rawValue }
+    var hasNote: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     static func normalizedHex(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let hex = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
@@ -82,16 +94,25 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
             && validKeyPrefixes.contains { key.hasPrefix($0) }
     }
 
-    var isValid: Bool {
+    var isValid: Bool { isValidDraftTarget && (noteScope == nil || hasNote) }
+
+    // 新建草稿的输入独立保存，目标快照可以暂时没有正文。
+    var isValidDraftTarget: Bool {
         guard Self.isValidBookKey(bookKey), chapterIndex >= 0,
               customColorHex == nil || Self.normalizedHex(customColorHex) != nil,
               (chapterID?.count ?? 0) <= 1_000, (resourceHref?.utf8.count ?? 0) <= 2_048,
-              startUTF16 >= 0, endUTF16 > startUTF16,
-              !quote.isEmpty, quote.utf16.count <= Self.maxQuoteLength,
+              (sectionTitle?.utf16.count ?? 0) <= 512,
               prefix.utf16.count <= Self.maxContextLength, suffix.utf16.count <= Self.maxContextLength,
               projectionIdentity.utf8.count <= 128, note.utf16.count <= Self.maxNoteLength,
               createdAt.timeIntervalSince1970.isFinite, updatedAt.timeIntervalSince1970.isFinite
         else { return false }
+        if let noteScope {
+            return startUTF16 == 0 && endUTF16 == 0 && quote.isEmpty && prefix.isEmpty && suffix.isEmpty
+                && progression == nil && resourceHref == nil && style == .noteOnly
+                && (noteScope == .chapter || (chapterIndex == 0 && chapterID == nil && sectionTitle == nil))
+        }
+        guard startUTF16 >= 0, endUTF16 > startUTF16, !quote.isEmpty,
+              quote.utf16.count <= Self.maxQuoteLength else { return false }
         if let progression {
             guard progression.isFinite, (0...1).contains(progression) else { return false }
         }
@@ -100,9 +121,11 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
 
     /// 同一章且范围相交视为重叠；两端的稳定章节 ID 都存在时必须一致。
     static func overlaps(_ lhs: ReaderAnnotation, _ rhs: ReaderAnnotation) -> Bool {
-        guard !lhs.isDeleted, !rhs.isDeleted, lhs.bookKey == rhs.bookKey, lhs.chapterIndex == rhs.chapterIndex else {
+        guard lhs.noteScope == nil, rhs.noteScope == nil, !lhs.isDeleted, !rhs.isDeleted, lhs.bookKey == rhs.bookKey else {
             return false
         }
+        if lhs.chapterIndex != rhs.chapterIndex,
+           !(lhs.bookKey.hasPrefix("online:") && lhs.chapterID != nil && lhs.chapterID == rhs.chapterID) { return false }
         if let left = lhs.chapterID, let right = rhs.chapterID, left != right { return false }
         return lhs.startUTF16 < rhs.endUTF16 && rhs.startUTF16 < lhs.endUTF16
     }
@@ -190,6 +213,7 @@ enum ReaderAnnotationResolver {
 
     /// 返回章节 UTF-16 范围；找不到或有无法区分的多个候选时返回 nil，交给界面标记失效。
     static func resolve(_ annotation: ReaderAnnotation, in text: String) -> NSRange? {
+        guard annotation.noteScope == nil else { return nil }
         let source = text as NSString
         let range = annotation.range
         if range.location >= 0, NSMaxRange(range) <= source.length,
@@ -197,6 +221,11 @@ enum ReaderAnnotationResolver {
             return range
         }
         let candidates = occurrences(of: annotation.quote, in: source)
+        // 同一段落在滚动文本与 XHTML 中可能有不同的换行和缩进。只接受完整引文，
+        // 译文已经改变时由调用方保留快照，不能把比例当作可绘制范围。
+        if candidates.isEmpty, annotation.bookKey.hasPrefix("online:") || annotation.bookKey.hasPrefix("txt:") {
+            return locateSelection(quote: annotation.quote, in: text, near: annotation.progression ?? 0)
+        }
         guard !candidates.isEmpty else { return nil }
         if candidates.count == 1 { return candidates[0] }
 
@@ -258,6 +287,7 @@ enum LibraryGlobalSearch {
         let bookKey: String
         let bookTitle: String
         let chapterIndex: Int
+        let noteScope: ReaderAnnotation.NoteScope?
         let quote: String
         let note: String
         let color: ReaderAnnotation.Color
@@ -294,7 +324,7 @@ enum LibraryGlobalSearch {
                     bookKey: item.bookKey,
                     bookTitle: title,
                     chapterIndex: item.chapterIndex,
-                    quote: item.quote,
+                    noteScope: item.noteScope, quote: item.quote,
                     note: item.note,
                     color: item.color, customColorHex: item.customColorHex,
                     updatedAt: item.updatedAt
@@ -332,5 +362,92 @@ enum LibraryGlobalSearch {
             .sorted { $0.updatedAt > $1.updatedAt }
             .prefix(limit)
             .map { $0 }
+    }
+}
+
+/// 输入由单书 Store 按原文位置排序。列表与导出消费同一份结果，避免分享被筛掉的笔记。
+struct AnnotationQuery: Equatable {
+    enum NoteFilter: String, CaseIterable { case all = "不限笔记", withNote = "有笔记", withoutNote = "无笔记" }
+    enum Order: String, CaseIterable { case chapter = "章节顺序", newest = "最新创建", oldest = "最早创建" }
+    enum Kind: String, CaseIterable { case all = "全部类型", excerpt = "摘录", chapter = "章节笔记", book = "整书笔记" }
+    var kind = Kind.all
+    var keyword = ""
+    var notes = NoteFilter.all
+    var order = Order.chapter
+    var favoritesOnly = false
+    var ink: String?
+    var style: ReaderAnnotation.MarkStyle?
+
+    var trimmed: String { keyword.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasFilters: Bool { kind != .all || notes != .all || favoritesOnly || ink != nil || style != nil }
+    var restricted: Bool { hasFilters || !trimmed.isEmpty }
+
+    func results(in items: [ReaderAnnotation]) -> [ReaderAnnotation] {
+        let term = trimmed
+        let matches = items.filter { item in
+            let type: Kind = item.noteScope == .book ? .book : (item.noteScope == .chapter ? .chapter : .excerpt)
+            guard kind == .all || kind == type, !item.isDeleted, !favoritesOnly || item.isFavorite,
+                  ink == nil || (item.noteScope == nil && item.inkKey == ink),
+                  style == nil || (item.noteScope == nil && item.style == style),
+                  notes == .all || item.hasNote == (notes == .withNote) else { return false }
+            return term.isEmpty || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
+        }
+        guard order != .chapter else { return matches }
+        return matches.sorted { order == .newest ? $0.createdAt > $1.createdAt : $0.createdAt < $1.createdAt }
+    }
+
+    static func markdown(_ rows: [ReaderAnnotation], book: String, chapter: (Int) -> String?) -> String {
+        var lines = ["# \(book)", ""]
+        var previous: String?
+        for row in rows {
+            let heading = row.noteScope == .book ? "整书笔记"
+                : (row.sectionTitle ?? chapter(row.chapterIndex) ?? "第 \(row.chapterIndex + 1) 章")
+            let group = "\(row.noteScope == .book)-\(row.chapterIndex)-\(heading)"
+            if group != previous {
+                lines += ["## " + heading, ""]
+                previous = group
+            }
+            if row.noteScope == nil {
+                lines += ["> " + row.quote.replacingOccurrences(of: "\n", with: "\n> "), ""]
+            } else if row.noteScope == .chapter {
+                lines += ["**章节笔记**", ""]
+            }
+            if row.hasNote { lines += [row.note, ""] }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// 保存的摘录始终以创建时的文字为准。只有跳转可以退回比例，绘制必须重新核对引文。
+struct ReaderPassage: Identifiable {
+    let id = UUID()
+    let chapter: Int
+    let progression: Double
+    let snippet: String
+    let annotation: ReaderAnnotation?
+
+    init(chapter: Int, bookmark: ReaderBookmark?) {
+        self.chapter = chapter
+        progression = bookmark?.chapterProgression ?? 0
+        snippet = bookmark?.snippet ?? ""
+        annotation = nil
+    }
+
+    init(chapter: Int, annotation: ReaderAnnotation) {
+        self.chapter = chapter
+        progression = annotation.progression ?? 0
+        snippet = annotation.quote
+        self.annotation = annotation
+    }
+
+    func match(in text: String) -> NSRange? {
+        if let annotation { return ReaderAnnotationResolver.resolve(annotation, in: text) }
+        guard !snippet.isEmpty else { return nil }
+        // 书签摘要可能跨段，分页和滚动使用的换行符不同。
+        return ReaderAnnotationResolver.locateSelection(quote: snippet, in: text, near: progression)
+    }
+
+    func offset(in text: String) -> Int {
+        match(in: text)?.location ?? min(max(0, text.utf16.count - 1), Int(progression * Double(text.utf16.count)))
     }
 }

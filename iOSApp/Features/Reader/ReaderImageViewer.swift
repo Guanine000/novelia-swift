@@ -192,7 +192,7 @@ struct ReaderImageViewer: View {
         }
         .statusBarHidden(!showsChrome)
         .onAppear { index = presentation.startIndex }
-        .sheet(isPresented: Binding(get: { sharedImage != nil }, set: { if !$0 { sharedImage = nil } })) {
+        .compatSheet(isPresented: Binding(get: { sharedImage != nil }, set: { if !$0 { sharedImage = nil } })) {
             if let sharedImage { ReaderActivityView(items: [sharedImage]) }
         }
     }
@@ -638,7 +638,7 @@ struct RemoteIllustrationViewer: View {
         }
         .statusBarHidden(!showsChrome)
         .onAppear { index = min(max(startIndex, 0), max(urls.count - 1, 0)) }
-        .sheet(isPresented: Binding(get: { sharedImage != nil }, set: { if !$0 { sharedImage = nil } })) {
+        .compatSheet(isPresented: Binding(get: { sharedImage != nil }, set: { if !$0 { sharedImage = nil } })) {
             if let sharedImage { ReaderActivityView(items: [sharedImage]) }
         }
     }

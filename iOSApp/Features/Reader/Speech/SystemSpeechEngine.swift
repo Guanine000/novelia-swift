@@ -356,7 +356,7 @@ struct ReaderSpeechPresentation: ViewModifier {
                 if !controller.isAvailable || !controller.isActive { rebuild() }
             }
         }
-        .sheet(isPresented: $isPresented) {
+        .compatSheet(isPresented: $isPresented) {
             SpeechControlView(controller: controller, session: controller.session,
                               anchor: anchor(), title: title, onEngineChange: rebuild,
                               onStart: { controller.start(from: anchor()) },

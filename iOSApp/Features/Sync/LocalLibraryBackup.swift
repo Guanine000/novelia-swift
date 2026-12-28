@@ -530,7 +530,7 @@ struct LocalBackupView: View {
             }
         }
         .navigationTitle("本地备份与恢复")
-        .sheet(item: $exportedShare, onDismiss: {
+        .compatSheet(item: $exportedShare, onDismiss: {
             if let url = exportedShare?.url { try? FileManager.default.removeItem(at: url) }
         }) { share in
             LibraryArchiveShareSheet(url: share.url)

@@ -194,3 +194,48 @@ final class ReadingPositionStore: ReadingPositionSynchronizing {
         }
     }
 }
+
+enum ReadingJumpDirection { case back, forward, origin }
+
+/// 每个阅读器独享的临时历史。只存离开时的位置，普通翻页后再返回也能前进到最新阅读处。
+struct ReadingJumpHistory<Point: Equatable> {
+    private var past: [Point] = []
+    private var future: [Point] = []
+
+    var backCount: Int { past.count }
+    var canForward: Bool { !future.isEmpty }
+
+    mutating func record(_ point: Point) {
+        future.removeAll()
+        guard past.last != point else { return }
+        // 长时间查阅仍保留首次起点，超出上限时淘汰最早的中间位置。
+        if past.count == 64 { past.remove(at: 1) }
+        past.append(point)
+    }
+
+    /// 异步引擎在副本上试走，成功定位后才替换原历史。
+    mutating func travel(_ direction: ReadingJumpDirection, from current: Point) -> Point? {
+        switch direction {
+        case .back:
+            // 搜索可能命中当前页，也要允许撤销高亮，且不制造无效的前进记录。
+            if past.count == 1, past.last == current { return past.popLast() }
+            while past.last == current { past.removeLast() }
+            guard let target = past.popLast() else { return nil }
+            if future.last != current { future.append(current) }
+            return target
+        case .forward:
+            if future.count == 1, future.last == current { return future.popLast() }
+            while future.last == current { future.removeLast() }
+            guard let target = future.popLast() else { return nil }
+            if past.last != current { past.append(current) }
+            return target
+        case .origin:
+            guard let target = past.first else { return nil }
+            // 一键返回等同于连续后退，允许按访问顺序重新前进。
+            future.append(current)
+            future.append(contentsOf: past.dropFirst().reversed())
+            past.removeAll()
+            return target
+        }
+    }
+}

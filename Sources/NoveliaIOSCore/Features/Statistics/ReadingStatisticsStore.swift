@@ -282,21 +282,53 @@ struct KeychainReadingDeviceIDStore: ReadingDeviceIDStoring {
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let id = String(data: data, encoding: .utf8), !id.isEmpty else { return nil }
-        return id
+        if SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data, let id = String(data: data, encoding: .utf8), !id.isEmpty {
+            return id
+        }
+#if targetEnvironment(macCatalyst)
+        if let data = MacCatalystLocalKeychainFallback.read(service: Self.service, account: Self.account),
+           let id = String(data: data, encoding: .utf8), !id.isEmpty {
+            return id
+        }
+#endif
+        return nil
     }
 
     func save(_ id: String) -> Bool {
         let value = Data(id.utf8)
         let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: value] as CFDictionary)
-        if updated == errSecSuccess { return true }
-        guard updated == errSecItemNotFound else { return false }
+        if updated == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+            MacCatalystLocalKeychainFallback.delete(service: Self.service, account: Self.account)
+#endif
+            return true
+        }
+        if updated != errSecItemNotFound {
+#if targetEnvironment(macCatalyst)
+            if updated == errSecMissingEntitlement || updated == errSecNotAvailable {
+                return MacCatalystLocalKeychainFallback.save(value, service: Self.service, account: Self.account)
+            }
+#endif
+            return false
+        }
         var attributes = query
         attributes[kSecValueData as String] = value
         // ThisDeviceOnly：不进入备份迁移，新设备恢复备份后读不到，从而识别出偏好是复制来的。
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+            MacCatalystLocalKeychainFallback.delete(service: Self.service, account: Self.account)
+#endif
+            return true
+        }
+#if targetEnvironment(macCatalyst)
+        if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable {
+            return MacCatalystLocalKeychainFallback.save(value, service: Self.service, account: Self.account)
+        }
+#endif
+        return false
     }
 }
 

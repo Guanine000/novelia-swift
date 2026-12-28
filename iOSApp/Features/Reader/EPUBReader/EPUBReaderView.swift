@@ -52,6 +52,7 @@ private struct EPUBReaderViewContent: View {
     @State private var isShowingStyle = false
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
+    @State private var bookQuestion: BookQuestionSource?
     @State private var isShowingBookmarks = false
     @State private var bookmarksTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var didCopyDiagnostics = false
@@ -146,7 +147,7 @@ private struct EPUBReaderViewContent: View {
                         .padding(.vertical, 8)
                         .background(.thinMaterial, in: Capsule())
                     }
-                    if model.readingReturnPoint != nil {
+                    if model.jumpHistory.backCount > 0 {
                         ReaderTOCReturnButton(jumpID: $tocReturnID) {
                             model.returnToReading()
                         }
@@ -213,7 +214,7 @@ private struct EPUBReaderViewContent: View {
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
                 updateBatteryLevel()
             }
-            .sheet(isPresented: Binding(get: { showsTOCDiagnostics && model.isShowingTOCDiagnosticsPrompt },
+            .compatSheet(isPresented: Binding(get: { showsTOCDiagnostics && model.isShowingTOCDiagnosticsPrompt },
                                         set: { model.isShowingTOCDiagnosticsPrompt = $0 })) { tocDiagnosticsPrompt }
             .onValueChange(of: showsTOCDiagnostics) { _, enabled in
                 if !enabled { model.isShowingTOCDiagnosticsPrompt = false }
@@ -254,19 +255,20 @@ private struct EPUBReaderViewContent: View {
         .readerSideDrawer(isPresented: $isShowingTOC, isDark: model.isDarkMode) { tocSheet }
         .modifier(ReaderImagePresenter(library: model.imageLibrary, chapterTitle: { model.chapterTitle($0) },
                                        onJump: { model.jump(toImage: $0) }))
-        .sheet(item: $model.remoteIllustration) { presentation in
+        .compatSheet(item: $model.remoteIllustration) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
         }
-        .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
+        .modifier(ReaderPullBookmark(key: model.currentBookmarkKey ?? model.bookmarkKey,
             page: model.status == .ready ? model.currentPageRange : nil, title: currentChapterTitle,
             chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
             chromeVisible: showChrome,
             showsRibbon: false,
             isPullBlocked: { model.isSelectingText },
             snippet: { model.currentPageSnippet }))
-        .sheet(isPresented: $isShowingBookmarks) {
+        .compatSheet(item: $bookQuestion) { BookQuestionSheet(source: $0) }
+        .compatSheet(isPresented: $isShowingBookmarks) {
             if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {
-                OnlineBookmarkList(novel: novel) { model.jump(toChapter: $0, progression: 0) }
+                OnlineBookmarkList(novel: novel) { model.jump(toPassage: $0) }
             } else if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,
                                            chapterTitle: { model.chapterTitle($0) },
@@ -294,7 +296,7 @@ private struct EPUBReaderViewContent: View {
         }
         .onValueChange(of: appPaperStyleRaw) { _, _ in model.refreshBackground() }
         .onValueChange(of: backgrounds.revision) { _, _ in model.refreshBackground() }
-        .sheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
+        .compatSheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
         .overlay {
             if let note = model.activeNote {
                 EPUBNotePopover(note: note) {
@@ -349,6 +351,9 @@ private struct EPUBReaderViewContent: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
+                Button { bookQuestion = model.questionSource(cached: textBook?.searchChapterText) } label: {
+                    Label("书内问答", systemImage: "text.bubble")
+                }.disabled(model.status != .ready || model.currentPageRange == nil)
                 if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
                 Button {
                     bookmarksTab = .search; isShowingBookmarks = true
@@ -374,14 +379,9 @@ private struct EPUBReaderViewContent: View {
                     }
                     .accessibilityLabel("插图画廊")
                 }
-                if model.readingReturnPoint != nil {
-                    Button {
-                        tocReturnID = nil
-                        model.returnToReading()
-                    } label: {
-                        Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
-                    }
-                    .accessibilityLabel("回到刚才阅读处")
+                ReaderHistoryActions(backCount: model.jumpHistory.backCount, canForward: model.jumpHistory.canForward) { direction in
+                    tocReturnID = nil
+                    model.returnToReading(direction)
                 }
             }
         )
@@ -525,7 +525,7 @@ private struct EPUBReaderViewContent: View {
         if let novel = textBook?.onlineNovel {
             let json = settings.defaults.string(forKey: SettingsKey.bookmarks(novelID: novel.id)) ?? "[]"
             if let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) {
-                counts[.bookmarks] = ids.count
+                counts[.bookmarks] = ids.count + settings.bookmarks.bookmarks(for: novel.passageKey).count
             }
         } else if let key = model.bookmarkKey ?? settings.activeBookID {
             let legacy = model.legacyBookmarkKey.map { settings.bookmarks.bookmarks(for: $0).filter { model.webChapterID($0.chapterIndex) == nil } } ?? []
@@ -626,9 +626,9 @@ private struct EPUBReaderViewContent: View {
             },
             bookmarks: {
                 if let novel = textBook?.onlineNovel {
-                    OnlineBookmarksDrawerPane(novel: novel, palette: palette) { index in
+                    OnlineBookmarksDrawerPane(novel: novel, palette: palette, store: settings.bookmarks) { passage in
                         isShowingTOC = false
-                        model.jump(toChapter: index, progression: 0)
+                        model.jump(toPassage: passage)
                     }
                 } else if let key = model.bookmarkKey ?? settings.activeBookID {
                     ReaderBookmarksDrawerPane(
@@ -652,7 +652,9 @@ private struct EPUBReaderViewContent: View {
                         bookKey: key,
                         bookTitle: model.source?.bookTitle ?? "阅读",
                         chapterTitle: { model.chapterTitle($0) },
-                        palette: palette
+                        palette: palette,
+                        currentChapter: model.currentPageRange?.chapter,
+                        chapterID: { model.webChapterID($0) }, onlineNovel: textBook?.onlineNovel
                     ) { annotation in
                         isShowingTOC = false
                         model.jump(to: annotation)
@@ -746,6 +748,8 @@ private struct EPUBReaderViewContent: View {
                          },
                          onMarkIssue: { model.markIssue() }, online: textBook?.onlineNovel != nil,
                          hasLocalMetrics: model.localTimeSource != nil, supportsTextMode: textBook != nil, supportsNativePageTurn: true)
+            .environmentObject(settings)
+            .environmentObject(backgrounds)
     }
 }
 
@@ -776,6 +780,11 @@ private struct EPUBReaderPageSurface: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.size == rhs.size && lhs.pageInsets == rhs.pageInsets && lhs.curlEnabled == rhs.curlEnabled && lhs.speechRects == rhs.speechRects && lhs.searchRects == rhs.searchRects && lhs.annotationHighlights == rhs.annotationHighlights && lhs.annotationRevision == rhs.annotationRevision && lhs.bookmarkRevision == rhs.bookmarkRevision
+    }
+
+    private var bookmarkAction: ((NSRange, String) -> Void)? {
+        guard model.onlineNovelForBookmarks != nil else { return nil }
+        return { range, text in model.bookmarkSelection(range, quote: text) }
     }
 
     var body: some View {
@@ -833,6 +842,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
             onStyleSelection: { range, quote in
                 annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true, quick: true)
             },
+            onBookmarkSelection: bookmarkAction,
             onNoteSelection: { range, quote in
                 annotationEditor = model.prepareAnnotation(range: range, quote: quote, edit: true)
             },
@@ -866,7 +876,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
                 .opacity(model.isAnimating ? 0 : 1)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .sheet(item: $annotationEditor) { target in
+        .compatSheet(item: $annotationEditor) { target in
             AnnotationEditorSheet(target: target.draft, store: settings.annotations, quick: target.quick)
         }
         .alert("无法添加标注", isPresented: Binding(

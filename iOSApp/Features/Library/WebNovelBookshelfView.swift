@@ -673,7 +673,11 @@ struct WebNovelBookshelfView: View {
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
+        #if targetEnvironment(macCatalyst)
+        .navigationTitle("书库")
+        #else
         .navigationTitle("")
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .compatTopBarLeading) {
@@ -720,10 +724,10 @@ struct WebNovelBookshelfView: View {
         .compatNavigationDestination(item: $openedDetailNovel) { novel in
             NovelDetailView(novel: novel)
         }
-        .sheet(item: $panel) { item in
+        .compatSheet(item: $panel) { item in
             ShelfEditor(panel: item, books: editorBooks(item))
         }
-        .sheet(isPresented: $showsFolders) {
+        .compatSheet(isPresented: $showsFolders) {
             CloudFolderEditor(
                 folders: favorites.folders,
                 create: { try await favorites.createFolder(title: $0, account: auth.username ?? "") },
@@ -731,7 +735,7 @@ struct WebNovelBookshelfView: View {
                 delete: { try await favorites.deleteFolder(id: $0, account: auth.username ?? "") }
             )
         }
-        .sheet(isPresented: $isShowingSyncProgress) {
+        .compatSheet(isPresented: $isShowingSyncProgress) {
             WebDAVSyncProgressPanel(onCancel: {
                 syncTask?.cancel()
                 webDAVSync.cancelAutomaticSync()
@@ -744,7 +748,7 @@ struct WebNovelBookshelfView: View {
         .onValueChange(of: webDAVSync.isEnabled) { _, isEnabled in
             if !isEnabled { syncTask?.cancel() }
         }
-        .sheet(item: $uncachedPrompt) { prompt in
+        .compatSheet(item: $uncachedPrompt) { prompt in
             UncachedResumeChapterSheet(
                 bookTitle: prompt.bookTitle,
                 targetChapterTitle: prompt.targetChapterTitle,
@@ -761,7 +765,7 @@ struct WebNovelBookshelfView: View {
                 }
             )
         }
-        .sheet(item: $localChaptersSheetBook) { book in
+        .compatSheet(item: $localChaptersSheetBook) { book in
             WebNovelLocalCachedChaptersSheet(
                 book: book,
                 onSelectChapter: { entry in

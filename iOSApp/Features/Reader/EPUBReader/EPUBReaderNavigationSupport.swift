@@ -44,6 +44,9 @@ extension EPUBReaderModel {
 
     /// 写入位置并标明来源，供 `logLocationChange` 区分用户操作与无人操作的移动。
     func moveLocation(to target: EPUBReadingLocation, cause: String) {
+        if target != location, cause == "navigate" || cause == "seek" {
+            jumpHistory.record(currentJumpPoint)
+        }
         locationCause = cause
         if cause != "speech" { onManualNavigation?() }
         location = target
@@ -80,12 +83,6 @@ extension EPUBReaderModel {
         guard !isAnimating, !isLayingOut, let spineIndex = entry.spineIndex else { return }
         if spineIndex == location.spineIndex, location.pageIndex == 0,
            EPUBTOCHighlight.normalizedFragment(entry.fragment) == nil { return }
-        // 目录误触要能撤销最近一次跳转，不能沿用更早的搜索或切章位置。
-        // 比例转回字符偏移时向下取整，往页内移半个字符以免浮点误差落到上一页。
-        let start = currentPageRange?.range.lowerBound ?? 0
-        let length = pageBook?.sourceLength(spineIndex: location.spineIndex) ?? 0
-        let position = start > 0 && length > 0 ? min(1, start + 0.5 / Double(length)) : start
-        readingReturnPoint = (location.spineIndex, position)
         navigate(toSpine: spineIndex, fragment: entry.fragment)
         onJump()
     }
@@ -127,7 +124,7 @@ extension EPUBReaderModel {
                                                  verticalTypographyOptimization: style.isVerticalTypographyOptimizationEnabled,
                                                  context: layoutContext(.navigate))
                 }
-                guard pageBook === book else { return }
+                guard pageBook === book, !Task.isCancelled else { return }
                 if let anchor {
                     var page = 0
                     if let offsets = book.anchorOffsets(spineIndex: spineIndex),
@@ -161,13 +158,14 @@ extension EPUBReaderModel {
 
     // MARK: 书签与书内搜索
 
-    /// 书签与搜索使用的书籍身份：EPUB 为 `epub:<文件哈希>`，本地 TXT 为 `txt:<文件哈希>`；在线小说为 nil。
+    /// 书签与搜索使用的书籍身份：EPUB 为 `epub:<文件哈希>`，本地 TXT 为 `txt:<文件哈希>`；在线小说为 online:<小说 ID>。
     var bookmarkKey: String? { webContext?.bookKey ?? openedBookHash.map { "epub:\($0)" } ?? textBookmarkKey }
     var webChapterPaths: [String] { container?.spine.map(\.href) ?? [] }
     var legacyBookmarkKey: String? { webContext == nil ? nil : openedBookHash.map { "epub:\($0)" } }
     var currentBookmarkKey: String? { webChapterID(location.spineIndex) == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey }
-    func webChapterID(_ index: Int) -> String? { webContext?.chapterID(index: index, paths: webChapterPaths) }
+    func webChapterID(_ index: Int) -> String? { onlineNovelForBookmarks?.passageChapter(index) ?? webContext?.chapterID(index: index, paths: webChapterPaths) }
     func bookmarkIndex(_ bookmark: ReaderBookmark) -> Int? {
+        if let novel = onlineNovelForBookmarks { return novel.chapters.firstIndex { $0.id == bookmark.chapterID } }
         if let id = bookmark.chapterID { return webContext?.index(chapterID: id, paths: webChapterPaths) }
         return bookmark.chapterIndex
     }
@@ -213,13 +211,6 @@ extension EPUBReaderModel {
     /// 指定页面是否已添加书签（与 `ReaderPullBookmark` 使用同一判定口径）。
     func isPageBookmarked(spineIndex: Int, pageIndex: Int) -> Bool {
         guard let page = pageRange(spineIndex: spineIndex, pageIndex: pageIndex) else { return false }
-        if let online = onlineNovelForBookmarks {
-            guard online.chapters.indices.contains(page.chapter) else { return false }
-            let name = SettingsKey.bookmarks(novelID: online.id)
-            let json = settings.defaults.string(forKey: name) ?? "[]"
-            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
-            return ids.contains(online.chapters[page.chapter].id)
-        }
         let chapterID = webChapterID(page.chapter)
         let key = chapterID == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey
         guard let key else { return false }
@@ -327,18 +318,51 @@ extension EPUBReaderModel {
         if rects != speechHighlightRects { speechHighlightRects = rects }
     }
 
+    func questionSource(cached: ((Int) async throws -> String)?) -> BookQuestionSource? {
+        guard status == .ready, let index = currentPageRange?.chapter else { return nil }
+        let load: @MainActor (Int) async throws -> RecapChapter = { [weak self] chapter in
+            guard let self, chapter >= 0, chapter <= index else { throw CancellationError() }
+            let text: String
+            // 在线章节只走缓存闭包，缺失时不得回落到会请求服务器的章节加载器。
+            if let cached { text = try await cached(chapter) }
+            else { text = try await self.chapterPlainText(chapter) }
+            return RecapChapter(index: chapter, title: self.chapterTitle(chapter) ?? "第 \(chapter + 1) 节", text: text)
+        }
+        let page = location
+        let rendered = pageBook?.sourceText(spineIndex: index)
+        let start = pageBook?.sourceOffset(spineIndex: index, pageIndex: page.pageIndex)
+        return BookQuestionSource(chapter: index, prefix: { [weak self] in
+            guard let self, self.location == page, let rendered, let start, start > 0,
+                  let item = try? await load(index) else { return 0 }
+            return await Task.detached(priority: .userInitiated) {
+                EPUBSourcePositionMap(legacy: item.text, current: rendered).legacy(start)
+            }.value
+        }, load: load, jump: { [weak self] hit in self?.showSearchHit(hit) })
+    }
+
     func chapterPlainText(_ index: Int) async throws -> String {
         guard let source, (0..<source.chapterCount).contains(index) else { throw CancellationError() }
         return BookTextSearch.plainText(html: try await source.chapterHTML(at: index))
     }
 
-    private func rememberReadingPoint() {
-        if readingReturnPoint == nil { readingReturnPoint = (location.spineIndex, currentPageRange?.range.lowerBound ?? 0) }
+    private var currentJumpPoint: JumpPoint {
+        // 页首比例转回字符偏移时会向下取整，往页内移半个字符以免落到上一页。
+        let start = currentPageRange?.range.lowerBound ?? 0
+        let length = pageBook?.sourceLength(spineIndex: location.spineIndex) ?? 0
+        let position = start > 0 && length > 0 ? min(1, start + 0.5 / Double(length)) : start
+        return JumpPoint(chapter: location.spineIndex, progression: position)
     }
-    func returnToReading() {
-        guard let point = readingReturnPoint else { return }
-        jump(toChapter: point.chapter, progression: point.progression, returning: true)
+
+    func returnToReading(_ direction: ReadingJumpDirection = .back) {
+        var next = jumpHistory
+        guard let point = next.travel(direction, from: currentJumpPoint) else { return }
+        jump(toChapter: point.chapter, progression: point.progression, historyAfterJump: next)
     }
+
+    func jump(toPassage passage: ReaderPassage) {
+        jump(toChapter: passage.chapter, progression: passage.progression, passage: passage)
+    }
+
     func showSearchHit(_ hit: BookTextSearch.Hit) {
         searchHit = hit
         jump(toChapter: hit.chapterIndex, progression: hit.progression, exactOffset: hit.utf16Offset)
@@ -365,10 +389,10 @@ extension EPUBReaderModel {
     }
 
     /// 跳到书签或搜索结果：目标章未排版时先排版，再按章内比例找到所在页。属于用户操作，会记录阅读位置。
-    func jump(toChapter spineIndex: Int, progression: Double, exactOffset: Int? = nil, returning: Bool = false) {
+    func jump(toChapter spineIndex: Int, progression: Double, exactOffset: Int? = nil,
+              historyAfterJump: ReadingJumpHistory<JumpPoint>? = nil, passage: ReaderPassage? = nil) {
         guard !isAnimating, !isLayingOut, let container = source, let book = pageBook,
               (0..<container.chapterCount).contains(spineIndex) else { return }
-        if !returning { rememberReadingPoint() }
         if let navigateTaskID, let previous = layoutTasks.removeValue(forKey: navigateTaskID) { previous.cancel() }
         navigateTaskID = track { [weak self] in
             guard let self else { return }
@@ -382,9 +406,11 @@ extension EPUBReaderModel {
                                                  verticalTypographyOptimization: style.isVerticalTypographyOptimizationEnabled,
                                                  context: layoutContext(.navigate))
                 }
-                guard pageBook === book else { return }
+                guard pageBook === book, !Task.isCancelled else { return }
                 var mappedOffset: Int?
-                if let exactOffset, let text = book.sourceText(spineIndex: spineIndex) {
+                if let passage, let text = book.sourceText(spineIndex: spineIndex) {
+                    mappedOffset = passage.offset(in: text)
+                } else if let exactOffset, let text = book.sourceText(spineIndex: spineIndex) {
                     let plain = BookTextSearch.plainText(html: try await container.chapterHTML(at: spineIndex))
                     let map = await Task.detached(priority: .userInitiated) {
                         EPUBSourcePositionMap(legacy: plain, current: text)
@@ -399,9 +425,16 @@ extension EPUBReaderModel {
                 var page = offset.flatMap { book.pageIndex(spineIndex: spineIndex, containingSourceOffset: $0) } ?? 0
                 if usesDoublePage { page = (page / 2) * 2 }
                 markReadyAfterRecovery(spineIndex: spineIndex)
-                moveLocation(to: EPUBReadingLocation(spineIndex: spineIndex, pageIndex: page), cause: "navigate")
+                let target = EPUBReadingLocation(spineIndex: spineIndex, pageIndex: page)
+                if historyAfterJump == nil, target == location, exactOffset != nil, searchHit != nil {
+                    jumpHistory.record(currentJumpPoint)
+                }
+                moveLocation(to: target, cause: historyAfterJump == nil ? "navigate" : "history")
+                if let historyAfterJump {
+                    jumpHistory = historyAfterJump
+                    searchHit = nil
+                }
                 refreshSearchHighlight()
-                if returning { readingReturnPoint = nil; searchHit = nil; searchHighlightRects = [] }
                 prefetchNeighbors(of: spineIndex)
             } catch {
                 guard pageBook === book, EPUBLayoutLog.failure(error).kind != "cancelled" else { return }
@@ -429,7 +462,7 @@ extension EPUBReaderModel {
                                                  verticalTypographyOptimization: style.isVerticalTypographyOptimizationEnabled,
                                                  context: layoutContext(.navigate))
                 }
-                guard pageBook === book else { return }
+                guard pageBook === book, !Task.isCancelled else { return }
                 var page = book.pageIndex(spineIndex: spineIndex, containingImagePath: entry.path,
                                           chapterHref: container.chapterHref(at: spineIndex)) ?? 0
                 if usesDoublePage { page = (page / 2) * 2 }
@@ -455,7 +488,7 @@ extension EPUBReaderModel {
         style.fontSize = CGFloat(settings.fontSize)
     }
     func reloadBookPreferences() {
-        searchHit = nil; searchHighlightRects = []; readingReturnPoint = nil
+        searchHit = nil; searchHighlightRects = []; jumpHistory = .init()
         annotationHighlights = []
         reloadStoredStyle()
         (source as? EPUBContainer)?.displayProjection = settings.projection

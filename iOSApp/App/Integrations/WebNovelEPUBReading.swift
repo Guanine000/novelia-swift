@@ -404,7 +404,7 @@ private struct WebNovelEPUBReaderContent: View {
         }
         .onValueChange(of: model.revision) { _, value in if !showingPanel { readerIdentity = value } }
         // 操作面板打开期间不重建背后的阅读器；返回时再应用新文件/映射，避免隐藏导航栏抢占面板。
-        .sheet(isPresented: $showingPanel, onDismiss: { readerIdentity = model.revision }) { panel }
+        .compatSheet(isPresented: $showingPanel, onDismiss: { readerIdentity = model.revision }) { panel }
     }
     private var panel: some View {
         CompatNavigationStack {
@@ -497,7 +497,7 @@ private struct WebNovelEPUBReaderContent: View {
                 }
             }.padding(.horizontal).padding(.vertical, 10).background(.bar)
         }
-        .sheet(isPresented: $choosingUpdateConfiguration) {
+        .compatSheet(isPresented: $choosingUpdateConfiguration) {
             WebNovelEPUBUpdateOptionsSheet(book: model.book) { configuration in
                 choosingUpdateConfiguration = false
                 start { await model.update(configuration: configuration) }

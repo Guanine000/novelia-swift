@@ -200,6 +200,8 @@ struct LibraryBookRow: View {
                         .frame(width: 44, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
+                // List 的自动按钮会把整行点击也转交给更多操作，打开正文时会同时弹出面板。
+                .buttonStyle(.plain)
                 .accessibilityLabel("更多操作：\(book.title)")
                 .hoverEffect(.highlight)
             }
@@ -459,22 +461,90 @@ struct LibraryBookMenuItems: View {
 }
 
 /// 书库封面网格：三列自适应封面，点击打开（多选时切换选择），长按显示与列表相同的操作菜单。
+struct LibraryBookGridRow: Identifiable {
+    let id: String
+    let books: [LibraryBook]
+}
+
+/// 将封面网格按可用宽度拆分为独立 List 行；避免把超高 `LazyVGrid` 嵌套进单个 List 行
+/// 导致 iOS 16+ / Mac Catalyst 的集合视图懒加载计算错位与筛选切换后出现大块空白。
 struct LibraryBooksGrid: View {
+    static let minimumItemWidth: CGFloat = 96
+    static let horizontalSpacing: CGFloat = 14
+    static let maxRowWidth: CGFloat = 1120
+    static let rowHorizontalPadding: CGFloat = 32
+
     let books: [LibraryBook]
     let actions: LibraryBookActions
     let open: (LibraryBook) -> Void
     var isSelecting = false
     var selectedKeys = Set<String>()
+    var availableWidth: CGFloat = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 14)]
+    static func columnCount(for availableWidth: CGFloat) -> Int {
+        guard availableWidth > 0 else { return 3 }
+        let usableWidth = max(0, min(availableWidth, maxRowWidth) - rowHorizontalPadding)
+        return max(2, Int((usableWidth + horizontalSpacing) / (minimumItemWidth + horizontalSpacing)))
+    }
+
+    static func rows(from books: [LibraryBook], columns: Int) -> [LibraryBookGridRow] {
+        let count = max(1, columns)
+        var result: [LibraryBookGridRow] = []
+        result.reserveCapacity((books.count + count - 1) / count)
+        var index = 0
+        while index < books.count {
+            let end = min(index + count, books.count)
+            let slice = Array(books[index..<end])
+            result.append(LibraryBookGridRow(id: "\(count):\(slice[0].key)", books: slice))
+            index = end
+        }
+        return result
+    }
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+        let columns = Self.columnCount(for: availableWidth)
+        let rows = Self.rows(from: books, columns: columns)
+        ForEach(rows) { row in
+            LibraryBookGridRowView(
+                books: row.books,
+                columns: columns,
+                actions: actions,
+                open: open,
+                isSelecting: isSelecting,
+                selectedKeys: selectedKeys
+            )
+            .libraryListRow()
+        }
+    }
+}
+
+struct LibraryBookGridRowView: View {
+    let books: [LibraryBook]
+    let columns: Int
+    let actions: LibraryBookActions
+    let open: (LibraryBook) -> Void
+    var isSelecting = false
+    var selectedKeys = Set<String>()
+
+    var body: some View {
+        HStack(alignment: .top, spacing: LibraryBooksGrid.horizontalSpacing) {
             ForEach(books) { book in
-                LibraryBookGridCell(book: book, actions: actions, open: open,
-                                    isSelecting: isSelecting,
-                                    isSelected: selectedKeys.contains(book.key))
-                    .id(book.key)
+                LibraryBookGridCell(
+                    book: book,
+                    actions: actions,
+                    open: open,
+                    isSelecting: isSelecting,
+                    isSelected: selectedKeys.contains(book.key)
+                )
+                .frame(maxWidth: .infinity)
+                .id(book.key)
+            }
+            if books.count < columns {
+                ForEach(0..<(columns - books.count), id: \.self) { _ in
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .padding(.vertical, 6)

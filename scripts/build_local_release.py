@@ -155,9 +155,9 @@ def source_files():
     result = []
     for name in sorted(set(filter(None, names))):
         file = ROOT / name
-        if file.is_symlink():
-            raise RuntimeError(f"Source symlinks require review: {name}")
-        if not file.is_file():
+        if file.is_symlink() or Path(name) in cache.ECH_LINKS:
+            cache.source_hash(ROOT, name)
+        elif not file.is_file():
             continue  # 已暂存或未暂存的删除文件不随包分发
         if file.name.startswith(".env") or file.suffix in {".p12", ".p8", ".mobileprovision"}:
             raise RuntimeError(f"Credential-like source file requires review: {name}")
@@ -181,7 +181,7 @@ def verify_engine_source(archive):
 
 
 def fingerprint(files):
-    return {name: hashlib.sha256(file.read_bytes()).hexdigest() for name, file in files}
+    return {name: cache.source_hash(ROOT, name) for name, file in files}
 
 
 def project_version(text):
@@ -256,7 +256,7 @@ def validate_ipa(ipa, version, build, app_name=MAIN.scheme, minimum_os=None):
                 raise RuntimeError(f"Missing/mismatched bundled notice: {file.name}")
 
 
-def build_unsigned_ipas(out, derived, version, build, before, *, prefix=None, packages=None):
+def build_unsigned_ipas(out, derived, version, build, before, *, prefix=None, packages=None, main_test=False):
     """调用方持有构建目录锁且提供全新输出目录。任一目标失败均阻止后续分发或上传。"""
     products = derived / "Build/Products/Release-iphoneos"
     package_args = ["-clonedSourcePackagesDirPath", str(packages)] if packages else []
@@ -279,8 +279,9 @@ def build_unsigned_ipas(out, derived, version, build, before, *, prefix=None, pa
     if before != fingerprint(source_files()):
         raise RuntimeError("Source changed during the build; do not distribute this output")
 
+    # 单包测试仍编译和检查两个目标，只减少最终分发的 IPA。
     ipas = []
-    for target in TARGETS:
+    for target in ((MAIN,) if main_test else TARGETS):
         name = prefix + target.suffix if prefix else target.scheme
         destination = out / f"{name}-unsigned.ipa"
         with tempfile.TemporaryDirectory(prefix="novelia-ipa-") as stage:
@@ -298,6 +299,7 @@ def build_unsigned_ipas(out, derived, version, build, before, *, prefix=None, pa
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--main-test", action="store_true", help="Package only the main test IPA after checking both targets")
     parser.add_argument("--allow-dirty", action="store_true", help="Explicitly package the current uncommitted source snapshot")
     parser.add_argument("--public-release", action="store_true",
                         help="Also generate a source-directions TXT for the public v<version> release; private builds omit it")
@@ -309,6 +311,8 @@ def main():
     parser.add_argument("--fresh-build", action="store_true", help="Use fresh Release/test build directories and rerun all checks")
     parser.add_argument("--output", type=Path, help="New ignored directory under this repository's build/ directory")
     args = parser.parse_args()
+    if args.main_test and args.public_release:
+        parser.error("--main-test cannot be combined with --public-release")
     if args.public_release_tag and not args.public_release:
         parser.error("--public-release-tag requires --public-release")
     if args.fresh_build and args.derived_data:
@@ -348,7 +352,7 @@ def perform_build(args, version, build, status, out, derived, directory, started
     out.mkdir(parents=True)
     files = source_files()
     before = fingerprint(files)
-    prefix = f"novelia-{version}-test-build{build}" if status else f"novelia-{version}-build{build}"
+    prefix = f"novelia-{version}-test-build{build}" if status or args.main_test else f"novelia-{version}-build{build}"
     try:
         run(["python3", "-I", "scripts/test_local_release.py"], log=out / "packaging-tests.log")
         run(["git", "diff", "--check"])
@@ -367,7 +371,8 @@ def perform_build(args, version, build, status, out, derived, directory, started
         ]:
             checks.run(["python3", "-I", str(ROOT / "scripts" / script)], log=out / f"{script}.log")
         cache.discard_broken_source_packages(derived / "SourcePackages", ROOT / PIN_FILE)
-        ipa, legacy_ipa = build_unsigned_ipas(out, derived, version, build, before, prefix=prefix)
+        targets = (MAIN,) if args.main_test else TARGETS
+        ipas = build_unsigned_ipas(out, derived, version, build, before, prefix=prefix, main_test=args.main_test)
         checkouts = derived / "SourcePackages/checkouts"
         source = out / f"{prefix}-source.tar.gz"
         with tarfile.open(source, "w:gz") as archive:
@@ -410,21 +415,22 @@ def perform_build(args, version, build, status, out, derived, directory, started
         if before != fingerprint(source_files()):
             raise RuntimeError("Source changed during packaging; do not distribute this output")
         # 再对照 IPA 核对，避免 BUILD.json 记录的版本与实际构建不一致。
-        for target, path in zip(TARGETS, (ipa, legacy_ipa)):
+        for target, path in zip(targets, ipas):
             validate_ipa(path, version, build, target.scheme, target.minimum_os)
         metadata = out / "BUILD.json"
         metadata.write_text(json.dumps({"version": version, "build": build, "configuration": "iPhoneOS Release unsigned",
-                                       "apps": [target.scheme for target in TARGETS],
+                                       "apps": [target.scheme for target in targets],
                                        "commit": git("rev-parse", "HEAD"), "dirty": bool(status), "source": "uncommitted worktree snapshot" if status else "commit",
                                        "source_fingerprint": hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest(),
                                        "pins": pins, "validation": checks.results + TIMINGS}, indent=2) + "\n")
-        artifacts = [ipa, legacy_ipa, source, dependencies, metadata]
+        artifacts = [*ipas, source, dependencies, metadata]
         if args.public_release:
+            ipa, legacy_ipa = ipas
             directions = out / f"{prefix}-source-info.txt"
             directions.write_text(public_source_note(version, build, ipa.name, source.name, dependencies.name, legacy_ipa.name, args.public_release_tag), encoding="utf-8")
             artifacts.append(directions)
         (out / "SHA256SUMS").write_text("".join(hashlib.sha256(file.read_bytes()).hexdigest() + "  " + file.name + "\n" for file in artifacts))
-        (out / "SUCCESS").write_text("All checks passed. Two IPAs, source, dependencies and SHA256SUMS are ready.\n")
+        (out / "SUCCESS").write_text("All checks passed. Requested IPA(s), source, dependencies and SHA256SUMS are ready.\n")
         (out / "TIMINGS.json").write_text(json.dumps({"totalSeconds": round(time.monotonic() - started, 3),
                                                        "stages": TIMINGS + checks.results}, indent=2) + "\n")
         if args.fresh_build:

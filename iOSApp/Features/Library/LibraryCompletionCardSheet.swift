@@ -117,7 +117,7 @@ struct LibraryCompletionCardSheet: View {
                     loadedCover = await CoverImageLoader.shared.image(for: url)
                 }
             }
-            .sheet(isPresented: Binding(get: { exportedImage != nil }, set: { if !$0 { exportedImage = nil } })) {
+            .compatSheet(isPresented: Binding(get: { exportedImage != nil }, set: { if !$0 { exportedImage = nil } })) {
                 if let exportedImage {
                     LibraryShareActivityView(items: [exportedImage])
                 }

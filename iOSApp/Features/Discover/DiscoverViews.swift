@@ -48,8 +48,13 @@ struct DiscoverHomeView: View {
         }
         .onValueChange(of: catalog, initial: true) { _, value in loaded.insert(value) }
         .background(NoveliaStyle.paper.ignoresSafeArea())
+        #if targetEnvironment(macCatalyst)
+        .navigationTitle("发现")
+        .navigationBarTitleDisplayMode(.inline)
+        #else
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarHidden(true)
+        #endif
     }
 
     private var catalogTabs: some View {
@@ -361,7 +366,7 @@ private struct DiscoverContentView: View {
                             .font(.subheadline).frame(minHeight: 44)
                     }
                     .tint(NoveliaStyle.brandGreen)
-                    .sheet(isPresented: $showsFilter) {
+                    .compatSheet(isPresented: $showsFilter) {
                         DiscoverFilterSheet(draft: filter) { filter = $0 }
                     }
                 }

@@ -130,6 +130,7 @@ private struct BrowseReadingContent: View {
 /// 滚动阅读原本依赖压栈后的系统返回键；全窗口展示时由覆盖层提供明确的关闭动作。
 private struct BrowseReadingPresentation: View {
     @Environment(\.dismiss) private var dismiss
+    let services: AppServices
     let destination: BrowseReadingDestination
     var body: some View {
         CompatNavigationStack {
@@ -142,6 +143,19 @@ private struct BrowseReadingPresentation: View {
                     }
                 }
         }
+        // 全屏覆盖层及其内部 sheet 在 Mac Catalyst / SwiftUI 8 下不会稳定继承根视图环境对象，此处显式补齐。
+        .environmentObject(services)
+        .environmentObject(services.readerDependencies)
+        .environmentObject(services.libraryDependencies)
+        .environmentObject(services.local.readerSettings)
+        .environmentObject(services.local.readerSettings.offlineChapterBatch)
+        .environmentObject(services.local.library)
+        .environmentObject(services.local.cloudBooks)
+        .environmentObject(services.local.statistics)
+        .environmentObject(services.local.recording)
+        .environmentObject(services.local.blockedTags)
+        .environmentObject(services.local.backgrounds)
+        .environment(\.speechHandoff, services.speechHandoff)
     }
 }
 
@@ -161,6 +175,7 @@ private struct BrowseDetailContent: View {
 /// iPad 竖屏（高度大于宽度）按紧凑单栏展示，避免左右并排挤压正文与列表；横屏恢复左右两栏。
 struct BrowseNavigationRoot<Master: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @EnvironmentObject private var services: AppServices
     @EnvironmentObject private var libraryState: LibraryStateStore
     @State private var selection: BrowseDestination?
     @State private var reading: BrowseReadingDestination?
@@ -213,7 +228,7 @@ struct BrowseNavigationRoot<Master: View>: View {
             libraryState.reloadPositions(books: readingBook.map { [$0] })
             if let readingBookKey { readingReturn = BrowseReadingReturn(bookKey: readingBookKey) }
         }) { destination in
-            BrowseReadingPresentation(destination: destination)
+            BrowseReadingPresentation(services: services, destination: destination)
                 .environment(\.browseSelection, nil)
                 .environment(\.browseReading, nil)
                 .environment(\.keyboardPageActive, true)
@@ -348,3 +363,93 @@ func browseKeyboardActions(destinations: [BrowseDestination], selectedID: String
     }
     return actions
 }
+
+#if targetEnvironment(macCatalyst)
+/// Mac Catalyst 根布局：左侧为边栏导航，右侧为当前一级页面的独立导航栈。
+/// 避免 SwiftUI `TabView` 在 macOS 上把标签挤入标题栏并与应用名冲突。
+@available(iOS 16, *)
+struct MacNavigationRoot: View {
+    @Binding var selectedTab: AppTab
+    let tabOrder: [AppTab]
+    let speechHandoff: SpeechHandoffStore
+    let rootEnvironment: RootEnvironmentModifier
+    @EnvironmentObject private var services: AppServices
+    @EnvironmentObject private var libraryState: LibraryStateStore
+    @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @State private var reading: BrowseReadingDestination?
+    @State private var readingBook: LibraryBook?
+    @State private var readingBookKey: String?
+    @State private var readingReturn: BrowseReadingReturn?
+
+    private var sidebarSelection: Binding<AppTab?> {
+        Binding(
+            get: { selectedTab },
+            set: { newValue in
+                if let newValue { selectedTab = newValue }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func detailRoot(for tab: AppTab) -> some View {
+        switch tab {
+        case .library: LibraryView()
+        case .discover: DiscoverHomeView()
+        case .community: ForumView()
+        case .me: SettingsView()
+        }
+    }
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            List(selection: sidebarSelection) {
+                ForEach(tabOrder) { tab in
+                    Label(tab.title, systemImage: tab.systemImage)
+                        .tag(tab)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationTitle("Novelia")
+            .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
+        } detail: {
+            // 单个导航栈按选中的标签重建，避免隐藏标签页的导航栏工具项串到当前窗口栏；
+            // 同时在 detail 列内外层显式注入环境对象，确保 Mac Catalyst / SwiftUI 8 下弹出的 `.sheet` 不丢失 `@EnvironmentObject`。
+            CompatNavigationStack {
+                detailRoot(for: selectedTab)
+                    .modifier(rootEnvironment)
+            }
+            .modifier(rootEnvironment)
+            .id(selectedTab)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                SpeechMiniBarHost(store: speechHandoff)
+            }
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+        }
+        .navigationSplitViewStyle(.balanced)
+        .environment(\.browseSelection, nil)
+        .environment(\.browseReading, { destination in
+            if case .library(let book) = destination {
+                libraryState.markOpened(book)
+                readingBook = book
+                readingBookKey = book.key
+            } else {
+                readingBook = nil
+                readingBookKey = nil
+            }
+            reading = destination
+        })
+        .environment(\.browseReadingReturn, readingReturn)
+        .environment(\.keyboardPageActive, reading == nil)
+        .fullScreenCover(item: $reading, onDismiss: {
+            libraryState.reloadPositions(books: readingBook.map { [$0] })
+            if let readingBookKey { readingReturn = BrowseReadingReturn(bookKey: readingBookKey) }
+        }) { destination in
+            BrowseReadingPresentation(services: services, destination: destination)
+                .modifier(rootEnvironment)
+                .environment(\.browseSelection, nil)
+                .environment(\.browseReading, nil)
+                .environment(\.keyboardPageActive, true)
+        }
+    }
+}
+#endif

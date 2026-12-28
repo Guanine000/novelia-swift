@@ -225,7 +225,7 @@ private struct TXTChapterRulesView: View {
         }
         .navigationTitle("TXT 分章规则")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $isShowingEditor) {
+        .compatSheet(isPresented: $isShowingEditor) {
             TXTChapterRuleEditor(rule: editingRule) { rule in
                 ruleStore.saveCustomRule(rule)
             }

@@ -162,15 +162,15 @@ struct NovelDetailView: View {
                 Button { editCover = true } label: { Image(systemName: "photo") }.accessibilityLabel("自定义封面")
             }
         }
-        .sheet(isPresented: $editCover) { ShelfEditor(panel: .cover(displayNovel), books: []) }
-        .sheet(isPresented: $translations) { translationPanel }
+        .compatSheet(isPresented: $editCover) { ShelfEditor(panel: .cover(displayNovel), books: []) }
+        .compatSheet(isPresented: $translations) { translationPanel }
         .onValueChange(of: auth.sessionIdentity) { _, _ in
             editCover = false
             cloudLastReadChapterID = nil
             cachedChapterIDs = []
         }
         .task(id: DetailKey(book: novel.id, session: auth.sessionIdentity)) { await loadDetail() }
-        .sheet(item: $downloadRequest) { requestedNovel in
+        .compatSheet(item: $downloadRequest) { requestedNovel in
             WebNovelDownloadSheet(
                 novel: requestedNovel,
                 availableSources: availableTranslationSources,

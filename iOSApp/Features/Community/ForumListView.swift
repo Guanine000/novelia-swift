@@ -282,7 +282,7 @@ private struct ForumContentView: View {
                 }
             }
             .task { if store.categories.isEmpty { await store.refresh() } }
-            .sheet(isPresented: $auth.isLoginPresented) {
+            .compatSheet(isPresented: $auth.isLoginPresented) {
                 ForumLoginSheet(auth: auth)
             }
             .overlay {

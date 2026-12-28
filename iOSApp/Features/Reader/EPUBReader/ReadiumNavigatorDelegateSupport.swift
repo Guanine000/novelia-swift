@@ -7,6 +7,117 @@ import SwiftUI
 import UIKit
 import WebKit
 
+#if targetEnvironment(macCatalyst)
+/// Readium 的滚动视图开始拖动时会清空选区。Mac 把按住主键的拖动交给正文，
+/// 双指滚动、单击、右键和选区转标注仍由原有导航器处理。
+@MainActor
+final class ReadiumMouseSelection: NSObject, UIGestureRecognizerDelegate {
+    private weak var model: ReadiumEPUBReaderModel?
+    private weak var navigator: EPUBNavigatorViewController?
+    private weak var page: WKWebView?
+    private let pan = UIPanGestureRecognizer()
+    private let bound = NSHashTable<UIPanGestureRecognizer>.weakObjects()
+    private var start = CGPoint.zero
+    private(set) var dragging = false
+
+    init(model: ReadiumEPUBReaderModel, navigator: EPUBNavigatorViewController) {
+        self.model = model
+        self.navigator = navigator
+        super.init()
+        pan.allowedScrollTypesMask = []
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        pan.addTarget(self, action: #selector(move(_:)))
+        navigator.view.addGestureRecognizer(pan)
+    }
+
+    func deferPaging(_ other: UIPanGestureRecognizer) {
+        guard other !== pan, !bound.contains(other) else { return }
+        bound.add(other)
+        other.require(toFail: pan)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let root = pan.view, model?.curlBusy == false else { return false }
+        let point = pan.location(in: root)
+        let delta = pan.translation(in: root)
+        let origin = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+        var target = root.hitTest(origin, with: nil)
+        while let view = target, view !== root {
+            if let web = view as? WKWebView {
+                page = web
+                start = web.convert(origin, from: root)
+                return !web.isLoading
+            }
+            target = view.superview
+        }
+        return false
+    }
+
+    func cancel() {
+        dragging = false
+        page = nil
+    }
+
+    @objc private func move(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .cancelled || recognizer.state == .failed {
+            cancel()
+            navigator?.clearSelection()
+            return
+        }
+        guard let page, page.bounds.width > 0, page.bounds.height > 0 else { cancel(); return }
+        dragging = recognizer.state != .ended
+        let end = recognizer.location(in: page)
+        // 用可视区比例换算 CSS 像素，避免窗口缩放、双栏和水平滚动后重复叠加偏移。
+        let arguments: [String: Any] = [
+            "ax": (start.x - page.bounds.minX) / page.bounds.width,
+            "ay": (start.y - page.bounds.minY) / page.bounds.height,
+            "bx": (end.x - page.bounds.minX) / page.bounds.width,
+            "by": (end.y - page.bounds.minY) / page.bounds.height,
+        ]
+        page.callAsyncJavaScript(Self.selectText, arguments: arguments, in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    // 只设置真实 DOM 选区，不修改书籍内容；反向拖动也保留按下时的锚点。
+    private static let selectText = """
+    // WebKit 可能在按下右键到展示菜单之间改选光标下的词。只保护选区内部的右键，
+    // 其他位置仍允许系统选词。监听器仅在本章独立脚本环境中安装一次。
+    if (!window.noveliaSelectionGuard) {
+        window.noveliaSelectionGuard = true;
+        let saved = null;
+        document.addEventListener('pointerdown', e => {
+            saved = null;
+            if (e.button !== 2 && !(e.button === 0 && e.ctrlKey)) return;
+            const selection = getSelection();
+            if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+            const range = selection.getRangeAt(0);
+            if (Array.from(range.getClientRects()).some(r =>
+                e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)) {
+                saved = range.cloneRange();
+            }
+        }, true);
+        document.addEventListener('contextmenu', () => {
+            const range = saved;
+            saved = null;
+            if (!range || !range.commonAncestorContainer.isConnected) return;
+            const selection = getSelection();
+            const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+            if (selection && (!current || current.compareBoundaryPoints(Range.START_TO_START, range) !== 0
+                || current.compareBoundaryPoints(Range.END_TO_END, range) !== 0)) {
+                selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+            }
+        }, true);
+    }
+    const caret = (x, y) => document.caretRangeFromPoint(
+        Math.max(0, Math.min(innerWidth - 1, x * innerWidth)),
+        Math.max(0, Math.min(innerHeight - 1, y * innerHeight)));
+    const a = caret(ax, ay), b = caret(bx, by), s = getSelection();
+    if (!a || !b || !s || a.startContainer.parentElement?.closest('input,textarea,button,select,[contenteditable=true]')) return '';
+    s.setBaseAndExtent(a.startContainer, a.startOffset, b.startContainer, b.startOffset);
+    """
+}
+#endif
+
 // MARK: - 导航器回调
 
 extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
@@ -23,6 +134,9 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
             return
         }
         let previous = self.locator
+#if targetEnvironment(macCatalyst)
+        if previous != locator { mouseSelection?.cancel() }
+#endif
         logLocationChange(from: previous, to: locator)
         recordRealPageWidth(for: locator)
         self.locator = locator
@@ -196,7 +310,10 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
             return false
         }
         guard textBook == nil, let publication,
-              let url = AnyURL(string: link.href), let id = url.fragment, !id.isEmpty else { return true }
+              let url = AnyURL(string: link.href), let id = url.fragment, !id.isEmpty else {
+            followInternalLink(link)
+            return false
+        }
         let anchor = lastTapWindowRect
         Task { [weak self] in
             let html = try? await publication.get(url.removingFragment())?.read().asString().get()
@@ -208,7 +325,7 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
                     return
                 }
             }
-            _ = await self.navigator?.go(to: link)
+            self.followInternalLink(link)
         }
         return false
     }
@@ -314,7 +431,12 @@ extension ReadiumEPUBReaderModel: EPUBNavigatorDelegate {
                 webView.isOpaque = false
                 webView.underPageBackgroundColor = .clear
             }
-            if let scrollView = view as? UIScrollView { gestureProbe.attach(to: scrollView.panGestureRecognizer) }
+            if let scrollView = view as? UIScrollView {
+                gestureProbe.attach(to: scrollView.panGestureRecognizer)
+                #if targetEnvironment(macCatalyst)
+                mouseSelection?.deferPaging(scrollView.panGestureRecognizer)
+                #endif
+            }
             stack.append(contentsOf: view.subviews)
         }
     }
@@ -507,7 +629,7 @@ extension ReadiumEPUBReaderModel {
             neighbors.append(index - 1)
         }
         for neighbor in neighbors where cachedChapterAnnotationDecorations[neighbor] == nil {
-            if settings.annotations.annotations(for: bookKey, chapter: neighbor).isEmpty {
+            if settings.annotations.annotations(for: bookKey, chapter: neighbor, chapterID: webChapterID(neighbor)).isEmpty {
                 cachedChapterAnnotationDecorations[neighbor] = []
                 continue
             }
@@ -528,7 +650,7 @@ extension ReadiumEPUBReaderModel {
         } else if let cached = cachedAnnotationDecorations, cached.chapter == index {
             cachedChapterAnnotationDecorations[index] = cached.decorations
             applyCurlSnapshotDecorations(cached.decorations, to: snapshot)
-        } else if let bookKey = bookmarkKey, !settings.annotations.annotations(for: bookKey, chapter: index).isEmpty {
+        } else if let bookKey = bookmarkKey, !settings.annotations.annotations(for: bookKey, chapter: index, chapterID: webChapterID(index)).isEmpty {
             let generation = annotationRefreshGeneration
             let decorations = await annotationDecorations(chapter: index)
             guard annotationRefreshGeneration == generation else { return }

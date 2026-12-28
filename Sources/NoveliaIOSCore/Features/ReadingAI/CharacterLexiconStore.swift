@@ -396,6 +396,29 @@ final class CharacterLexiconStore: ObservableObject, CharacterSyncLocal {
         next.entities.append(.init(id: UUID().uuidString, work: scope.work, facts: [value]))
         next.entities.removeAll { $0.facts.isEmpty }; try commit(next)
     }
+    /// 保留原始出处。解除关联只将关系转为普通经历，不删除证据。
+    func correctRelation(_ link: CharacterGraph.Link, name: String?, text: String, scope: CharacterScope) throws {
+        guard scope.readBoundaries != nil, scope.permits(link.fact), link.fact.category == "关系",
+              let i = archive.entities.firstIndex(where: { $0.work == scope.work && $0.id == link.owner }),
+              let j = archive.entities[i].facts.firstIndex(of: link.fact) else { throw CharacterLexiconError.changed }
+        var value = link.fact
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.utf16.count <= 100, trimmed != value.name,
+                  value.quote.range(of: trimmed, options: .literal) != nil else { throw CharacterLexiconError.evidence }
+            value.relatedName = trimmed
+            value.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            value.relatedName = nil
+            value.category = "经历"
+        }
+        value.manual = true
+        value.needsReview = false
+        guard Self.valid(value) else { throw CharacterLexiconError.evidence }
+        var next = archive
+        next.entities[i].facts[j] = value
+        try commit(next)
+    }
     func edit(fact: String, entity: String, text: String, scope: CharacterScope) throws {
         guard let i = archive.entities.firstIndex(where: { $0.id == entity && $0.work == scope.work }),
               let j = archive.entities[i].facts.firstIndex(where: { $0.id == fact && scope.permits($0) }) else { throw CharacterLexiconError.scope }

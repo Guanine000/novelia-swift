@@ -202,7 +202,7 @@ struct ForumPostDetailView: View {
                 ForumPostDetailView(postID: linkedPostRoute.postID, initialFragment: linkedPostRoute.fragment)
             }
         }
-        .sheet(isPresented: $isPostEditorPresented) {
+        .compatSheet(isPresented: $isPostEditorPresented) {
             CompatNavigationStack {
                 if let post {
                     ForumComposeView(categories: editCategories, editingPost: post) { updated in
@@ -213,7 +213,7 @@ struct ForumPostDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $isComposerPresented) {
+        .compatSheet(isPresented: $isComposerPresented) {
             ForumCommentEditorSheet(
                 draft: $draft,
                 replyTo: replyTarget?.authorUsername,

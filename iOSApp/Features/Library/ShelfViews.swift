@@ -281,7 +281,7 @@ struct CloudFavoritesListView: View {
                 }
             }
         }
-        .sheet(isPresented: $showsFolders) {
+        .compatSheet(isPresented: $showsFolders) {
             CloudFolderEditor(folders: favorites.folders,
                               create: { try await favorites.createFolder(title: $0, account: auth.username ?? "") },
                               rename: { try await favorites.renameFolder(id: $0, title: $1, account: auth.username ?? "") },

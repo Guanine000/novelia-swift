@@ -9,6 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--device', required=True)
 parser.add_argument('--app', required=True, help='Built dedicated architecture-validation Novelia.app')
 parser.add_argument('--shots', type=Path, help='Directory for exported screenshots')
+parser.add_argument('--graph-only', action='store_true', help='只验证书内人物图谱与修正操作')
 args = parser.parse_args()
 r = Path(tempfile.mkdtemp(prefix='NoveliaCharacterCardUI-'))
 subprocess.run(['xcrun', 'simctl', 'boot', args.device], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -72,6 +73,8 @@ final class TapTests: XCTestCase {
   let more = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "\\u{66f4}\\u{591a}\\u{64cd}\\u{4f5c}\\u{ff1a}\\u{67b6}\\u{6784}\\u{9a8c}\\u{8bc1}TXT")).firstMatch
   XCTAssertTrue(more.waitForExistence(timeout: 20), "未分组书行应提供更多菜单")
   more.tap()
+  let organize = app.buttons["整理书籍"].firstMatch
+  XCTAssertTrue(organize.waitForExistence(timeout: 8)); organize.tap()
   let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "AI \\u{4eba}\\u{7269}\\u{8bcd}\\u{6761}")).firstMatch
   XCTAssertTrue(entry.waitForExistence(timeout: 20), "更多菜单应有 AI 人物词条直达入口")
   entry.tap()
@@ -97,16 +100,43 @@ final class TapTests: XCTestCase {
   app.launch(); defer { app.terminate() }
   XCTAssertTrue(app.tabBars.buttons["\\u{4e66}\\u{5e93}"].waitForExistence(timeout: 30))
   app.tabBars.buttons["\\u{4e66}\\u{5e93}"].tap()
-  let book = app.staticTexts["\\u{67b6}\\u{6784}\\u{9a8c}\\u{8bc1}TXT"].firstMatch
-  XCTAssertTrue(book.waitForExistence(timeout: 20)); book.tap()
+  let more = app.buttons["更多操作：架构验证TXT"]
+  XCTAssertTrue(more.waitForExistence(timeout: 20)); more.tap()
+  app.buttons.matching(NSPredicate(format: "label IN %@", ["开始阅读", "继续阅读"])).firstMatch.tap()
   let readerMenu = app.buttons["\\u{9605}\\u{8bfb}\\u{83dc}\\u{5355}"].firstMatch
   XCTAssertTrue(readerMenu.waitForExistence(timeout: 30), "阅读器右上角应有阅读菜单")
+  // 分页引擎异步加载正文后才会提供阅读辅助入口。
+  sleep(3)
   readerMenu.tap()
   let aiMenu = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "AI \\u{9605}\\u{8bfb}\\u{8f85}\\u{52a9}")).firstMatch
-  XCTAssertTrue(aiMenu.waitForExistence(timeout: 20)); aiMenu.tap()
-  let cards = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "\\u{67e5}\\u{770b}\\u{89d2}\\u{8272}\\u{5361}")).firstMatch
-  XCTAssertTrue(cards.waitForExistence(timeout: 20), "AI 阅读辅助二级菜单应有查看角色卡")
+  if !aiMenu.waitForExistence(timeout: 5) {
+   shot("reader-menu-loading")
+   readerMenu.tap()
+  }
+  XCTAssertTrue(aiMenu.waitForExistence(timeout: 10)); aiMenu.tap()
+  let cards = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "\\u{67e5}\\u{770b}\\u{4eba}\\u{7269}\\u{5361}")).firstMatch
+  XCTAssertTrue(cards.waitForExistence(timeout: 20), "AI 阅读辅助二级菜单应有查看人物卡")
   cards.tap()
+  let graph = app.buttons["character-graph"].firstMatch
+  XCTAssertTrue(graph.waitForExistence(timeout: 25))
+  graph.tap()
+  let sibling = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "林澈")).firstMatch
+  XCTAssertTrue(sibling.waitForExistence(timeout: 12))
+  sibling.tap()
+  XCTAssertTrue(app.staticTexts["林舟在寻找失踪的妹妹林澈，始终没有放弃。"].waitForExistence(timeout: 5))
+  shot("character-graph")
+  let changeFocus = app.buttons["以林澈为中心"].firstMatch
+  if !changeFocus.isHittable { app.swipeUp() }
+  changeFocus.tap()
+  XCTAssertTrue(app.buttons["以林舟为中心"].firstMatch.waitForExistence(timeout: 5))
+  let edit = app.buttons["修正关系"].firstMatch
+  if !edit.isHittable { app.swipeUp() }
+  edit.tap()
+  XCTAssertTrue(app.textFields["对方姓名"].firstMatch.waitForExistence(timeout: 5))
+  shot("character-relation-editor")
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["修正关系"].firstMatch.waitForExistence(timeout: 5))
+  app.navigationBars.buttons.element(boundBy: 0).tap()
   var row = app.staticTexts["\\u{6797}\\u{821f}"].firstMatch
   for _ in 0..<6 {
    if row.exists && row.isHittable { break }
@@ -114,7 +144,7 @@ final class TapTests: XCTestCase {
   }
   if !row.waitForExistence(timeout: 15) {
    shot("reader-cards-stuck")
-   XCTFail("书内查看角色卡应显示人物卡列表；页面内容见截图")
+   XCTFail("书内查看人物卡应显示人物卡列表；页面内容见截图")
   }
   row.tap()
   XCTAssertTrue(app.staticTexts["\\u{4eba}\\u{7269}\\u{6863}\\u{6848}"].waitForExistence(timeout: 30), "书内打开的卡片应显示人物档案面板")
@@ -151,7 +181,7 @@ print(f'UI test artifacts: {r}', flush=True)
 with (r / 'test.log').open('w') as log:
     subprocess.run(['xcodebuild', '-project', str(p), '-scheme', 'TapTests', '-destination', f'platform=iOS Simulator,id={args.device}',
                     '-derivedDataPath', str(r / 'DerivedData'), '-parallel-testing-enabled', 'NO',
-                    '-resultBundlePath', str(result), 'test'], stdout=log, stderr=subprocess.STDOUT, check=True)
+                    '-resultBundlePath', str(result), *(['-only-testing:TapTests/TapTests/testReaderMenuCharacterCards'] if args.graph_only else []), 'test'], stdout=log, stderr=subprocess.STDOUT, check=True)
 shots = args.shots or (r / 'shots')
 shots.mkdir(parents=True, exist_ok=True)
 subprocess.run(['xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(result), '--output-path', str(shots)], check=True)

@@ -42,7 +42,7 @@ struct SpeechControlView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
-        .sheet(isPresented: $showsSettings) {
+        .compatSheet(isPresented: $showsSettings) {
             SpeechControlView(controller: controller, session: session, anchor: anchor,
                               title: title, onEngineChange: onEngineChange, onStart: onStart,
                               onResumeSaved: onResumeSaved, onReturnToBook: onReturnToBook, settingsOnly: true)
@@ -535,7 +535,7 @@ struct SpeechMiniBarHost: View {
                 .onReceive(controller.$state) { state in
                     if state == .idle { store.clearIfSame(controller) }
                 }
-                .sheet(isPresented: $showsPanel) {
+                .compatSheet(isPresented: $showsPanel) {
                     SpeechControlView(controller: controller, session: controller.session,
                                       anchor: SpeechAnchor(chapterIndex: 0, progression: 0,
                                                            chapterUTF16Length: 0, startIndexHint: nil),
@@ -795,7 +795,7 @@ struct SpeechVoicePicker: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("更多 Edge 音色")
-                    .sheet(isPresented: $showsCatalog, onDismiss: { dynamicVoices = SpeechSettingsStore().edgeVoices }) {
+                    .compatSheet(isPresented: $showsCatalog, onDismiss: { dynamicVoices = SpeechSettingsStore().edgeVoices }) {
                         SpeechVoiceCatalog(selection: $selection, voices: $dynamicVoices)
                     }
                 }

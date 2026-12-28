@@ -22,6 +22,8 @@ methods = r'''
       XCTAssertTrue(book.waitForExistence(timeout:20));book.tap()
       if app.buttons["library-detail-read"].waitForExistence(timeout: 2) { app.buttons["library-detail-read"].tap() }
       waitForCurl(app)
+      // 点击书名只应进入正文，书库操作面板会遮住阅读手势。
+      XCTAssertFalse(app.buttons["整理书籍"].exists)
       return app
      }
      func waitForCurl(_ app: XCUIApplication) {

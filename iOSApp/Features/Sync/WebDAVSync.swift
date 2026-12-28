@@ -579,15 +579,38 @@ struct WebDAVPasswordStore {
         let value = Data(password.utf8)
         let updated = SecItemUpdate(query as CFDictionary,
                                     [kSecValueData as String: value] as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else {
+        if updated == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+            MacCatalystLocalKeychainFallback.delete(service: keychainService, account: "password")
+#endif
+            return
+        }
+        if updated != errSecItemNotFound {
+#if targetEnvironment(macCatalyst)
+            if (updated == errSecMissingEntitlement || updated == errSecNotAvailable),
+               MacCatalystLocalKeychainFallback.save(value, service: keychainService, account: "password") {
+                return
+            }
+#endif
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(updated))
         }
         var attributes = query
         attributes[kSecValueData as String] = value
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let result = SecItemAdd(attributes as CFDictionary, nil)
-        guard result == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
+        if result == errSecSuccess {
+#if targetEnvironment(macCatalyst)
+            MacCatalystLocalKeychainFallback.delete(service: keychainService, account: "password")
+#endif
+            return
+        }
+#if targetEnvironment(macCatalyst)
+        if (result == errSecMissingEntitlement || result == errSecNotAvailable),
+           MacCatalystLocalKeychainFallback.save(value, service: keychainService, account: "password") {
+            return
+        }
+#endif
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(result))
     }
 
     private static func readPassword() -> String? {
@@ -597,9 +620,16 @@ struct WebDAVPasswordStore {
                                     kSecReturnData as String: true,
                                     kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data {
+            return String(data: data, encoding: .utf8)
+        }
+#if targetEnvironment(macCatalyst)
+        return MacCatalystLocalKeychainFallback.read(service: keychainService, account: "password")
+            .flatMap { String(data: $0, encoding: .utf8) }
+#else
+        return nil
+#endif
     }
 }
 

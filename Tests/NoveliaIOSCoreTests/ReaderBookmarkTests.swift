@@ -14,6 +14,50 @@ final class ReaderBookmarkTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testOnlineParagraphsSurviveReorderAndSourceChange() throws {
+        let store = ReaderBookmarkStore(directory: directory)
+        let key = "online:one"
+        XCTAssertThrowsError(try store.add(bookKey: key, chapterIndex: 0, progression: 0, chapterTitle: nil, snippet: "无章节"))
+        let mark = try store.add(bookKey: key, chapterIndex: 0, progression: 0.5,
+                                 chapterTitle: "第一章", snippet: "灯塔亮了", chapterID: "a")
+        try store.add(bookKey: key, chapterIndex: 0, progression: 0.8, chapterTitle: nil, snippet: "天亮了", chapterID: "a")
+        let repeated = try store.add(bookKey: key, chapterIndex: 2, progression: 0.5,
+                                     chapterTitle: "章节改名", snippet: "灯塔亮了", chapterID: "a")
+        XCTAssertEqual(mark.id, repeated.id)
+        let saved = ReaderBookmarkStore(directory: directory)
+        XCTAssertEqual(saved.matchingBookmarks(for: key, chapter: 4, chapterID: "a", in: 0.4..<0.6), [mark])
+        XCTAssertFalse(saved.hasBookmark(for: key, chapter: 0, chapterID: "b", in: 0..<1))
+        let target = ReaderPassage(chapter: 4, bookmark: mark)
+        XCTAssertEqual(target.offset(in: "🌊灯塔亮了。"), 2)
+        XCTAssertEqual(target.offset(in: "完全改写"), 2)
+        XCTAssertEqual(saved.bookmarks(for: key).count, 2)
+        var invalid = mark
+        invalid.chapterID = nil
+        XCTAssertFalse(invalid.isValid)
+    }
+
+    func testOnlineExcerptNeverPaintsUnrelatedTranslation() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let draft = try store.prepare(bookKey: "online:test", chapterIndex: 1, chapterID: "chapter",
+            progression: 0.5, range: NSRange(location: 2, length: 2), quote: "灯塔",
+            chapterText: "看到灯塔", projectionIdentity: "original")
+        try store.commit(draft, color: .yellow, note: "线索")
+        let item = try XCTUnwrap(store.annotations(for: "online:test", chapter: 3, chapterID: "chapter").first)
+        XCTAssertTrue(store.annotations(for: "online:test", chapter: 1, chapterID: "other").isEmpty)
+        let target = ReaderPassage(chapter: 3, annotation: item)
+        XCTAssertEqual(target.match(in: "远方的灯塔")?.location, 3)
+        XCTAssertNil(target.match(in: "远方的高楼"))
+        XCTAssertEqual(target.offset(in: "远方的高楼"), 2)
+        XCTAssertEqual(item.quote, "灯塔")
+        XCTAssertEqual(item.note, "线索")
+        var multi = item
+        multi.quote = "灯塔\n海面"
+        multi.startUTF16 = 0
+        multi.endUTF16 = 5
+        XCTAssertEqual(ReaderAnnotationResolver.resolve(multi, in: "灯塔海面"), NSRange(location: 0, length: 4))
+        XCTAssertNil(ReaderAnnotationResolver.resolve(multi, in: "灯塔山顶"))
+    }
+
     func testAddRemoveAndPersist() throws {
         let store = ReaderBookmarkStore(directory: directory)
         let date = Date(timeIntervalSince1970: 100)

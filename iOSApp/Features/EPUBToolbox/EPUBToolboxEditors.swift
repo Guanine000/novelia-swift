@@ -465,10 +465,10 @@ private struct EPUBArchiveFolderView: View {
                 .accessibilityLabel("浏览选项")
             }
         }
-        .sheet(item: $previewEntry) {
+        .compatSheet(item: $previewEntry) {
             EPUBArchiveTextPreviewSheet(sourceURL: sourceURL, entry: $0)
         }
-        .sheet(isPresented: $showsStatistics) {
+        .compatSheet(isPresented: $showsStatistics) {
             EPUBArchiveStatisticsSheet(entries: listing.entries)
         }
         .quickLookPreview($imagePreviewURL)
@@ -503,10 +503,12 @@ private struct EPUBArchiveFolderView: View {
         do {
             let file = try await EPUBArchivePreviewFile.load(sourceURL: sourceURL, entry: entry, type: type)
             try Task.checkCancellation()
+            #if !targetEnvironment(macCatalyst)
             guard QLPreviewController.canPreview(file.url as NSURL) else {
                 imagePreviewError = "当前系统不支持预览这个图片格式。"
                 return
             }
+            #endif
             imagePreviewFile = file
             imagePreviewURL = file.url
         } catch {

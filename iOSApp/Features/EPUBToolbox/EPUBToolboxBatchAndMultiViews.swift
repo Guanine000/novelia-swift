@@ -198,7 +198,7 @@ struct EPUBToolboxBatchView: View {
             runTask?.cancel()
             if let dir = workspaceDir { try? FileManager.default.removeItem(at: dir) }
         }
-        .sheet(isPresented: Binding(get: { shareZipURL != nil }, set: { if !$0 { shareZipURL = nil } })) {
+        .compatSheet(isPresented: Binding(get: { shareZipURL != nil }, set: { if !$0 { shareZipURL = nil } })) {
             if let url = shareZipURL {
                 LibraryArchiveShareSheet(url: url).ignoresSafeArea()
             }
@@ -407,7 +407,7 @@ struct EPUBToolboxMergeView: View {
         .onDisappear {
             if let dir = workspaceDir { try? FileManager.default.removeItem(at: dir) }
         }
-        .sheet(isPresented: $isShowingPicker) {
+        .compatSheet(isPresented: $isShowingPicker) {
             CompatNavigationStack {
                 EPUBToolboxLibraryPickerView(books: localEPUBBooks) { book in
                     if !selectedVolumes.contains(where: { $0.key == book.key }) {
@@ -419,7 +419,7 @@ struct EPUBToolboxMergeView: View {
                 }
             }
         }
-        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
+        .compatSheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let url = shareURL { LibraryArchiveShareSheet(url: url).ignoresSafeArea() }
         }
         .alert("提示", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
@@ -571,7 +571,7 @@ struct EPUBToolboxSplitView: View {
         .onDisappear {
             if let dir = workspaceDir { try? FileManager.default.removeItem(at: dir) }
         }
-        .sheet(isPresented: Binding(get: { shareZipURL != nil }, set: { if !$0 { shareZipURL = nil } })) {
+        .compatSheet(isPresented: Binding(get: { shareZipURL != nil }, set: { if !$0 { shareZipURL = nil } })) {
             if let url = shareZipURL { LibraryArchiveShareSheet(url: url).ignoresSafeArea() }
         }
         .alert("提示", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {

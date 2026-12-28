@@ -10,7 +10,7 @@ import WebKit
 extension ReadiumEPUBReaderModel {
     // MARK: 书签与书内搜索
 
-    /// 书签与搜索使用的书籍身份：EPUB 为 `epub:<文件哈希>`，本地 TXT 为 `txt:<文件哈希>`；在线小说为 nil。
+    /// 书签与搜索使用的书籍身份：EPUB 为 `epub:<文件哈希>`，本地 TXT 为 `txt:<文件哈希>`；在线小说为 online:<小说 ID>。
     var bookmarkKey: String? { webContext?.bookKey ?? bookHash.map { "epub:\($0)" } ?? textBook?.bookmarkKey }
     var webChapterPaths: [String] {
         publication?.readingOrder.map { link in
@@ -20,8 +20,9 @@ extension ReadiumEPUBReaderModel {
     }
     var legacyBookmarkKey: String? { webContext == nil ? nil : bookHash.map { "epub:\($0)" } }
     var currentBookmarkKey: String? { currentPageRange.flatMap { webChapterID($0.chapter) } == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey }
-    func webChapterID(_ index: Int) -> String? { webContext?.chapterID(index: index, paths: webChapterPaths) }
+    func webChapterID(_ index: Int) -> String? { textBook?.onlineNovel?.passageChapter(index) ?? webContext?.chapterID(index: index, paths: webChapterPaths) }
     func bookmarkIndex(_ bookmark: ReaderBookmark) -> Int? {
+        if let novel = textBook?.onlineNovel { return novel.chapters.firstIndex { $0.id == bookmark.chapterID } }
         if let id = bookmark.chapterID { return webContext?.index(chapterID: id, paths: webChapterPaths) }
         return bookmark.chapterIndex
     }
@@ -152,13 +153,6 @@ extension ReadiumEPUBReaderModel {
     /// 指定 Locator 所在页是否已添加书签（与 `ReaderPullBookmark` 判定口径一致）。
     func isLocationBookmarked(_ locator: Locator) -> Bool {
         guard let page = pageRange(for: locator) else { return false }
-        if let online = textBook?.onlineNovel {
-            guard online.chapters.indices.contains(page.chapter) else { return false }
-            let name = SettingsKey.bookmarks(novelID: online.id)
-            let json = settings.defaults.string(forKey: name) ?? "[]"
-            guard let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) else { return false }
-            return ids.contains(online.chapters[page.chapter].id)
-        }
         let chapterID = webChapterID(page.chapter)
         let key = chapterID == nil ? (legacyBookmarkKey ?? bookmarkKey) : bookmarkKey
         guard let key else { return false }
@@ -181,7 +175,7 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 目录显示的字数：EPUB 按原生容器的 spine 统计并缓存（目录项按文件路径换算 spine 序号），
-    /// 再按展平目录的层级把父项展示为范围内的合计。TXT 由打开方提供；在线小说为 nil。
+    /// 再按展平目录的层级把父项展示为范围内的合计。TXT 由打开方提供；在线小说为 online:<小说 ID>。
     func tocWordCounts() async -> ReaderTOCWordCounts? {
         if let textBook { return await textBook.tocWordCounts?() }
         guard let container = imageContainer, let hash = bookHash else { return nil }
@@ -215,11 +209,11 @@ extension ReadiumEPUBReaderModel {
     func jump(toImage entry: EPUBImageEntry) {
         if afterCurlRestores({ [weak self] in self?.jump(toImage: entry) }) { return }
         guard let spine = entry.spineIndex, let index = readingOrderIndex(forSpine: spine),
-              let publication else { return }
+              let publication, let navigator else { return }
         markNavigation("navigate")
         Task { [weak self] in
             guard let base = await publication.locate(publication.readingOrder[index]) else { return }
-            _ = await self?.navigator?.go(to: base.copy(locations: { $0.progression = 0 }))
+            guard await self?.performJump(navigator, to: base.copy(locations: { $0.progression = 0 })) == true else { return }
             for _ in 0..<10 {
                 guard let self else { return }
                 if await scrollToImage(path: entry.path) { return }
@@ -276,6 +270,26 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 一章的纯文本：TXT 取生成的章节，EPUB 读取资源 HTML。
+    func questionSource(cached: ((Int) async throws -> String)?) -> BookQuestionSource? {
+        guard status == .ready, let index = currentPageRange?.chapter else { return nil }
+        let load: @MainActor (Int) async throws -> RecapChapter = { [weak self] chapter in
+            guard let self, chapter >= 0, chapter <= index else { throw CancellationError() }
+            let text: String
+            // 在线章节只走缓存闭包，缺失时不得回落到会请求服务器的章节加载器。
+            if let cached { text = try await cached(chapter) }
+            else { text = try await self.chapterPlainText(chapter) }
+            return RecapChapter(index: chapter, title: self.chapterTitle(chapter) ?? "第 \(chapter + 1) 节", text: text)
+        }
+        let original = navigator
+        return BookQuestionSource(chapter: index, prefix: { [weak self] in
+            guard let self, let original, self.navigator === original,
+                  let visible = await original.firstVisibleElementLocator(),
+                  self.navigationIndex?.resourceIndex(for: visible.href) == index,
+                  let item = try? await load(index) else { return 0 }
+            return await self.visibleSourceOffset(in: item.text, navigator: original) ?? 0
+        }, load: load, jump: { [weak self] hit in self?.showSearchHit(hit) })
+    }
+
     func chapterPlainText(_ index: Int) async throws -> String {
         BookTextSearch.plainText(html: try await chapterMarkup(index))
     }
@@ -288,17 +302,43 @@ extension ReadiumEPUBReaderModel {
         return html
     }
 
-    func rememberReadingPoint() { if readingReturnPoint == nil { readingReturnPoint = locator } }
-    func returnToReading() {
-        if afterCurlRestores({ [weak self] in self?.returnToReading() }) { return }
-        guard let point = readingReturnPoint, let navigator else { return }
-        markNavigation("navigate")
-        Task { if await navigator.go(to: point) { readingReturnPoint = nil; navigator.apply(decorations: [], in: "book-search") } }
+    /// Readium 的位置回调还包含翻页、重排和卷页预览。只在主动定位成功后写入历史。
+    @discardableResult
+    func performJump(_ navigator: EPUBNavigatorViewController, to target: Locator) async -> Bool {
+        guard self.navigator === navigator, !Task.isCancelled else { return false }
+        let origin = navigator.currentLocation ?? locator
+        guard await navigator.go(to: target), self.navigator === navigator, !Task.isCancelled else { return false }
+        if let origin, origin != target { jumpHistory.record(origin) }
+        return true
     }
+
+    func followInternalLink(_ link: ReadiumShared.Link, onJump: @escaping () -> Void = {}) {
+        guard let publication, let navigator else { return }
+        markNavigation("navigate")
+        Task {
+            guard let target = await publication.locate(link),
+                  await performJump(navigator, to: target) else { return }
+            onJump()
+        }
+    }
+
+    func returnToReading(_ direction: ReadingJumpDirection = .back) {
+        if afterCurlRestores({ [weak self] in self?.returnToReading(direction) }) { return }
+        var next = jumpHistory
+        guard let navigator, let current = navigator.currentLocation ?? locator,
+              let point = next.travel(direction, from: current) else { return }
+        markNavigation("navigate")
+        Task {
+            guard await navigator.go(to: point), self.navigator === navigator, !Task.isCancelled else { return }
+            jumpHistory = next
+            navigator.apply(decorations: [], in: "book-search")
+        }
+    }
+
     func showSearchHit(_ hit: BookTextSearch.Hit) {
         if afterCurlRestores({ [weak self] in self?.showSearchHit(hit) }) { return }
         guard let publication, let navigator, publication.readingOrder.indices.contains(hit.chapterIndex) else { return }
-        rememberReadingPoint(); markNavigation("navigate")
+        markNavigation("navigate")
         Task {
             guard let text = try? await chapterPlainText(hit.chapterIndex),
                   let base = await publication.locate(publication.readingOrder[hit.chapterIndex]) else { return }
@@ -311,7 +351,7 @@ extension ReadiumEPUBReaderModel {
                 $0.highlight = hit.match
                 $0.after = source.substring(with: NSRange(location: hit.utf16Offset + length, length: end - hit.utf16Offset - length))
             })
-            if await navigator.go(to: target) {
+            if await performJump(navigator, to: target) {
                 navigator.apply(decorations: [Decoration(id: "search-hit", locator: target, style: .init(id: "novelia-search"))], in: "book-search")
             }
         }
@@ -326,7 +366,7 @@ extension ReadiumEPUBReaderModel {
     }
 
     /// 保存当前选中文字。位置以章内纯文本 UTF-16 偏移与引文持久化，渲染时按引文重新定位。
-    func addAnnotation(selection: Selection, editAfter: Bool = false, quick: Bool = false) {
+    func addAnnotation(selection: Selection, editAfter: Bool = false, quick: Bool = false, bookmark: Bool = false) {
         guard let bookKey = bookmarkKey, let publication else { return }
         let selected = selection.locator
         let index = navigationIndex?.resourceIndex(for: selected.href) ?? currentPageRange?.chapter ?? 0
@@ -350,6 +390,13 @@ extension ReadiumEPUBReaderModel {
                 return
             }
             do {
+                if bookmark {
+                    guard let novel = self.textBook?.onlineNovel, let id = novel.passageChapter(index) else { return }
+                    try self.settings.bookmarks.add(bookKey: bookKey, chapterIndex: index,
+                        progression: Double(range.location) / Double(max(1, text.utf16.count)),
+                        chapterTitle: novel.chapters[index].title, snippet: quote, chapterID: id)
+                    return
+                }
                 let draft = try self.settings.annotations.prepare(
                     bookKey: bookKey, chapterIndex: index, chapterID: self.webChapterID(index),
                     resourceHref: href, progression: Double(range.location) / Double(max(1, text.utf16.count)),
@@ -365,16 +412,28 @@ extension ReadiumEPUBReaderModel {
     /// 跳到标注所在章节与位置；引文能解析时同时带上前后文，让 Readium 精确对齐。
     func jump(to annotation: ReaderAnnotation) {
         if afterCurlRestores({ [weak self] in self?.jump(to: annotation) }) { return }
-        guard let publication, publication.readingOrder.indices.contains(annotation.chapterIndex) else { return }
-        rememberReadingPoint()
+        var index = annotation.chapterIndex
+        if let online = textBook?.onlineNovel {
+            guard let resolved = online.chapters.firstIndex(where: { $0.id == annotation.chapterID }) else {
+                annotationError = "原章节已不在目录中，摘录快照仍然保留。"
+                return
+            }
+            index = resolved
+        }
+        jump(toPassage: ReaderPassage(chapter: index, annotation: annotation))
+    }
+
+    func jump(toPassage passage: ReaderPassage) {
+        if afterCurlRestores({ [weak self] in self?.jump(toPassage: passage) }) { return }
+        guard let publication, let navigator, publication.readingOrder.indices.contains(passage.chapter) else { return }
         markNavigation("navigate")
         Task { [weak self] in
             guard let self else { return }
-            guard let text = try? await self.chapterPlainText(annotation.chapterIndex),
-                  let base = await publication.locate(publication.readingOrder[annotation.chapterIndex]) else { return }
+            guard let text = try? await self.chapterPlainText(passage.chapter),
+                  let base = await publication.locate(publication.readingOrder[passage.chapter]) else { return }
             let source = text as NSString
             let before: String, highlight: String, after: String
-            if let range = ReaderAnnotationResolver.resolve(annotation, in: text),
+            if let range = passage.match(in: text),
                NSMaxRange(range) <= source.length {
                 let start = max(0, range.location - 80)
                 let end = min(source.length, NSMaxRange(range) + 80)
@@ -383,21 +442,22 @@ extension ReadiumEPUBReaderModel {
                 after = source.substring(with: NSRange(location: NSMaxRange(range),
                                                        length: end - NSMaxRange(range)))
             } else {
-                before = ""; highlight = annotation.quote; after = ""
+                before = ""; highlight = ""; after = ""
             }
-            let target = base.copy(locations: { $0.progression = annotation.progression }, text: {
+            let target = base.copy(locations: { $0.progression = passage.progression }, text: {
+                guard !highlight.isEmpty else { return }
                 $0.before = before
                 $0.highlight = highlight
                 $0.after = after
             })
-            _ = await self.navigator?.go(to: target)
+            await self.performJump(navigator, to: target)
         }
     }
 
     /// 当前章的标注装饰。主阅读器与卷页预取导航器共用，保证快照里也带高亮。
     func annotationDecorations(chapter index: Int) async -> [Decoration] {
         guard let bookKey = bookmarkKey, let publication, publication.readingOrder.indices.contains(index) else { return [] }
-        let annotations = settings.annotations.annotations(for: bookKey, chapter: index)
+        let annotations = settings.annotations.annotations(for: bookKey, chapter: index, chapterID: webChapterID(index))
         guard !annotations.isEmpty, let html = try? await chapterMarkup(index),
               let base = await publication.locate(publication.readingOrder[index]) else { return [] }
         let projection = BookTextSearch.AnnotationText(html: html)
@@ -464,7 +524,7 @@ extension ReadiumEPUBReaderModel {
         annotationDecorationChapter = index
         let generation = UUID()
         annotationRefreshGeneration = generation
-        guard !settings.annotations.annotations(for: bookKey, chapter: index).isEmpty else {
+        guard !settings.annotations.annotations(for: bookKey, chapter: index, chapterID: webChapterID(index)).isEmpty else {
             cachedAnnotationDecorations = nil
             cachedChapterAnnotationDecorations[index] = []
             navigator.apply(decorations: [], in: annotationDecorationGroup)
@@ -498,22 +558,21 @@ extension ReadiumEPUBReaderModel {
 
     func jump(toChapter index: Int, progression: Double) {
         if afterCurlRestores({ [weak self] in self?.jump(toChapter: index, progression: progression) }) { return }
-        rememberReadingPoint()
-        guard let publication, publication.readingOrder.indices.contains(index) else { return }
+        guard let publication, let navigator, publication.readingOrder.indices.contains(index) else { return }
         markNavigation("navigate")
         Task {
             guard let base = await publication.locate(publication.readingOrder[index]) else { return }
-            _ = await navigator?.go(to: base.copy(locations: { $0.progression = min(1, max(0, progression)) }))
+            await performJump(navigator, to: base.copy(locations: { $0.progression = min(1, max(0, progression)) }))
         }
     }
 
     func seek(to progression: Double) {
         if afterCurlRestores({ [weak self] in self?.seek(to: progression) }) { return }
-        guard let publication else { return }
+        guard let publication, let navigator else { return }
         markNavigation("seek")
         Task {
             if let target = await publication.locate(progression: min(max(progression, 0), 1)) {
-                _ = await navigator?.go(to: target)
+                await performJump(navigator, to: target)
             }
         }
     }

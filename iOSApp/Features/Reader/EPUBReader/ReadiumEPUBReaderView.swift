@@ -45,6 +45,7 @@ private struct ReadiumEPUBReaderViewContent: View {
     @State private var tocWordCounts: ReaderTOCWordCounts?
     @State private var isShowingStyle = false
     @State private var isShowingSpeech = false
+    @State private var bookQuestion: BookQuestionSource?
     @State private var isShowingBookmarks = false
     @State private var bookmarksTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var isScrubbing = false
@@ -124,7 +125,7 @@ private struct ReadiumEPUBReaderViewContent: View {
                         }
                         .background(.regularMaterial)
                     }
-                    if model.readingReturnPoint != nil {
+                    if model.jumpHistory.backCount > 0 {
                         ReaderTOCReturnButton(jumpID: $tocReturnID) {
                             model.returnToReading()
                         }
@@ -265,15 +266,20 @@ private struct ReadiumEPUBReaderViewContent: View {
         .readerSideDrawer(isPresented: $isShowingTOC, isDark: model.isDarkMode) { tocSheet }
         .modifier(ReaderImagePresenter(library: model.imageLibrary, chapterTitle: { model.imageChapterTitle($0) },
                                        onJump: { model.jump(toImage: $0) }))
-        .sheet(item: $model.remoteIllustration) { presentation in
+        .compatSheet(item: $model.remoteIllustration) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
         }
-        .modifier(ReaderPullBookmark(online: textBook?.onlineNovel, key: model.currentBookmarkKey ?? model.bookmarkKey,
+        .modifier(ReaderPullBookmark(key: model.currentBookmarkKey ?? model.bookmarkKey,
             page: model.status == .ready ? model.currentPageRange : nil, title: model.currentChapterTitle,
             chapterID: model.currentPageRange.flatMap { model.webChapterID($0.chapter) },
             chromeVisible: showChrome,
             showsRibbon: !model.curlCoversLiveSurface,
-            isPullBlocked: { model.navigator?.currentSelection != nil },
+            isPullBlocked: {
+                #if targetEnvironment(macCatalyst)
+                if model.mouseSelection?.dragging == true { return true }
+                #endif
+                return model.navigator?.currentSelection != nil
+            },
             resolveLiveTarget: {
                 guard model.status == .ready, let live = model.livePageRange() else { return nil }
                 let chapterID = model.webChapterID(live.chapter)
@@ -282,9 +288,10 @@ private struct ReadiumEPUBReaderViewContent: View {
                                                           chapterID: chapterID, key: liveKey)
             },
             snippet: { await model.currentPageSnippet() }))
-        .sheet(isPresented: $isShowingBookmarks) {
+        .compatSheet(item: $bookQuestion) { BookQuestionSheet(source: $0) }
+        .compatSheet(isPresented: $isShowingBookmarks) {
             if bookmarksTab == .bookmarks, let novel = textBook?.onlineNovel {
-                OnlineBookmarkList(novel: novel) { model.jump(toChapter: $0, progression: 0) }
+                OnlineBookmarkList(novel: novel) { model.jump(toPassage: $0) }
             } else if let key = model.bookmarkKey ?? settings.activeBookID {
                 ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: key, chapterCount: model.chapterCount,
                                            chapterTitle: { model.chapterTitle($0) },
@@ -296,8 +303,8 @@ private struct ReadiumEPUBReaderViewContent: View {
                     .keyboardDismissible()
             }
         }
-        .sheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
-        .sheet(item: $model.activeAnnotation) { target in
+        .compatSheet(isPresented: $isShowingStyle) { styleSheet.keyboardDismissible() }
+        .compatSheet(item: $model.activeAnnotation) { target in
             AnnotationEditorSheet(target: target.draft, store: model.settings.annotations, quick: target.quick)
         }
         .alert("无法添加标注", isPresented: Binding(
@@ -310,7 +317,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         .overlay(alignment: .bottom) {
             ReaderSpeechBar(controller: model.speech, openPanel: { isShowingSpeech = true })
         }
-        .sheet(isPresented: $isShowingSpeech) {
+        .compatSheet(isPresented: $isShowingSpeech) {
             SpeechControlView(controller: model.speech, session: model.speech.session,
                               anchor: model.speechAnchor, title: model.bookTitle,
                               onEngineChange: { model.prepareSpeech() },
@@ -380,6 +387,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                 if let context = libraryReaderContext {
                     LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
                 }
+                Button { bookQuestion = model.questionSource(cached: textBook?.searchChapterText) } label: {
+                    Label("书内问答", systemImage: "text.bubble")
+                }.disabled(model.status != .ready || model.currentPageRange == nil)
                 if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
                 Button {
                     bookmarksTab = .search; isShowingBookmarks = true
@@ -407,14 +417,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                     .accessibilityLabel("插图画廊")
                     .disabled(model.status != .ready)
                 }
-                if model.readingReturnPoint != nil {
-                    Button {
-                        tocReturnID = nil
-                        model.returnToReading()
-                    } label: {
-                        Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
-                    }
-                    .accessibilityLabel("回到刚才阅读处")
+                ReaderHistoryActions(backCount: model.jumpHistory.backCount, canForward: model.jumpHistory.canForward) { direction in
+                    tocReturnID = nil
+                    model.returnToReading(direction)
                 }
             }
         )
@@ -519,7 +524,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         if let novel = textBook?.onlineNovel {
             let json = settings.defaults.string(forKey: SettingsKey.bookmarks(novelID: novel.id)) ?? "[]"
             if let ids = try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8)) {
-                counts[.bookmarks] = ids.count
+                counts[.bookmarks] = ids.count + settings.bookmarks.bookmarks(for: novel.passageKey).count
             }
         } else if let key = model.bookmarkKey ?? settings.activeBookID {
             let legacy = model.legacyBookmarkKey.map { settings.bookmarks.bookmarks(for: $0).filter { model.webChapterID($0.chapterIndex) == nil } } ?? []
@@ -628,9 +633,9 @@ private struct ReadiumEPUBReaderViewContent: View {
             },
             bookmarks: {
                 if let novel = textBook?.onlineNovel {
-                    OnlineBookmarksDrawerPane(novel: novel, palette: palette) { index in
+                    OnlineBookmarksDrawerPane(novel: novel, palette: palette, store: settings.bookmarks) { passage in
                         isShowingTOC = false
-                        model.jump(toChapter: index, progression: 0)
+                        model.jump(toPassage: passage)
                     }
                 } else if let key = model.bookmarkKey ?? settings.activeBookID {
                     ReaderBookmarksDrawerPane(
@@ -654,7 +659,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                         bookKey: key,
                         bookTitle: model.bookTitle.isEmpty ? "阅读" : model.bookTitle,
                         chapterTitle: { model.chapterTitle($0) },
-                        palette: palette
+                        palette: palette,
+                        currentChapter: model.currentPageRange?.chapter,
+                        chapterID: { model.webChapterID($0) }, onlineNovel: textBook?.onlineNovel
                     ) { annotation in
                         isShowingTOC = false
                         model.jump(to: annotation)
@@ -695,6 +702,9 @@ private struct ReadiumEPUBReaderViewContent: View {
                          },
                          onMarkIssue: { model.markIssue() }, online: textBook?.onlineNovel != nil,
                          hasLocalMetrics: model.localTimeSource != nil, supportsTextMode: textBook != nil, supportsReadiumPageTurn: model.supportsPageCurl)
+            .environmentObject(settings)
+            .environmentObject(backgrounds)
+            .environmentObject(readerDeps)
     }
 }
 
@@ -714,6 +724,7 @@ private struct ReadiumNavigatorHost: UIViewControllerRepresentable {
         container.onSpeakSelection = { [weak model] selection in model?.startSpeech(selection: selection) }
         container.onHighlightSelection = { [weak model] selection in model?.addAnnotation(selection: selection) }
         container.onStyleSelection = { [weak model] selection in model?.addAnnotation(selection: selection, editAfter: true, quick: true) }
+        container.onBookmarkSelection = { [weak model] selection in model?.addAnnotation(selection: selection, bookmark: true) }
         container.onNoteSelection = { [weak model] selection in
             model?.addAnnotation(selection: selection, editAfter: true)
         }
@@ -731,6 +742,7 @@ private struct ReadiumNavigatorHost: UIViewControllerRepresentable {
         container.onAIContextExplain = aiContextExplain
         container.onHighlightSelection = { [weak model] selection in model?.addAnnotation(selection: selection) }
         container.onStyleSelection = { [weak model] selection in model?.addAnnotation(selection: selection, editAfter: true, quick: true) }
+        container.onBookmarkSelection = { [weak model] selection in model?.addAnnotation(selection: selection, bookmark: true) }
         container.onNoteSelection = { [weak model] selection in
             model?.addAnnotation(selection: selection, editAfter: true)
         }
@@ -787,6 +799,7 @@ final class ReadiumNavigatorContainer: UIViewController {
         if action == #selector(explainSelectionWithAI) { return onAIContextExplain != nil }
         if action == #selector(highlightSelection) { return onHighlightSelection != nil }
         if action == #selector(styleSelection) { return onStyleSelection != nil }
+        if action == #selector(bookmarkSelection) { return onBookmarkSelection != nil }
         if action == #selector(noteSelection) { return onNoteSelection != nil }
         return super.canPerformAction(action, withSender: sender)
     }
@@ -800,6 +813,11 @@ final class ReadiumNavigatorContainer: UIViewController {
     @objc func styleSelection() {
         guard let selection = (embedded as? EPUBNavigatorViewController)?.currentSelection else { return }
         onStyleSelection?(selection)
+    }
+    var onBookmarkSelection: ((Selection) -> Void)?
+    @objc func bookmarkSelection() {
+        guard let selection = (embedded as? EPUBNavigatorViewController)?.currentSelection else { return }
+        onBookmarkSelection?(selection)
     }
     var onNoteSelection: ((Selection) -> Void)?
     @objc func highlightSelection() {

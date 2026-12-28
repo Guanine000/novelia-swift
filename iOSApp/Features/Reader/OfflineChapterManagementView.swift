@@ -142,7 +142,7 @@ struct OfflineChapterManagementView: View {
         } message: {
             Text("将清除当前账号所有书籍的离线章节缓存。已下载的 EPUB、阅读进度和书签会保留，之后可以重新缓存章节。")
         }
-        .sheet(item: $reviewBook, onDismiss: { Task { await reload() } }) { book in
+        .compatSheet(item: $reviewBook, onDismiss: { Task { await reload() } }) { book in
             OfflineCacheReview(book: book, owner: account, identity: auth.sessionIdentity) { fresh in
                 if initialNovel?.id == fresh.id { refreshedNovel = fresh }
             }

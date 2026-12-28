@@ -710,6 +710,43 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["快捷暂停朗读"].waitForExistence(timeout: 5), "Tapping the highlighted sentence must resume")
   zeroExternalRequests(app)
  }
+ func testNativeFreeNotes() { checkFreeNotes(readium: false) }
+ func testReadiumFreeNotes() { checkFreeNotes(readium: true) }
+ func checkFreeNotes(readium: Bool) {
+  let app = openDownloadedNetworkBook(readium: readium, nativeCurl: !readium)
+  defer { app.terminate() }
+  app.buttons["阅读菜单"].firstMatch.tap()
+  app.buttons["摘录与笔记"].firstMatch.tap()
+  let write = app.buttons["写笔记"].firstMatch
+  let field = app.textViews["笔记内容"].firstMatch
+  for (scope, body) in [("章节笔记", "chapter-note"), ("整书笔记", "book-note")] {
+   if scope == "整书笔记" {
+    let search = app.textFields["搜索摘录或笔记"].firstMatch
+    search.tap(); search.typeText("chapter\n")
+   }
+   XCTAssertTrue(write.waitForExistence(timeout: 8)); write.tap()
+   app.buttons[scope].firstMatch.tap()
+   XCTAssertTrue(field.waitForExistence(timeout: 8))
+   XCTAssertFalse(app.buttons["展开原文"].exists)
+   field.tap(); field.typeText(body)
+   app.buttons["保存"].firstMatch.tap()
+   let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+   XCTAssertTrue(row.waitForExistence(timeout: 8))
+  }
+  app.buttons["收藏笔记"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["取消收藏笔记"].firstMatch.waitForExistence(timeout: 5))
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = readium ? "readium-free" : "native-free"; shot.lifetime = .keepAlways; add(shot)
+  app.buttons["筛选摘录"].firstMatch.tap()
+  app.buttons["记录类型"].firstMatch.tap()
+  app.buttons["章节笔记"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["移除筛选 章节笔记"].firstMatch.waitForExistence(timeout: 5))
+  XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "book-note")).firstMatch.exists)
+  app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "chapter-note")).firstMatch.tap()
+  XCTAssertTrue(field.waitForExistence(timeout: 5))
+  XCTAssertEqual(field.value as? String, "chapter-note")
+  zeroExternalRequests(app)
+ }
  func testNoteDraftRelaunch() {
   let app = openDownloadedNetworkBook(readium: false, nativeCurl: true)
   defer { app.terminate() }
@@ -812,7 +849,26 @@ final class TapTests: XCTestCase {
   app.buttons["摘录与笔记"].firstMatch.tap()
   let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "hidden-note")).firstMatch
   XCTAssertTrue(row.waitForExistence(timeout: 8))
-  row.swipeLeft()
+  if paragraphMark {
+   app.buttons["收藏摘录"].firstMatch.tap()
+   XCTAssertTrue(app.buttons["取消收藏摘录"].firstMatch.waitForExistence(timeout: 5))
+   app.buttons["筛选摘录"].firstMatch.tap()
+   app.buttons["只看收藏"].firstMatch.tap()
+   XCTAssertTrue(app.buttons["移除筛选 已收藏"].firstMatch.waitForExistence(timeout: 5))
+   let search = app.textFields["搜索摘录或笔记"].firstMatch
+   search.tap(); search.typeText("hidden\n")
+   XCTAssertTrue(row.waitForExistence(timeout: 5))
+   XCTAssertTrue(app.buttons["导出结果"].firstMatch.exists)
+   let result = XCTAttachment(screenshot: app.screenshot())
+   result.name = "note-search"; result.lifetime = .keepAlways; add(result)
+   app.buttons["取消收藏摘录"].firstMatch.tap()
+   let reset = app.buttons["显示全部"].firstMatch
+   XCTAssertTrue(reset.waitForExistence(timeout: 5)); reset.tap()
+   XCTAssertTrue(row.waitForExistence(timeout: 5))
+   app.buttons["摘录操作"].firstMatch.tap()
+   XCTAssertTrue(app.buttons["复制笔记"].firstMatch.waitForExistence(timeout: 5))
+   XCTAssertTrue(app.buttons["复制摘录"].firstMatch.exists)
+  } else { row.swipeLeft() }
   app.buttons["编辑"].firstMatch.tap()
   XCTAssertTrue(field.waitForExistence(timeout: 8))
   XCTAssertEqual(field.value as? String, "hidden-note")
@@ -1499,6 +1555,31 @@ final class TapTests: XCTestCase {
  }
  func testNativeExactSearchAndReturn() { checkExactSearchAndReturn(readium: false) }
  func testReadiumExactSearchAndReturn() { checkExactSearchAndReturn(readium: true) }
+ func testWenkuDiscoverLevel() {
+  let app = start(); defer { app.terminate() }
+  app.buttons["发现"].firstMatch.tap()
+  app.buttons["文库小说"].firstMatch.tap()
+  let menu = app.buttons["wenku-level"].firstMatch
+  XCTAssertTrue(menu.waitForExistence(timeout: 10))
+  menu.tap()
+  let choice = app.buttons["轻文学"].firstMatch
+  XCTAssertTrue(choice.waitForExistence(timeout: 5))
+  for name in ["全部小说", "轻小说", "文学", "非小说"] { XCTAssertTrue(app.buttons[name].exists) }
+  XCTAssertFalse(app.buttons["R18男性向"].exists)
+  XCTAssertFalse(app.buttons["R18女性向"].exists)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "wenku-filter"; shot.lifetime = .keepAlways; add(shot)
+  choice.tap()
+  let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "文库分级样本 2")).firstMatch
+  XCTAssertTrue(result.waitForExistence(timeout: 8))
+  app.buttons["网络小说"].firstMatch.tap()
+  app.buttons["文库小说"].firstMatch.tap()
+  XCTAssertTrue(result.waitForExistence(timeout: 5))
+  menu.tap()
+  app.buttons["全部小说"].firstMatch.tap()
+  XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "独立出版目录样本")).firstMatch.waitForExistence(timeout: 8))
+  zeroExternalRequests(app)
+ }
  func testWenkuPublicationGalleryIndependence() {
   let app = start(); defer { app.terminate() }
   app.buttons["发现"].firstMatch.tap()
@@ -2441,14 +2522,16 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(body.waitForExistence(timeout: 30))
   zeroExternalRequests(app)
  }
- func checkTOCUndo(_ engine: String) {
+ func openPassageReader(_ engine: String, question: Bool = false, curl: Bool = false, slowLookahead: Bool = false) -> XCUIApplication {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
-  defer { app.terminate() }
   app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
   if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
   if engine == "readium" { app.launchArguments.append("-architectureReadium") }
   if engine == "txt" { app.launchArguments.append("-architectureTXT") }
+  if question { app.launchArguments.append("-architectureBookQuestion") }
+  if curl { app.launchArguments += ["-architecturePagination", "-reader.readiumPageCurl.v1", "YES"] }
+  if slowLookahead { app.launchArguments.append("-architectureCurlSlowLookahead") }
   app.launch()
   XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
   if engine == "txt" {
@@ -2462,6 +2545,200 @@ final class TapTests: XCTestCase {
    XCTAssertTrue(read.waitForExistence(timeout: 12)); read.tap()
   }
   XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
+  return app
+ }
+ func testOnlineReadiumCurlWarmTurns() { checkOnlineCurl(slow: false) }
+ func testOnlineReadiumCurlSlowLookahead() { checkOnlineCurl(slow: true) }
+ func checkOnlineCurl(slow: Bool) {
+  let app = openPassageReader("readium", curl: true, slowLookahead: slow)
+  defer { app.terminate() }
+  let state = app.staticTexts["readium-validation-curl-state"]
+  let counts = app.staticTexts["readium-validation-curl-counts"]
+  let metric = app.staticTexts["readium-validation-curl-performance"]
+  let trace = app.staticTexts["readium-validation-curl-input"]
+  XCTAssertTrue(state.waitForExistence(timeout: 20))
+  func waitReady(_ turns: Int) {
+   let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+    state.label == "ready" && counts.label.split(separator: ",").dropFirst().first.map(String.init) == String(turns)
+   }, object: nil)
+   XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed, trace.label)
+  }
+  waitReady(0)
+  sleep(2)
+  let initial = counts.label.split(separator: ",").first
+  for i in 1...4 {
+   app.coordinate(withNormalizedOffset: CGVector(dx: i <= 2 ? 0.85 : 0.15, dy: 0.5)).tap()
+   waitReady(i)
+   if slow && i == 3 {
+    // 反向隔页被故意延迟 2 秒，已在手的目标页仍须先落页。
+    XCTAssertLessThan(Int(metric.label.split(separator: ",").first ?? "") ?? Int.max, 1500)
+   } else { sleep(1) }
+   print("ONLINE_CURL slow=\(slow) turn=\(i) counts=\(counts.label) metric=\(metric.label)")
+  }
+  if !slow {
+   app.swipeLeft(velocity: .fast)
+   waitReady(5)
+   app.swipeRight(velocity: .fast)
+   waitReady(6)
+  }
+  XCTAssertEqual(counts.label.split(separator: ",").first, initial, "同章预热命中时不应反复进行前台准备")
+  zeroExternalRequests(app)
+ }
+ func checkBookQuestion(_ engine: String) {
+  let app = openPassageReader(engine, question: true)
+  defer { app.terminate() }
+  sleep(2)
+  readerAction(app, "目录").tap()
+  let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第二章")).firstMatch
+  XCTAssertTrue(second.waitForExistence(timeout: 10)); second.tap()
+  sleep(3)
+  readerAction(app, "书内问答").tap()
+  let field = app.textFields["book-question-input"].firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText("正文\n")
+  let send = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "发送问题和所选")).firstMatch
+  XCTAssertTrue(send.waitForExistence(timeout: 15))
+  XCTAssertFalse(app.staticTexts["验证回答"].exists)
+  let preview = XCTAttachment(screenshot: app.screenshot())
+  preview.name = "question-preview-" + engine; preview.lifetime = .keepAlways; add(preview)
+  send.tap()
+  let reference = app.buttons["book-question-citation-0"].firstMatch
+  XCTAssertTrue(reference.waitForExistence(timeout: 10))
+  let answer = XCTAttachment(screenshot: app.screenshot())
+  answer.name = "question-answer-" + engine; answer.lifetime = .keepAlways; add(answer)
+  reference.tap()
+  sleep(3)
+  readerAction(app, "目录").tap()
+  let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第一章")).firstMatch
+  XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(first.isSelected)
+  // 从引文后退应回到提问前的第二章，不应留下新的问答历史条目。
+  app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+  sleep(1)
+  readerAction(app, "后退").tap()
+  sleep(2)
+  readerAction(app, "目录").tap()
+  XCTAssertTrue(second.waitForExistence(timeout: 10)); XCTAssertTrue(second.isSelected)
+  zeroExternalRequests(app)
+ }
+ func testChapterTimeline() {
+  let app = openPassageReader("txt", question: true)
+  defer { app.terminate() }
+  sleep(2)
+  readerAction(app, "目录").tap()
+  let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第二章")).firstMatch
+  XCTAssertTrue(second.waitForExistence(timeout: 10)); second.tap()
+  sleep(3)
+  func openTimeline() {
+   readerAction(app, "AI 阅读辅助").tap()
+   let button = app.buttons["章节摘要与时间线"].firstMatch
+   XCTAssertTrue(button.waitForExistence(timeout: 8)); button.tap()
+  }
+  openTimeline()
+  let generate = app.buttons["timeline-generate"].firstMatch
+  XCTAssertTrue(generate.waitForExistence(timeout: 12))
+  let fact = app.buttons["timeline-fact"].firstMatch
+  let inference = app.buttons["timeline-inference"].firstMatch
+  XCTAssertFalse(fact.exists)
+  generate.tap()
+  XCTAssertTrue(fact.waitForExistence(timeout: 10))
+  XCTAssertTrue(inference.exists)
+  XCTAssertTrue(fact.label.contains("林舟"))
+  let before = XCTAttachment(screenshot: app.screenshot())
+  before.name = "timeline-chapters"; before.lifetime = .keepAlways; add(before)
+  app.segmentedControls.buttons["故事时间"].firstMatch.tap()
+  let toggle = app.switches["隐藏推测"].firstMatch
+  XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+  toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+  sleep(1)
+  XCTAssertFalse(inference.exists)
+  XCTAssertTrue(fact.label.contains("白岚独自"))
+  let after = XCTAttachment(screenshot: app.screenshot())
+  after.name = "timeline-story"; after.lifetime = .keepAlways; add(after)
+  fact.tap()
+  XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).waitForExistence(timeout: 5))
+  sleep(1)
+  app.navigationBars.buttons.element(boundBy: 0).tap()
+  XCTAssertTrue(app.buttons["关闭"].firstMatch.waitForExistence(timeout: 5))
+  app.buttons["关闭"].firstMatch.tap()
+  sleep(1)
+  openTimeline()
+  XCTAssertTrue(fact.waitForExistence(timeout: 10))
+  XCTAssertFalse(generate.exists)
+  zeroExternalRequests(app)
+ }
+ func testBookQuestionOnline() { checkBookQuestion("scroll") }
+ func testBookQuestionTXT() { checkBookQuestion("txt") }
+ func testBookQuestionNative() { checkBookQuestion("native") }
+ func testBookQuestionReadium() { checkBookQuestion("readium") }
+ func checkScrollPassage(_ engine: String) {
+  let app = openPassageReader(engine)
+  defer { app.terminate() }
+  sleep(2)
+  if engine == "scroll" { app.swipeUp(); sleep(2) }
+  readerAction(app, "选段标注").tap()
+  let selection = app.textViews["reader-passage-text"].firstMatch
+  XCTAssertTrue(selection.waitForExistence(timeout: 8))
+  if engine == "scroll" {
+   let mark = app.buttons["书签"].firstMatch
+   XCTAssertTrue(mark.isEnabled); mark.tap()
+   sleep(1)
+   readerAction(app, "书签").tap()
+   let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "%", "段落")).firstMatch
+   XCTAssertTrue(row.waitForExistence(timeout: 8))
+   XCTAssertFalse(row.label.contains("段落1号"), row.label)
+   row.tap()
+   sleep(2)
+   readerAction(app, "选段标注").tap()
+   XCTAssertTrue(selection.waitForExistence(timeout: 8))
+  }
+  app.buttons["标注与笔记"].firstMatch.tap()
+  let field = app.textViews["笔记内容"].firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText("passage-note")
+  app.buttons["保存"].firstMatch.tap()
+  sleep(2)
+  readerAction(app, "摘录与笔记").tap()
+  let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "passage-note")).firstMatch
+  XCTAssertTrue(note.waitForExistence(timeout: 10)); note.tap()
+  sleep(2)
+  XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 10))
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = "passage-" + engine; shot.lifetime = .keepAlways; add(shot)
+  zeroExternalRequests(app)
+ }
+ func checkOnlinePagedPassage(_ engine: String) {
+  let app = openPassageReader(engine)
+  defer { app.terminate() }
+  let surface: XCUIElement = engine == "readium" ? app.webViews.firstMatch : app
+  XCTAssertTrue(surface.waitForExistence(timeout: 15))
+  sleep(3)
+  let point = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.32))
+  func select(_ title: String) {
+   let action = app.descendants(matching: .any).matching(identifier: title).firstMatch
+   point.press(forDuration: 1.2)
+   if !action.waitForExistence(timeout: 3) {
+    let more = app.buttons["更多"].firstMatch
+    if more.exists { more.tap() } else { point.press(forDuration: 1.2) }
+   }
+   XCTAssertTrue(action.waitForExistence(timeout: 5), app.menuItems.allElementsBoundByIndex.map(\.label).joined(separator: ","))
+   action.tap()
+   sleep(2)
+  }
+  select("段落书签")
+  readerAction(app, "书签").tap()
+  let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "%", "第一章")).firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout: 10)); row.tap()
+  sleep(2)
+  select("高亮")
+  readerAction(app, "摘录与笔记").tap()
+  XCTAssertTrue(app.buttons["收藏摘录"].firstMatch.waitForExistence(timeout: 10))
+  zeroExternalRequests(app)
+ }
+ func testOnlineNativePassage() { checkOnlinePagedPassage("native") }
+ func testOnlineReadiumPassage() { checkOnlinePagedPassage("readium") }
+ func testOnlineScrollPassage() { checkScrollPassage("scroll") }
+ func testTXTScrollPassage() { checkScrollPassage("txt") }
+ func checkTOCUndo(_ engine: String) {
+  let app = openPassageReader(engine)
+  defer { app.terminate() }
   let paged = engine == "native" || engine == "readium"
   let position = app.buttons["reader-position-label"].firstMatch
   if paged {
@@ -2483,6 +2760,22 @@ final class TapTests: XCTestCase {
   sleep(2)
   XCTAssertFalse(undo.exists)
   if paged { XCTAssertEqual(position.label, before) }
+  // 后退后应能继续前进。再跳一次，验证一步回到首次离开的页和中间位置。
+  readerAction(app, "前进").tap()
+  sleep(2)
+  readerAction(app, "目录").tap()
+  XCTAssertTrue(second.waitForExistence(timeout: 10)); XCTAssertTrue(second.isSelected)
+  let firstEntry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第一章")).firstMatch
+  XCTAssertTrue(firstEntry.waitForExistence(timeout: 10)); firstEntry.tap()
+  XCTAssertTrue(undo.waitForExistence(timeout: 10))
+  sleep(2)
+  readerAction(app, "回到最初阅读处").tap()
+  sleep(2)
+  if paged { XCTAssertEqual(position.label, before) }
+  readerAction(app, "前进").tap()
+  sleep(2)
+  readerAction(app, "后退").tap()
+  sleep(2)
   readerAction(app, "目录").tap()
   let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "第一章")).firstMatch
   XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(first.isSelected)

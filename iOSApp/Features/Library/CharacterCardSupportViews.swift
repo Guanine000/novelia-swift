@@ -1057,7 +1057,7 @@ struct WorldviewLexiconView: View {
                 }
             }
         }
-        .sheet(isPresented: $isCreatingEntry) {
+        .compatSheet(isPresented: $isCreatingEntry) {
             WorldviewEntryEditorSheet(
                 workID: workID,
                 existing: nil,
@@ -1066,7 +1066,7 @@ struct WorldviewLexiconView: View {
                 store.upsert(entry)
             }
         }
-        .sheet(item: $editingEntry) { entry in
+        .compatSheet(item: $editingEntry) { entry in
             WorldviewEntryEditorSheet(
                 workID: workID,
                 existing: entry,

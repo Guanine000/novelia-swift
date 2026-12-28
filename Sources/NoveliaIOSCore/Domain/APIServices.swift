@@ -45,6 +45,22 @@ public protocol NovelContentService: Sendable {
     func chapter(providerId: String, novelId: String, chapterId: String) async throws -> NovelChapter
 }
 
+/// 文库独有的 level 编码，不能复用网络小说的三档分级。
+enum WenkuCatalogLevel: Int, CaseIterable, Sendable {
+    case all = 0, lightNovel = 1, lightLiterature = 2, literature = 3, nonfiction = 4
+    case adultMale = 5, adultFemale = 6
+
+    /// 与网页一致，仅用于决定菜单可见性，访问权限仍由服务端校验。
+    static func available(to claims: NoveliaAccountClaims?, now: Date = Date()) -> [Self] {
+        if let claims, let role = claims.role, ["restricted", "member", "trusted", "admin"].contains(role),
+           let created = claims.createdAt, created.timeIntervalSince1970 > 0,
+           now.timeIntervalSince(created) >= 30 * 86_400 {
+            return allCases
+        }
+        return [.all, .lightNovel, .lightLiterature, .literature, .nonfiction]
+    }
+}
+
 /// 远端文库查询与详情；本地文库文件和书库索引不属于此接口。
 public protocol WenkuCatalogService: Sendable {
     func searchWenku(query: String, page: Int, pageSize: Int, level: Int) async throws -> WenkuNovelPage

@@ -889,3 +889,64 @@ private struct CharacterFailingDetailAI: ReadingAICompleting {
         throw ReadingAIError.transport
     }
 }
+
+extension CharacterLexiconTests {
+    private func relation() -> CharacterFact {
+        .init(book: "v1", identity: "i1", chapter: 0, offset: 0, name: "林舟", text: "同行伙伴",
+              quote: "林舟与白岚在雾港相遇，决定共同调查。", category: "关系", relatedName: "白岚")
+    }
+    func testGraphFiltersBeforeResolvingNamesAndTerms() {
+        var range = scope()
+        let owner = CharacterEntity(id: "a", work: range.work, facts: [relation()])
+        let other = CharacterFact(book: "v1", identity: "i1", chapter: 0, offset: 0, name: "白岚",
+                                  text: "调查员", quote: relation().quote, category: "身份")
+        let target = CharacterEntity(id: "b", work: range.work, facts: [other, late()])
+        func term(_ word: String, _ index: Int) -> WorldviewEntry {
+            .init(id: UUID(), workID: range.work, term: word, aliases: [], category: .location,
+                  summary: "不得显示", sourceBookKey: "v1", sourceChapterIndex: index, isManual: false,
+                  createdAt: Date(), updatedAt: Date())
+        }
+        func graph(_ extra: [CharacterEntity] = []) -> CharacterGraph {
+            CharacterGraph(scope: range, entities: [owner, target] + extra, entries: [term("雾港", 0), term("调查", 1)])
+        }
+        XCTAssertTrue(graph().links.isEmpty)
+        range.readBoundaries = ["v1": 1, "v2": 5]
+        let g = graph()
+        XCTAssertEqual(g.adjacent("b").first?.owner, "a")
+        XCTAssertEqual(g.people.first { $0.id == "b" }?.aliases, [])
+        XCTAssertEqual(g.mentions(g.links[0]), ["雾港"])
+        XCTAssertNil(graph([.init(id: "c", work: range.work, facts: [other])]).links.first?.target)
+        range.readBoundaries = ["v1": 0]
+        XCTAssertTrue(graph().people.isEmpty)
+        range.readBoundaries = ["v1": 1]
+        range = CharacterScope(work: range.work, volumes: range.volumes, currentBook: "v2", currentChapter: 2,
+                               identities: ["v1": "新版"], readBoundaries: range.readBoundaries)
+        XCTAssertTrue(graph().links.isEmpty)
+    }
+
+    @MainActor
+    func testGraphCorrectionRequiresCurrentEvidenceAndPreservesQuote() throws {
+        let suite = "Graph-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = CharacterLexiconStore(defaults: defaults)
+        var range = scope()
+        range.readBoundaries = ["v1": 1]
+        try store.confirmOrder(work: range.work, volumes: range.volumes)
+        _ = try store.accept(.init(facts: [relation()]), scope: range)
+        func link() throws -> CharacterGraph.Link {
+            try XCTUnwrap(CharacterGraph(scope: range, entities: store.entities, entries: []).links.first)
+        }
+        let old = try link()
+        XCTAssertThrowsError(try store.correctRelation(old, name: "张三", text: "错误", scope: range))
+        try store.correctRelation(old, name: "白岚", text: "调查搭档", scope: range)
+        XCTAssertThrowsError(try store.correctRelation(old, name: nil, text: "", scope: range))
+        XCTAssertEqual(CharacterLexiconStore(defaults: defaults).entities.first?.facts.first?.text, "调查搭档")
+        let updated = try link()
+        range.readBoundaries = [:]
+        XCTAssertThrowsError(try store.correctRelation(updated, name: nil, text: "", scope: range))
+        range.readBoundaries = ["v1": 1]
+        try store.correctRelation(updated, name: nil, text: "", scope: range)
+        XCTAssertEqual(store.entities.first?.facts.first?.quote, relation().quote)
+        XCTAssertTrue(CharacterGraph(scope: range, entities: store.entities, entries: []).links.isEmpty)
+    }
+}

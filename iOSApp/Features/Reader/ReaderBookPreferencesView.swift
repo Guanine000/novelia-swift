@@ -248,4 +248,4 @@ struct ReaderScrollFrames: PreferenceKey {
         frames.filter { $0.value.maxY > 100 }.min { $0.value.minY < $1.value.minY }?.key
     }
 }
-struct ScrollReadingReturnPoint { let chapter: Int; let anchor: String? }
+struct ScrollReadingReturnPoint: Equatable { let chapter: Int; let anchor: String? }

@@ -670,6 +670,9 @@ private struct NoveliaWebsiteLoginSheet: View {
         }
         .onAppear { auth.errorMessage = nil }
         .onDisappear { loginCompletionTask?.cancel() }
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 520, minHeight: 620)
+        #endif
     }
 
     private func completeLogin() {
@@ -714,6 +717,7 @@ struct NoveliaAuthWebView: UIViewRepresentable {
         configuration.userContentController = controller
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
         view.isOpaque = false
         view.backgroundColor = .systemBackground
@@ -731,9 +735,10 @@ struct NoveliaAuthWebView: UIViewRepresentable {
         uiView.stopLoading()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "noveliaAuth")
         uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
         let configuration: AuthenticationConfiguration
         var onLoginSuccess: () -> Void
         var onLoadFailure: (String) -> Void
@@ -783,6 +788,17 @@ struct NoveliaAuthWebView: UIViewRepresentable {
                 return
             }
             decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            // 拦截 target="_blank" / window.open 的 HTTPS 链接，留在当前内置 WebView 内完成登录。
+            if navigationAction.targetFrame == nil,
+               let url = navigationAction.request.url,
+               url.scheme == "https" {
+                webView.load(navigationAction.request)
+            }
+            return nil
         }
     }
 }
@@ -838,6 +854,9 @@ private struct ForumWebsiteLoginSheet: View {
         }
         .onAppear { auth.errorMessage = nil }
         .onDisappear { loginCompletionTask?.cancel() }
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 520, minHeight: 620)
+        #endif
     }
 
     private func completeLogin() {

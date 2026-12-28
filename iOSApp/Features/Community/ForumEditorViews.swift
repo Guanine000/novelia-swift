@@ -325,7 +325,7 @@ private struct ForumMarkdownEditor: View {
             .buttonStyle(.borderless)
             .font(.footnote)
         }
-        .sheet(isPresented: $isHelpPresented) { ForumMarkdownHelpView() }
+        .compatSheet(isPresented: $isHelpPresented) { ForumMarkdownHelpView() }
         .onValueChange(of: isPreviewing) { _, preview in if preview { isEditorFocused = false } }
         .overlay {
             if let sendError { ForumErrorOverlay(message: sendError, onDismiss: { self.sendError = nil }) }

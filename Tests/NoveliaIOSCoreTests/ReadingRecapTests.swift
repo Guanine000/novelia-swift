@@ -405,3 +405,157 @@ final class ReadingAIExplainPromptTests: XCTestCase {
         XCTAssertEqual(store.count(for: "series-fate"), 2)
     }
 }
+
+extension ReadingRecapTests {
+    func testBookQuestionScopeAndExplicitSelection() async throws {
+        let prefix = "星港的钥匙交给了林舟。🌙"
+        let plan = try await BookQuestionPlan.retrieve(question: "星港钥匙交给了谁", chapter: 2,
+            prefix: prefix.utf16.count, allPrevious: true) { index in
+            XCTAssertLessThanOrEqual(index, 2)
+            if index == 1 { throw CocoaError(.fileReadNoSuchFile) }
+            return .init(index: index, title: "私有标题", text: index == 0 ? "星港的钥匙曾在仓库。" : prefix + "星港未来秘密")
+        }
+        XCTAssertEqual(plan.skipped, 1)
+        XCTAssertEqual(plan.passages.count, 2)
+        let current = try XCTUnwrap(plan.passages.first { $0.chapter == 2 })
+        XCTAssertEqual(current.text, prefix)
+        XCTAssertThrowsError(try plan.submission(selected: []))
+        let submission = try plan.submission(selected: [current.id])
+        XCTAssertTrue(submission.request.input.contains("林舟"))
+        for excluded in ["私有标题","未来秘密","仓库"] { XCTAssertFalse(submission.request.input.contains(excluded)) }
+        let rows = try submission.validate(#"{"answers":[{"statement":"林舟。","source":1,"quote":"钥匙交给了林舟"}]}"#)
+        let row = try XCTUnwrap(rows.first)
+        let hit = try row.source.hit(in: prefix + "星港未来秘密", quote: row.quote)
+        XCTAssertEqual(hit.utf16Offset, 3)
+        XCTAssertEqual(hit.chapterIndex, 2)
+        XCTAssertThrowsError(try row.source.hit(in: "已变化", quote: row.quote))
+        XCTAssertTrue(try submission.validate(#"{"answers":[]}"#).isEmpty)
+        for bad in [#"{"answers":[{"statement":"凭空","source":1,"quote":"钥匙交给了船长"}]}"#,
+                    #"{"answers":[{"statement":"越界","source":2,"quote":"钥匙交给了林舟"}]}"#,
+                    #"{"answers":[{"statement":"仅结论"}]}"#, "不是 JSON"] {
+            XCTAssertThrowsError(try submission.validate(bad))
+        }
+    }
+
+    func testQuestionClipsUnicodeAndRejectsUnverifiedRows() async throws {
+        let before = "林舟在港口捡到那把钥匙。"
+        let plan = try await BookQuestionPlan.retrieve(question: "港口钥匙", chapter: 0,
+            prefix: before.utf16.count + 1, allPrevious: false) { index in
+            .init(index: index, title: "第一章", text: before + "🌊钥匙的新主人")
+        }
+        XCTAssertEqual(plan.passages.map(\.text), [before])
+        let submission = try plan.submission(selected: Set(plan.passages.map(\.id)))
+        let mixed = #"{"answers":[{"statement":"第一条","source":1,"quote":"林舟在港口捡到"},{"statement":"另一条","source":1,"quote":"钥匙的新主人是谁"}]}"#
+        XCTAssertThrowsError(try submission.validate(mixed))
+        XCTAssertThrowsError(try plan.submission(selected: ["已过期的编号"]))
+    }
+
+    func testQuestionCancelsWithoutFallingThroughToOtherChapters() async throws {
+        do {
+            _ = try await BookQuestionPlan.retrieve(question: "走失的妹妹", chapter: 4, prefix: 0, allPrevious: true) { index in
+                XCTAssertEqual(index, 3)
+                throw CancellationError()
+            }
+            XCTFail("取消后不应返回片段")
+        } catch is CancellationError {}
+    }
+
+    func testQuestionDoesNotLoadCurrentOrFutureTextAtChapterStart() async throws {
+        let plan = try await BookQuestionPlan.retrieve(question: "灯塔", chapter: 41, prefix: 0, allPrevious: false) { index in
+            XCTAssertTrue((11..<41).contains(index))
+            return .init(index: index, title: "", text: "灯塔在海边，第\(index)次出现。")
+        }
+        XCTAssertEqual(plan.passages.count, 6)
+        XCTAssertTrue(plan.passages.allSatisfy { $0.chapter < 41 && $0.text.utf16.count <= 280 })
+        do {
+            _ = try await BookQuestionPlan.retrieve(question: "灯塔", chapter: 0, prefix: 0, allPrevious: true) { _ in
+                XCTFail("开篇无可用正文"); throw CancellationError()
+            }
+            XCTFail("不应生成请求")
+        } catch BookQuestionPlan.Failure.empty {}
+    }
+}
+
+final class TimelineTests: XCTestCase {
+    private let body = "🌙2024年2月29日林舟回到家。三年前他曾离开这里。"
+    private func plan(_ index: Int = 0, boundary: Int = 2, content: String? = nil,
+                      model: ReadingAIConfiguration = .init()) throws -> TimelineChapterPlan {
+        try .init(chapter: .init(index: index, title: "故乡", text: content ?? body),
+                  boundary: boundary, identity: "本书", configuration: model)
+    }
+    private func row(_ quote: String, time: String, phase: TimelineEvent.Phase = .main) -> TimelineChapterPlan.Block.Row {
+        .init(summary: "返回故乡", quote: quote, kind: .fact, phase: phase, time: time)
+    }
+    func testDatesFlashbacksAndNarrationOrder() throws {
+        let text = body + "2019-12-01他初次来到这里。"
+        let p = try plan(content: text)
+        let rows = [row("三年前他曾离开这里。", time: "三年前", phase: .past),
+                    row("2019-12-01他初次来到这里。", time: "2019-12-01", phase: .past),
+                    row("2024年2月29日林舟回到家。", time: "2024年2月29日")]
+        let events = try p.verified([.init(events: rows)])
+        let ordered = TimelineEvent.ordered(events, story: false)
+        XCTAssertEqual(ordered.map(\.time), ["2024年2月29日", "三年前", "2019-12-01"])
+        XCTAssertEqual(ordered.first?.evidence.offset, 2)
+        XCTAssertEqual(TimelineEvent.ordered(events, story: true).map(\.dateKey), [20191201, 20240229, nil])
+        let invalid = try plan(content: "2023年2月29日回乡。").verified([.init(events: [row("2023年2月29日回乡。", time: "2023年2月29日")])])
+        XCTAssertNil(invalid.first?.dateKey)
+    }
+    func testUnverifiedTimesQuotesAndPartialChaptersRejected() throws {
+        XCTAssertThrowsError(try plan(2))
+        let p = try plan()
+        XCTAssertThrowsError(try p.verified([.init(events: [row("三年前他曾离开这里。", time: "昨天")])]))
+        XCTAssertThrowsError(try p.verified([.init(events: [row("杜撰出来的原文", time: "")])]))
+        XCTAssertThrowsError(try plan(content: String(repeating: body, count: 300)).verified([.init(events: [])]))
+        XCTAssertNotEqual(p.id, try plan(content: body + "更新").id)
+        var config = ReadingAIConfiguration()
+        config.model = "other"
+        XCTAssertNotEqual(p.id, try plan(model: config).id)
+    }
+    @MainActor
+    func testIncrementalRestartAndRewind() async throws {
+        let suite = "Timeline-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = RecapTestAI(output: #"{"events":[{"summary":"他可能已经离乡","quote":"三年前他曾离开这里。","kind":"inference","phase":"past","time":"三年前"}]}"#)
+        let ai = ReadingAIStore(defaults: defaults, keys: MemoryReadingAIKeys(), client: client)
+        var config = ReadingAIConfiguration()
+        config.isEnabled = true; config.baseURL = "https://test.example/v1"; config.model = "fake"
+        try ai.save(config, newKey: "fake")
+        let first = try plan(boundary: 1, model: ai.configuration)
+        let events = try await first.generate(ai: ai, store: ReadingRecapStore(defaults: defaults))
+        XCTAssertEqual(events.first?.kind, .inference)
+        let store = ReadingRecapStore(defaults: defaults)
+        for i in 0...1 { _ = try await plan(i, model: ai.configuration).generate(ai: ai, store: store) }
+        let count = await client.inputs.count
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(store.timeline(first), events)
+        XCTAssertThrowsError(try plan(1, boundary: 1))
+        XCTAssertNil(store.timeline(try plan(content: body + "改", model: ai.configuration)))
+        var off = ai.configuration; off.isEnabled = false
+        XCTAssertEqual(store.timeline(try plan(model: off)), events)
+    }
+}
+
+extension TimelineTests {
+    @MainActor
+    func testBadSecondBlockKeepsOnlyPreviouslyCompletedChapter() async throws {
+        let suite = "TimelineBlocks-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = RecapTestAI(output: #"{"events":[{"summary":"离乡","quote":"三年前他曾离开这里。","kind":"fact","phase":"past","time":"三年前"}]}"#)
+        let ai = ReadingAIStore(defaults: defaults, keys: MemoryReadingAIKeys(), client: client)
+        var config = ReadingAIConfiguration()
+        config.isEnabled = true; config.baseURL = "https://test.example/v1"; config.model = "fake"
+        try ai.save(config, newKey: "fake")
+        let store = ReadingRecapStore(defaults: defaults)
+        let first = try plan(model: ai.configuration)
+        _ = try await first.generate(ai: ai, store: store)
+        let next = try plan(1, content: body + String(repeating: "风", count: 3500), model: ai.configuration)
+        XCTAssertEqual(next.chunks.count, 2)
+        do {
+            _ = try await next.generate(ai: ai, store: store)
+            XCTFail("后一块不能借用前一块的引文")
+        } catch ReadingRecapError.invalidEvidence {}
+        let reopened = ReadingRecapStore(defaults: defaults)
+        XCTAssertNotNil(reopened.timeline(first))
+        XCTAssertNil(reopened.timeline(next))
+    }
+}

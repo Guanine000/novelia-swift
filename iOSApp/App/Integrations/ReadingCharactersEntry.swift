@@ -36,6 +36,7 @@ struct ReadingCharactersEntry: View {
 @MainActor
 struct ReadingCharacterCardsEntry: View {
     let libraryBookKey: String?
+    let source: LocalRecapSource?
     /// 浏览模式：从阅读菜单“查看人物卡”进入，隐藏卷序确认、生成、校准菜单，详情仍可编辑。
     var readOnly = false
     @EnvironmentObject private var readerSettings: ReaderSettings
@@ -51,10 +52,12 @@ struct ReadingCharacterCardsEntry: View {
         if let current, let series = state.series.seriesID(forBook: current.key) {
             let keys = state.series.bookKeys(inSeries: series)
             CharacterSeriesView(workID: series, books: books.filter { keys.contains($0.key) }, store: readerSettings.characters,
-                ai: services.readingAI, initialBook: current.key, readOnly: readOnly)
+                ai: services.readingAI, initialBook: current.key,
+                readingBoundary: source?.currentChapter, readingIdentity: source?.identity, readOnly: readOnly)
         } else if let current {
             CharacterSeriesView(workID: current.key, books: [current], store: readerSettings.characters,
-                ai: services.readingAI, initialBook: current.key, readOnly: readOnly)
+                ai: services.readingAI, initialBook: current.key,
+                readingBoundary: source?.currentChapter, readingIdentity: source?.identity, readOnly: readOnly)
         } else {
             Text("暂未找到对应的本地书籍，从书库重新打开本书后即可查看人物卡。").padding()
         }

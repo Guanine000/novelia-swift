@@ -140,7 +140,11 @@ final class EPUBReaderModel: ObservableObject {
     var speechPosition: SpeechReadingPosition?
     var speechSettings = SpeechSettings.default
     @Published var searchHighlightRects: [CGRect] = []
-    @Published var readingReturnPoint: (chapter: Int, progression: Double)?
+    struct JumpPoint: Equatable {
+        let chapter: Int
+        let progression: Double
+    }
+    @Published var jumpHistory = ReadingJumpHistory<JumpPoint>()
     var searchHit: BookTextSearch.Hit?
     var searchPositionMap: (chapter: Int, hash: String?, map: EPUBSourcePositionMap)?
     var onManualNavigation: (() -> Void)?
@@ -303,14 +307,6 @@ final class EPUBReaderModel: ObservableObject {
         bookmarkObservation = settings.bookmarks.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.bookmarkRevision &+= 1 }
         }
-        onlineBookmarkObservation = NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification, object: settings.defaults
-        ).sink { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.onlineNovelForBookmarks != nil else { return }
-                self.bookmarkRevision &+= 1
-            }
-        }
         EPUBLocalFonts.registerSavedFonts()
         if let data = settings.defaults.data(forKey: settings.styleStorageKey),
            let saved = try? JSONDecoder().decode(EPUBReaderStyle.self, from: data) {
@@ -328,13 +324,11 @@ final class EPUBReaderModel: ObservableObject {
         if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
         annotationObservation?.cancel()
         bookmarkObservation?.cancel()
-        onlineBookmarkObservation?.cancel()
     }
 
     private var memoryWarningObserver: NSObjectProtocol?
     private var annotationObservation: AnyCancellable?
     private var bookmarkObservation: AnyCancellable?
-    private var onlineBookmarkObservation: AnyCancellable?
 
     /// 在 3× 分辨率下，每页位图约占 14 MB。保留可见页面和两侧各 `radius`
     /// 页（可跨越相邻章节）；其他页面再次进入可视范围时，

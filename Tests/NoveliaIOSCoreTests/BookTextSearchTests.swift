@@ -36,3 +36,51 @@ final class BookTextSearchTests: XCTestCase {
         XCTAssertEqual(limited.count, 2)
     }
 }
+
+extension BookTextSearchTests {
+    func testJumpHistoryRetainsOriginAndActualReadingPosition() {
+        var history = ReadingJumpHistory<Int>()
+        XCTAssertNil(history.travel(.back, from: 0))
+        history.record(1)
+        history.record(1)
+        history.record(4)
+        XCTAssertEqual(history.backCount, 2)
+        XCTAssertEqual(history.travel(.back, from: 8), 4)
+        XCTAssertEqual(history.travel(.forward, from: 5), 8)
+        XCTAssertEqual(history.travel(.origin, from: 9), 1)
+        XCTAssertEqual(history.travel(.forward, from: 1), 5)
+        XCTAssertEqual(history.travel(.forward, from: 5), 9)
+    }
+
+    func testNewJumpDiscardsForwardOnlyAfterSuccess() {
+        var history = ReadingJumpHistory<String>()
+        history.record("A")
+        history.record("B")
+        XCTAssertEqual(history.travel(.back, from: "C"), "B")
+        var pending = history
+        XCTAssertEqual(pending.travel(.back, from: "B"), "A")
+        XCTAssertEqual(history.backCount, 1)
+        XCTAssertTrue(history.canForward)
+        history.record("D")
+        XCTAssertFalse(history.canForward)
+        XCTAssertEqual(history.travel(.back, from: "E"), "D")
+        XCTAssertEqual(history.travel(.back, from: "D"), "A")
+    }
+
+    func testReturningFromSamePageSearchConsumesOnlyRecord() {
+        var history = ReadingJumpHistory<Int>()
+        history.record(1)
+        XCTAssertEqual(history.travel(.back, from: 1), 1)
+        XCTAssertEqual(history.backCount, 0)
+        XCTAssertFalse(history.canForward)
+    }
+
+    func testJumpHistoryBoundsAndSkipsCurrentPage() {
+        var history = ReadingJumpHistory<Int>()
+        for index in 0..<100 { history.record(index) }
+        XCTAssertEqual(history.backCount, 64)
+        XCTAssertEqual(history.travel(.back, from: 99), 98)
+        XCTAssertEqual(history.travel(.origin, from: 98), 0)
+        XCTAssertEqual(history.travel(.forward, from: 0), 37)
+    }
+}

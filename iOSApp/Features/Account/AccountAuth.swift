@@ -4,6 +4,8 @@ import Combine
 @MainActor
 final class AccountAuthStore: ObservableObject, AccountSessionProviding {
     @Published private(set) var sessionIdentity: AccountSessionIdentity?
+    // 同账号续期也可能改变角色，发布非凭据字段以刷新文库分级选项。
+    @Published private(set) var novelClaims: NoveliaAccountClaims?
     @Published private(set) var isRefreshing = false
     @Published var errorMessage: String?
     @Published var isLoginPresented = false
@@ -35,6 +37,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
                                          origin: configuration.novelOrigin, cookieStore: resolvedCookieStore)
         let savedToken = tokenStore.read()
         sessionIdentity = savedToken.flatMap { NoveliaSessionRenewal.claims($0)?.subject }.map(AccountSessionIdentity.init(account:))
+        if sessionIdentity != nil { novelClaims = savedToken.flatMap(NoveliaAccountClaims.parse) }
         if savedToken != nil && username == nil { tokenStore.clear() }
     }
 
@@ -75,6 +78,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             guard let parsedUsername = Self.username(from: token) else { throw AccountAuthError.invalidToken }
             guard generation == sessionGeneration else { return false }
             try tokenStore.save(token)
+            novelClaims = NoveliaAccountClaims.parse(token)
             if username != parsedUsername { sessionIdentity = AccountSessionIdentity(account: parsedUsername) }
             authLogger.notice(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "succeeded"))
             return true
@@ -83,6 +87,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             if case AccountAuthError.refreshRejected(let status) = error {
                 if status == 401 {
                     tokenStore.clear()
+                    novelClaims = nil
                     sessionIdentity = nil
                     authLogger.error(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "unauthorized", status: status))
                     authLogger.notice(AppDiagnosticMessage.authSessionCleared(scope: "novel", reason: "unauthorized"))
@@ -112,6 +117,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
         }
         sessionGeneration += 1
         tokenStore.clear()
+        novelClaims = nil
         sessionIdentity = nil
         errorMessage = nil
     }
@@ -150,6 +156,7 @@ final class AccountAuthStore: ObservableObject, AccountSessionProviding {
             guard let parsedUsername = Self.username(from: token) else { throw AccountAuthError.invalidToken }
             guard generation == sessionGeneration else { return false }
             try tokenStore.save(token)
+            novelClaims = NoveliaAccountClaims.parse(token)
             if username != parsedUsername { sessionIdentity = AccountSessionIdentity(account: parsedUsername) }
             authLogger.notice(AppDiagnosticMessage.authSessionRefreshed(scope: "novel", outcome: "succeeded"))
             return true

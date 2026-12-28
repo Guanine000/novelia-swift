@@ -65,3 +65,60 @@ enum FileContentHash {
         return "\(url.path)|\(st.st_dev)|\(st.st_ino)|\(st.st_size)|\(st.st_mtimespec.tv_sec)|\(st.st_mtimespec.tv_nsec)"
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Mac Catalyst 临时签名（ad-hoc）构建缺少 Data Protection Keychain 权限（errSecMissingEntitlement / -34018）。
+/// 仅在系统 Keychain 不可用时回落到当前用户私有目录（0700 目录 / 0600 文件）；正式签名构建仍优先使用系统 Keychain。
+public enum MacCatalystLocalKeychainFallback {
+    private static let lock = NSLock()
+
+    private static func directoryURL() -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return appSupport.appendingPathComponent("NoveliaLocalVault", isDirectory: true)
+    }
+
+    private static func fileURL(service: String, account: String) -> URL? {
+        guard let dir = directoryURL() else { return nil }
+        let key = FileContentHash.sha256(Data("\(service)\0\(account)".utf8))
+        return dir.appendingPathComponent(key + ".bin", isDirectory: false)
+    }
+
+    public static func read(service: String, account: String) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = fileURL(service: service, account: account) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    @discardableResult
+    public static func save(_ data: Data, service: String, account: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let dir = directoryURL(), let url = fileURL(service: service, account: account) else {
+            return false
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public static func delete(service: String, account: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = fileURL(service: service, account: account) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+#endif

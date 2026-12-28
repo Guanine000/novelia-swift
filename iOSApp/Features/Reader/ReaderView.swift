@@ -81,12 +81,13 @@ struct ReaderView: View {
     /// 章节目录与书签统一为半屏纸面抽屉，便于边看正文边跳章。
     @State private var isShowingChapterDirectory = false
     @State private var drawerTab = ReaderTOCTab.contents
+    @State private var bookQuestion: BookQuestionSource?
     @State private var isShowingSearch = false
     @State private var chapterAtTop = false
     @State private var searchTab = ReaderBookmarksSearchSheet.Tab.search
     @State private var selectedSearchHit: BookTextSearch.Hit?
     @State private var tocReturnID: UUID?
-    @State private var readingReturnPoint: ScrollReadingReturnPoint?
+    @State private var jumpHistory = ReadingJumpHistory<ScrollReadingReturnPoint>()
     @State private var visibleAnchor: String?
     @State private var manualScrollKey: String?
     private var scrollKey: String { "\(auth.offlineAccountScope)|\(chapter.id)|\(contentVersion)" }
@@ -94,6 +95,11 @@ struct ReaderView: View {
         speech.suspendFollow(true)
         if manualScrollKey != scrollKey { manualScrollKey = scrollKey }
     }
+    @State private var pendingPassage: ReaderPassage?
+    @State private var passageSelection: ScrollPassageSelection?
+    // 只在正文或标注变化时解析引文，滚动位置变动不重复扫描整章。
+    @State private var resolvedMarks: [(NSRange, ReaderAnnotation)] = []
+    @State private var marksRevision = 0
     @State private var returnAnchor: String?
     @State private var speechPosition: SpeechReadingPosition?
     @StateObject private var scrollRenderCache = OnlineScrollRenderCache()
@@ -137,13 +143,81 @@ struct ReaderView: View {
         )
     }
 
-    private func returnToReading() {
-        guard let point = readingReturnPoint else { return }
-        tocReturnID = nil
+    private var currentJumpPoint: ScrollReadingReturnPoint {
+        .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
+    }
+
+    private func openBookQuestion() {
+        let index = chapterIndex
+        let offset = visibleAnchor.flatMap { Int($0.dropFirst("text-offset-".count)) } ?? 0
+        let version = contentVersion
+        let account = auth.offlineAccountScope
+        bookQuestion = BookQuestionSource(chapter: index, prefix: { offset }, load: { number in
+            guard number >= 0, number <= index, version == contentVersion, account == auth.offlineAccountScope else {
+                throw CancellationError()
+            }
+            let listed = novel.chapters[number]
+            let cached = await settings.offlineChapters.cached(book: novel, chapter: listed.id, account: account)
+            guard let item = loadedChapters[listed.id] ?? cached ?? (listed.originalText.isEmpty ? nil : listed) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            return RecapChapter(index: number, title: listed.title, text: displayedText(item))
+        }, jump: jumpToTextHit)
+    }
+
+    private func jumpToTextHit(_ hit: BookTextSearch.Hit) {
+        jumpHistory.record(currentJumpPoint)
+        pendingPassage = nil
+        returnAnchor = nil
+        speech.pause()
+        chapterIndex = hit.chapterIndex
+        selectedSearchHit = hit
+    }
+
+    private func selectPassage(_ offset: Int) {
+        let text = displayedText(chapter)
+        guard !text.isEmpty else { return }
+        passageSelection = ScrollPassageSelection(key: novel.passageKey, chapter: chapterIndex,
+            chapterID: chapter.id, title: chapter.title, text: text, offset: offset,
+            projection: settings.projection.identity)
+    }
+
+    private func jumpToPassage(_ target: ReaderPassage) {
+        guard novel.chapters.indices.contains(target.chapter) else { return }
+        speech.pause()
+        jumpHistory.record(currentJumpPoint)
+        returnAnchor = nil
         selectedSearchHit = nil
-        returnAnchor = point.anchor
+        pendingPassage = target
+        chapterIndex = target.chapter
+    }
+
+    private func passageMarks(_ text: String) -> [(NSRange, ReaderAnnotation)] {
+        let items = settings.annotations.annotations(for: novel.passageKey, chapter: chapterIndex, chapterID: chapter.id)
+        return items.compactMap { item in
+            ReaderAnnotationResolver.resolve(item, in: text).map { ($0, item) }
+        }
+    }
+
+    private func jumpToChapter(_ index: Int) {
+        guard index != chapterIndex else { return }
+        pendingPassage = nil
+        jumpHistory.record(currentJumpPoint)
+        selectedSearchHit = nil
+        returnAnchor = nil
+        chapterIndex = index
+    }
+
+    private func returnToReading(_ direction: ReadingJumpDirection = .back) {
+        var next = jumpHistory
+        guard let point = next.travel(direction, from: currentJumpPoint),
+              novel.chapters.indices.contains(point.chapter) else { return }
+        tocReturnID = nil
+        pendingPassage = nil
+        selectedSearchHit = nil
+        returnAnchor = point.anchor ?? novel.chapters[point.chapter].id
         chapterIndex = point.chapter
-        readingReturnPoint = nil
+        jumpHistory = next
     }
 
     var body: some View {
@@ -279,12 +353,12 @@ struct ReaderView: View {
             }
             .coordinateSpace(name: "reader-scroll")
             .onPreferenceChange(ReaderChapterTop.self) { chapterAtTop = $0 >= -1 }
-            .modifier(ReaderPullBookmark(online: novel, key: nil,
-                page: (chapterIndex, 0.0..<0.000001), title: chapter.title, atTop: chapterAtTop,
-                snippet: { "" }))
+            .modifier(ReaderPullBookmark(key: novel.passageKey,
+                page: (chapterIndex, 0.0..<0.000001), title: chapter.title, chapterID: chapter.id, atTop: chapterAtTop,
+                snippet: { String(displayedText(chapter).prefix(120)) }))
             .overlay(alignment: .bottomLeading) {
-                if readingReturnPoint != nil {
-                    ReaderTOCReturnButton(jumpID: $tocReturnID, action: returnToReading)
+                if jumpHistory.backCount > 0 {
+                    ReaderTOCReturnButton(jumpID: $tocReturnID, action: { returnToReading() })
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -320,10 +394,22 @@ struct ReaderView: View {
                 saveScrollAnchor(offset)
             }
             .onDisappear { manualScrollKey = nil }
-            .task(id: "\(selectedSearchHit?.id ?? "")|\(chapter.id)|\(isLoadingChapter)|\(returnAnchor ?? "")") {
+            .task(id: "\(pendingPassage?.id.uuidString ?? "")|\(chapter.originalText.isEmpty)|\(selectedSearchHit?.id ?? "")|\(chapter.id)|\(isLoadingChapter)|\(returnAnchor ?? "")") {
                 guard !isLoadingChapter else { return }
                 await Task.yield()
-                if let anchor = returnAnchor { proxy.scrollTo(anchor, anchor: .top); returnAnchor = nil }
+                guard !Task.isCancelled else { return }
+                if let target = pendingPassage, target.chapter == chapterIndex {
+                    let snapshot = renderSnapshot(for: chapter)
+                    guard !snapshot.joinedText.isEmpty else { return }
+                    let offset = target.offset(in: snapshot.joinedText)
+                    if let row = snapshot.ranges.compactMap({ $0 }).last(where: { $0.lowerBound <= offset }) {
+                        proxy.scrollTo("text-block-\(row.lowerBound)", anchor: .top)
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        scrollToFind(proxy, offset: min(offset, max(row.lowerBound, row.upperBound - 1)))
+                    }
+                    pendingPassage = nil
+                } else if let anchor = returnAnchor { proxy.scrollTo(anchor, anchor: .top); returnAnchor = nil }
                 else if let hit = selectedSearchHit, hit.chapterIndex == chapterIndex { scrollToFind(proxy, offset: hit.utf16Offset) }
             }
             .onValueChange(of: speechPosition) { _, position in
@@ -391,13 +477,16 @@ struct ReaderView: View {
                         Label("书内搜索", systemImage: "magnifyingglass")
                     }
                     .accessibilityLabel("书内搜索")
-                    if readingReturnPoint != nil {
-                        Button {
-                            returnToReading()
-                        } label: {
-                            Label("回到刚才阅读处", systemImage: "arrow.uturn.backward")
-                        }
-                        .accessibilityLabel("回到刚才阅读处")
+                    Button {
+                        selectPassage(visibleAnchor.flatMap { Int($0.dropFirst("text-offset-".count)) } ?? 0)
+                    } label: { Label("选段标注", systemImage: "highlighter") }
+                    Button { drawerTab = .annotations; isShowingChapterDirectory = true } label: {
+                        Label("摘录与笔记", systemImage: "note.text")
+                    }
+                    Button { openBookQuestion() } label: { Label("书内问答", systemImage: "text.bubble") }
+                    ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
+                        tocReturnID = nil
+                        returnToReading(direction)
                     }
                     NavigationLink {
                         NovelDetailView(novel: novel)
@@ -459,9 +548,12 @@ struct ReaderView: View {
                 await readingHistory.recordRead(novel: novel, chapterId: chapterID, account: auth.username)
             }
         }
-        .sheet(isPresented: $isShowingSearch) {
+        .onReceive(settings.annotations.objectWillChange) { _ in marksRevision &+= 1 }
+        .compatSheet(item: $bookQuestion) { BookQuestionSheet(source: $0) }
+        .compatSheet(item: $passageSelection) { ScrollPassageSheet(source: $0) }
+        .compatSheet(isPresented: $isShowingSearch) {
             if searchTab == .bookmarks {
-                OnlineBookmarkList(novel: novel) { speech.pause(); chapterIndex = $0 }
+                OnlineBookmarkList(novel: novel, jump: jumpToPassage)
             } else {
             ReaderBookmarksSearchSheet(store: settings.bookmarks, bookKey: "online:" + novel.id,
                 chapterCount: novel.chapters.count, chapterTitle: { novel.chapters[$0].title }, chapterText: { index in
@@ -469,26 +561,20 @@ struct ReaderView: View {
                     let cached = await settings.offlineChapters.cached(book: novel, chapter: listed.id, account: auth.offlineAccountScope)
                     guard let chapter = loadedChapters[listed.id] ?? cached ?? (listed.originalText.isEmpty ? nil : listed) else { throw CocoaError(.fileReadNoSuchFile) }
                     return displayedText(chapter)
-                }, onJump: { index, _ in chapterIndex = index }, scopeDescription: "仅搜索已加载和本机缓存章节，不会下载未缓存正文。",
-                onSearchHit: { hit in
-                    if readingReturnPoint == nil { readingReturnPoint = .init(chapter: chapterIndex, anchor: visibleAnchor) }
-                    speech.pause(); chapterIndex = hit.chapterIndex; selectedSearchHit = hit
-                }, tab: searchTab)
+                }, onJump: { index, _ in jumpToChapter(index) }, scopeDescription: "仅搜索已加载和本机缓存章节，不会下载未缓存正文。",
+                onSearchHit: jumpToTextHit, tab: searchTab)
                 .keyboardDismissible()
             }
         }
-        .sheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings(online: true) }
+        .compatSheet(isPresented: $isShowingKeyboardSettings) { ScrollReaderKeyboardSettings(online: true) }
         .readerSideDrawer(isPresented: $isShowingChapterDirectory, isDark: appearance.isDark(system: systemColorScheme)) {
             ChapterDirectoryView(novel: novel, selectedIndex: Binding(get: { chapterIndex }, set: { index in
                 guard index != chapterIndex else { return }
-                if drawerTab == .contents || readingReturnPoint == nil {
-                    readingReturnPoint = .init(chapter: chapterIndex, anchor: chapterAtTop ? nil : visibleAnchor)
-                }
                 if drawerTab == .contents { tocReturnID = UUID() }
-                chapterIndex = index
-            }), initialTab: $drawerTab, appearance: appearance, onClose: { isShowingChapterDirectory = false })
+                jumpToChapter(index)
+            }), initialTab: $drawerTab, appearance: appearance, onPassage: jumpToPassage, onClose: { isShowingChapterDirectory = false })
         }
-        .sheet(item: $illustrationViewer) { presentation in
+        .compatSheet(item: $illustrationViewer) { presentation in
             RemoteIllustrationViewer(urls: presentation.urls, startIndex: presentation.startIndex)
         }
         .environment(\.readerSearchRange, selectedSearchHit.flatMap { $0.chapterIndex == chapterIndex ? $0.utf16Offset..<($0.utf16Offset + $0.match.utf16.count) : nil })
@@ -498,7 +584,7 @@ struct ReaderView: View {
         .onValueChange(of: bilingualOrderRaw) { _, _ in
             speech.stop()
             selectedSearchHit = nil
-            readingReturnPoint = nil
+            jumpHistory = .init()
         }
         .toolbar {
             // 与分页阅读器一致：顶栏同时显示书名与当前章节。
@@ -559,6 +645,10 @@ struct ReaderView: View {
                 }
             }
         }
+        .environment(\.scrollPassageMarks, ScrollPassageMarks(marks: resolvedMarks, select: selectPassage))
+        .task(id: "\(scrollKey)|\(marksRevision)|\(snapshot.joinedText.hashValue)") {
+            resolvedMarks = passageMarks(snapshot.joinedText)
+        }
     }
 
     private var unavailableTranslationMessage: some View {
@@ -600,7 +690,7 @@ struct ReaderView: View {
 
     /// 先定位懒加载行，再定位行内文本块。搜索、朗读和手动操作优先于恢复。
     private func restoreScroll(_ proxy: ScrollViewProxy) async {
-        guard !chapter.originalText.isEmpty, manualScrollKey != scrollKey, selectedSearchHit == nil,
+        guard pendingPassage == nil, !chapter.originalText.isEmpty, manualScrollKey != scrollKey, selectedSearchHit == nil,
               returnAnchor == nil, speechPosition == nil else { return }
         let snapshot = renderSnapshot(for: chapter)
         guard let saved = OnlineChapterAnchor.read(settings.defaults, book: novel.id,
@@ -758,12 +848,14 @@ private struct ChapterDirectoryView: View {
     @Binding var selectedIndex: Int
     @Binding var initialTab: ReaderTOCTab
     let appearance: ReaderAppearance
+    let onPassage: (ReaderPassage) -> Void
+    @State private var missingChapter = false
     // 通过外层绑定收起抽屉，直接 dismiss 会让下一次打开时绑定仍为 true。
     let onClose: () -> Void
 
     private var bookmarkCount: Int {
         let json = settings.defaults.string(forKey: SettingsKey.bookmarks(novelID: novel.id)) ?? "[]"
-        return ((try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []).count
+        return ((try? JSONDecoder().decode(Set<String>.self, from: Data(json.utf8))) ?? []).count + settings.bookmarks.bookmarks(for: novel.passageKey).count
     }
 
     var body: some View {
@@ -785,9 +877,9 @@ private struct ChapterDirectoryView: View {
         let currentID: AnyHashable? = novel.chapters.indices.contains(selectedIndex) ? AnyHashable(novel.chapters[selectedIndex].id) : nil
         return ReaderUnifiedDrawer(
             bookTitle: novel.title,
-            tabs: [.contents, .bookmarks],
+            tabs: [.contents, .bookmarks, .annotations],
             selection: $initialTab,
-            tabCounts: [.bookmarks: bookmarkCount],
+            tabCounts: [.bookmarks: bookmarkCount, .annotations: settings.annotations.annotations(for: novel.passageKey).count],
             palette: palette,
             onClose: onClose,
             contents: {
@@ -814,14 +906,26 @@ private struct ChapterDirectoryView: View {
                 }
             },
             bookmarks: {
-                OnlineBookmarksDrawerPane(novel: novel, palette: palette) { index in
-                    selectedIndex = index
+                OnlineBookmarksDrawerPane(novel: novel, palette: palette, store: settings.bookmarks) { passage in
+                    onPassage(passage)
                     onClose()
                 }
             },
-            annotations: { EmptyView() },
+            annotations: {
+                ReaderAnnotationsDrawerPane(store: settings.annotations, bookKey: novel.passageKey, bookTitle: novel.title,
+                    chapterTitle: { novel.chapters.indices.contains($0) ? novel.chapters[$0].title : nil },
+                    palette: palette, currentChapter: selectedIndex, chapterID: novel.passageChapter, onlineNovel: novel) { item in
+                    guard let index = novel.chapters.firstIndex(where: { $0.id == item.chapterID }) else {
+                        missingChapter = true
+                        return
+                    }
+                    onPassage(ReaderPassage(chapter: index, annotation: item))
+                    onClose()
+                }
+            },
             images: { EmptyView() }
         )
+        .alert("原章节已不在目录中，摘录快照仍然保留。", isPresented: $missingChapter) { Button("好") {} }
     }
 }
 
@@ -1084,6 +1188,7 @@ private struct LinkedReaderText: View {
     var baseOffset: Int = 0
     @Environment(\.readerSpeechActions) private var speechActions
     @Environment(\.speechChapterIndex) private var speechChapterIndex
+    @Environment(\.scrollPassageMarks) private var marks
     @Environment(\.readerSearchRange) private var searchRange
 
     private var attributedText: AttributedString {
@@ -1107,9 +1212,12 @@ private struct LinkedReaderText: View {
     }
 
     var body: some View {
-        Text(attributedText)
+        Text(marks.apply(attributedText, text: text, offset: baseOffset))
             .tint(.accentColor)
-            .contextMenu { SpeechSentenceMenu(text: text, baseOffset: baseOffset, chapter: speechChapterIndex) }
+            .contextMenu {
+                if let select = marks.select { Button("选段标注") { select(baseOffset) } }
+                SpeechSentenceMenu(text: text, baseOffset: baseOffset, chapter: speechChapterIndex)
+            }
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == "novelia-speech" { speechActions.toggle(); return .handled }
                 return .systemAction
@@ -1243,7 +1351,7 @@ private struct OnlinePagedReader: View {
                     OnlineChapterAnchor(chapterID: novel.chapters[unit].id, text: text, offset: offset)?
                         .save(settings.defaults, book: novel.id, account: account)
                 }
-            }, preferenceKey: "online:" + novel.id,
+            }, bookmarkKey: novel.passageKey, preferenceKey: novel.passageKey,
             onlineNovel: novel,
             searchChapterText: { index in
                 let listed = novel.chapters[index]
