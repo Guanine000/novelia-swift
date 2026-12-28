@@ -201,6 +201,11 @@ final class ReaderDiagnosticMessageTests: XCTestCase {
         passes("epub", M.viewportChanged(trace: "1a2b3c4d", fromWidth: 402, fromHeight: 780, toWidth: 874, toHeight: 402))
         passes("epub", M.issueMarked(engine: "native"))
         passes("readium", M.issueMarked(engine: "readium"))
+        for stage in ["hit", "miss", "start", "snapshot", "commit", "retry", "failed", "waiting", "cancel", "landed", "reuse"] {
+            passes("readium", M.readiumCurl(stage: stage, elapsed: 120))
+        }
+        XCTAssertNil(ShareableLogPolicy.message(subsystem: ShareableLogPolicy.subsystem, category: "readium",
+                                              text: M.readiumCurl(stage: "正文", elapsed: 1)))
         passes("readium", M.readiumOpened(resources: 48, positions: 1203))
         for when in ["tap", "swipe", "outerSwipe", "settled"] {
             passes("readium", M.readiumPageState(when: when, resource: -1, offset: 3216, width: 402, content: 4824))

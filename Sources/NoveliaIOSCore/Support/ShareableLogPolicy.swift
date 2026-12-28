@@ -81,6 +81,7 @@ public enum ShareableLogPolicy {
             #"(?:EPUB|TXT|Online) chapter layout failed; \#(layoutFields), error=\#(errorKindPattern), code=-?[0-9]{1,8}, elapsedMs=[0-9]{1,12}\#(tail)"#,
         ],
         "readium": [
+            #"Readium curl; stage=(?:hit|miss|start|snapshot|commit|retry|failed|waiting|cancel|landed|reuse), ms=[0-9]{1,12}, mono=[0-9]{1,12}"#,
             #"Readium page snapshot; session=\#(hex8), nav=[0-9]{1,8}, op=[0-9]{1,8}, when=(?:tap|swipe|outerSwipe|locationCallback|issue|navigationComplete), model=-?[0-9]{1,8}, page=-?[0-9]{1,8}, view=[0-9]{1,8}, candidates=[0-9]{1,6}, offset=-?[0-9]{1,9}, width=[0-9]{1,6}, content=[0-9]{1,9}, loading=(?:true|false), moving=(?:true|false), mono=[0-9]{1,12}"#,
             #"Readium outer swipe decision; session=\#(hex8), nav=[0-9]{1,8}, op=[0-9]{1,8}, direction=(?:left|right|unknown), reason=(?:redirect|boundary|fixedLayout|noDirection|noPage|ambiguous|loading|moving|mismatch|invalidSize|busy|stale|completed|failed), mono=[0-9]{1,12}"#,
             #"Readium EPUB opened: [0-9]{1,8} resources, [0-9]{1,8} positions"#,
@@ -544,6 +545,11 @@ public enum ReaderDiagnosticMessage {
     /// 用户在阅读器中点了「标记问题」。`engine` 为 native 或 readium。
     public static func issueMarked(engine: String, mono: Int = DiagnosticContext.monotonicMilliseconds()) -> String {
         "User marked reading issue; engine=\(engine), mono=\(mono)"
+    }
+
+    /// 只记录卷页阶段和时间，不记录书名、资源路径、定位符或正文。
+    public static func readiumCurl(stage: String, elapsed: Int, mono: Int = DiagnosticContext.monotonicMilliseconds()) -> String {
+        "Readium curl; stage=\(stage), ms=\(elapsed), mono=\(mono)"
     }
 
     public static func readiumOpened(resources: Int, positions: Int) -> String {

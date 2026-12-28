@@ -679,24 +679,43 @@ extension ReadiumEPUBReaderModel {
         return id
     }
 
+    func logCurl(_ stage: String, since: TimeInterval? = nil) {
+        let ms = since.map { max(0, Int((ProcessInfo.processInfo.systemUptime - $0) * 1000)) } ?? 0
+        Self.shareable.notice(ReaderDiagnosticMessage.readiumCurl(stage: stage, elapsed: ms))
+    }
+
+    /// 只在同资源、可重排单视口中吸收页首的亚像素抖动。没有可靠页宽时仍按精确位置匹配。
+    func curlMatches(_ current: Locator, _ target: Locator, in source: EPUBNavigatorViewController) -> Bool {
+        guard current.href == target.href else { return false }
+        let a = current.locations.progression ?? 0, b = target.locations.progression ?? 0
+        if abs(a - b) < 0.0000001 { return true }
+        guard publication?.metadata.layout != .fixed, !source.settings.scroll,
+              let visible = source.viewport?.resources, visible.count == 1, let resource = visible.first,
+              resource.href == current.href else { return false }
+        let start = resource.progression.lowerBound
+        let width = resource.progression.upperBound - start
+        let tolerance = min(width * 0.001, 0.00001)
+        return tolerance > 0 && abs(a - start) < tolerance && abs(b - start) < tolerance
+    }
+
     // go 完成不等于排版位置已稳定。跨章向后时会先报告临时的 100%，
     // 分页正文的真实首可见进度应小于 1；连续稳定采样后才能缓存或提交。
     // 同章内仅滚动 WebView 视口，不发生跨章重排，采用更短采样间隔并减少一次稳定采样；跨章仍保持完整采样次数。
-    func settledCurlLocation(in navigator: EPUBNavigatorViewController, matching destination: Locator? = nil, differentFrom previous: Locator? = nil, minimumStable: Int = 3) async -> Locator? {
+    func settledCurlLocation(in navigator: EPUBNavigatorViewController, matching destination: Locator? = nil, differentFrom previous: Locator? = nil, minimumStable: Int = 3, attempts: Int = 300) async -> Locator? {
         var candidate: Locator?, stable = 0
-        for _ in 0..<300 {
+        for _ in 0..<attempts {
             if Task.isCancelled { return nil }
             var sleepNanoseconds: UInt64 = 20_000_000
             if let current = navigator.currentLocation {
                 let progression = current.locations.progression ?? 0
                 let canonical = publication?.metadata.layout == .fixed || progression < 1
-                let matches = destination.map { current.href == $0.href && abs(progression - ($0.locations.progression ?? 0)) < 0.0000001 } ?? true
-                let changed = previous.map { current.href != $0.href || abs(progression - ($0.locations.progression ?? 0)) > 0.0000001 } ?? true
+                let matches = destination.map { curlMatches(current, $0, in: navigator) } ?? true
+                let changed = previous.map { !curlMatches(current, $0, in: navigator) } ?? true
                 if canonical && matches && changed {
                     let sameResource = (destination != nil && current.href == destination?.href)
                         || (previous != nil && current.href == previous?.href)
                     let requiredStable = sameResource ? max(1, minimumStable - 1) : minimumStable
-                    stable = candidate == current ? stable + 1 : 0
+                    stable = candidate.map { curlMatches(current, $0, in: navigator) } == true ? stable + 1 : 0
                     candidate = current
                     if stable >= requiredStable { return current }
                     if sameResource { sleepNanoseconds = 8_000_000 }
@@ -711,7 +730,18 @@ extension ReadiumEPUBReaderModel {
         let previous = navigator.currentLocation
         let moved = forward ? await navigator.goForward(options: .none) : await navigator.goBackward(options: .none)
         try Task.checkCancellation()
-        guard moved else { return nil }
+        guard moved else {
+            // 导航器繁忙也会拒绝移动。仅在首尾资源的边界明确时缓存“没有邻页”。
+            if let previous, let publication, let index = navigationIndex?.resourceIndex(for: previous.href) {
+                let edge = forward ? publication.readingOrder.count - 1 : 0
+                guard index == edge else { throw CurlNavigationError.locationUnavailable }
+                if let range = navigator.viewport?.resources.first(where: { $0.href == previous.href })?.progression,
+                   forward ? range.upperBound < 0.9999999 : range.lowerBound > 0.0000001 {
+                    throw CurlNavigationError.locationUnavailable
+                }
+            }
+            return nil
+        }
         if let current = await settledCurlLocation(in: navigator, differentFrom: previous) {
             if navigator !== self.navigator, current.href != previous?.href {
                 await syncCurlSnapshotAnnotations(in: navigator, locator: current)
@@ -752,37 +782,12 @@ extension ReadiumEPUBReaderModel {
 
     /// 取消预取或手势只释放事务；真实导航器始终保留原页。只有明确落页才导航并发布一次位置。
     /// 成功时返回落页后稳定的 Locator，取消或失败返回 nil。
-    /// 注意：现有调用方全部传 `target: nil`（只释放事务、不落页），真实落页走 `commitCurlPreview`。
-    @discardableResult
-    func finishCurlPreview(_ transaction: UUID, target: Locator?, forward: Bool = true) async -> Locator? {
+    /// 准备只移动影子导航器，不能发布进度，也无需在真实阅读器上执行恢复跳转。
+    func finishCurlPreview(_ transaction: UUID) -> Locator? {
         guard let preview = curlPreview, preview.id == transaction else { return nil }
-        let navigator = preview.navigator
-        var actual = preview.origin
-        var restored = true
-        if let target {
-            restored = await navigator.go(to: target, options: .none)
-            if restored, let settled = await settledCurlLocation(in: navigator, matching: target, minimumStable: 2) {
-                actual = settled
-            } else { restored = false }
-        }
-        guard curlPreview?.id == transaction else { return nil }
-        curlPreview = nil; curlBusy = false
-        guard self.navigator === navigator else { return nil }
-        guard restored else {
-            // 位置恢复失败时正文与进度都还在，只是卷页不可信：停用卷页并告知用户，
-            // 不把整个 model 置为 failed（那会要求用户重开阅读器，丢掉当前会话）。
-            curlSuspended = true
-            curlError = "仿真翻页无法恢复阅读位置，已停用并改用跟手平移；当前阅读进度不受影响，重新打开阅读器后可再次尝试。"
-            return nil
-        }
-        if target != nil {
-#if DEBUG
-            curlCompletedTurns += 1
-#endif
-            markNavigation(forward ? "turnForward" : "turnBackward")
-            self.navigator(navigator, locationDidChange: actual)
-        }
-        return actual
+        curlPreview = nil
+        curlBusy = false
+        return navigator === preview.navigator ? preview.origin : nil
     }
 
     func curlReachedBoundary(forward: Bool) {
@@ -796,9 +801,49 @@ extension ReadiumEPUBReaderModel {
     @discardableResult
     func commitCurlPreview(_ transaction: UUID, target: Locator, forward: Bool) async -> Locator? {
         guard let preview = curlPreview, preview.id == transaction, self.navigator === preview.navigator else { return nil }
-        guard await preview.navigator.go(to: target, options: .none),
-              let settled = await settledCurlLocation(in: preview.navigator, matching: target, minimumStable: 2),
-              curlPreview?.id == transaction, self.navigator === preview.navigator else { return nil }
+        let started = ProcessInfo.processInfo.systemUptime
+        var landing: Locator?
+        // 忙碌时 go 可能拒绝请求或在回调前返回。先确认真实页，再有界重试，绝不重复执行相对翻页。
+        for attempt in 0..<3 {
+            guard !Task.isCancelled, curlPreview?.id == transaction, navigator === preview.navigator else { return nil }
+            if attempt > 0 {
+                logCurl("retry", since: started)
+#if DEBUG
+                curlRetries += 1
+#endif
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard !Task.isCancelled, curlPreview?.id == transaction, navigator === preview.navigator else { return nil }
+            }
+#if DEBUG
+            if validatesPagination {
+                let flags = ProcessInfo.processInfo.arguments
+                if flags.contains("-architectureCurlRetry"), curlRetries < 2 { continue }
+                if flags.contains("-architectureCurlReject"), !curlRejectionInjected {
+                    if attempt == 2 { curlRejectionInjected = true }
+                    continue
+                }
+            }
+#endif
+            let alreadyThere = preview.navigator.currentLocation.map { curlMatches($0, target, in: preview.navigator) } == true
+            if !alreadyThere {
+                _ = await preview.navigator.go(to: target, options: .none)
+            }
+            guard curlPreview?.id == transaction, navigator === preview.navigator else { return nil }
+            landing = await settledCurlLocation(in: preview.navigator, matching: target, minimumStable: 2,
+                                                attempts: [24, 48, 110][attempt])
+            if landing != nil { break }
+        }
+        guard let settled = landing, curlPreview?.id == transaction, navigator === preview.navigator else {
+            logCurl("failed", since: started)
+            // 未确认的回调被会话拦截。优先恢复最后成功提交的真实位置，不写入预测页。
+            if !Task.isCancelled, curlPreview?.id == transaction, navigator === preview.navigator,
+               let confirmed = locator, preview.navigator.currentLocation.map({ !curlMatches($0, confirmed, in: preview.navigator) }) == true {
+                _ = await preview.navigator.go(to: confirmed, options: .none)
+                _ = await settledCurlLocation(in: preview.navigator, matching: confirmed, attempts: 50)
+            }
+            return nil
+        }
+        logCurl("commit", since: started)
         curlPreview?.committing = true
         markNavigation(forward ? "turnForward" : "turnBackward")
         self.navigator(preview.navigator, locationDidChange: settled)

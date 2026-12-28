@@ -31,7 +31,7 @@ methods = r'''
       XCTAssertTrue(state.waitForExistence(timeout:20))
       let ready=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in state.label == "ready" },object:nil)
       XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:30),.completed, "Curl preparation must settle: \(state.label) trace=\(app.staticTexts["readium-validation-curl-input"].label)\n\(app.debugDescription)")
-      XCTAssertFalse(app.alerts["无法准备仿真翻页"].exists)
+      XCTAssertFalse(app.alerts["仿真翻页暂时不可用"].exists)
      }
      func curlVisible(_ app: XCUIApplication) -> [Int] {
       let probe=app.staticTexts["readium-validation-visible-paragraphs"]

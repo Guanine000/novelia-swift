@@ -2522,7 +2522,7 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(body.waitForExistence(timeout: 30))
   zeroExternalRequests(app)
  }
- func openPassageReader(_ engine: String, question: Bool = false, curl: Bool = false, slowLookahead: Bool = false) -> XCUIApplication {
+ func openPassageReader(_ engine: String, question: Bool = false, curl: Bool = false, slowLookahead: Bool = false, curlFault: String? = nil) -> XCUIApplication {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
   app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
@@ -2531,6 +2531,7 @@ final class TapTests: XCTestCase {
   if engine == "txt" { app.launchArguments.append("-architectureTXT") }
   if question { app.launchArguments.append("-architectureBookQuestion") }
   if curl { app.launchArguments += ["-architecturePagination", "-reader.readiumPageCurl.v1", "YES"] }
+  if let curlFault { app.launchArguments.append(curlFault) }
   if slowLookahead { app.launchArguments.append("-architectureCurlSlowLookahead") }
   app.launch()
   XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 15))
@@ -2547,10 +2548,53 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
   return app
  }
+ func testOnlineReadiumCurlRetry() { checkOnlineCurl(slow: false, retry: true) }
+ func testOnlineReadiumCurlIdleReuse() {
+  let app = openPassageReader("readium", curl: true, curlFault: "-architectureCurlShortIdle")
+  defer { app.terminate() }
+  let trace = app.staticTexts["readium-validation-curl-input"]
+  let counts = app.staticTexts["readium-validation-curl-counts"]
+  let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in trace.exists && trace.label.contains("reclaimed") }, object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[idle],timeout:25),.completed)
+  let prepared = counts.label.split(separator:",").first
+  for n in 1...2 {
+   app.coordinate(withNormalizedOffset: CGVector(dx:0.85,dy:0.5)).tap()
+   let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+    counts.label.split(separator:",").dropFirst().first.map(String.init) == String(n)
+   }, object:nil)
+   XCTAssertEqual(XCTWaiter.wait(for:[landed],timeout:15),.completed)
+   XCTAssertEqual(counts.label.split(separator:",").first,prepared)
+  }
+  zeroExternalRequests(app)
+ }
+ func testOnlineReadiumCurlRejectOnce() {
+  let app = openPassageReader("readium", curl: true, curlFault: "-architectureCurlReject")
+  defer { app.terminate() }
+  let counts = app.staticTexts["readium-validation-curl-counts"]
+  let ready = app.staticTexts["readium-validation-curl-state"]
+  func waitReady(_ n: Int) {
+   let wait = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+    ready.exists && ready.label == "ready" && counts.label.split(separator: ",").dropFirst().first.map(String.init) == String(n)
+   }, object: nil)
+   XCTAssertEqual(XCTWaiter.wait(for:[wait],timeout:25),.completed)
+  }
+  waitReady(0)
+  let edge = app.coordinate(withNormalizedOffset: CGVector(dx:0.85,dy:0.5))
+  edge.tap()
+  let message = app.alerts["仿真翻页暂时不可用"]
+  XCTAssertTrue(message.waitForExistence(timeout:10))
+  message.buttons["好"].tap()
+  waitReady(0)
+  edge.tap()
+  waitReady(1)
+  app.swipeRight(velocity:.fast)
+  waitReady(2)
+  zeroExternalRequests(app)
+ }
  func testOnlineReadiumCurlWarmTurns() { checkOnlineCurl(slow: false) }
  func testOnlineReadiumCurlSlowLookahead() { checkOnlineCurl(slow: true) }
- func checkOnlineCurl(slow: Bool) {
-  let app = openPassageReader("readium", curl: true, slowLookahead: slow)
+ func checkOnlineCurl(slow: Bool, retry: Bool = false) {
+  let app = openPassageReader("readium", curl: true, slowLookahead: slow, curlFault: retry ? "-architectureCurlRetry" : nil)
   defer { app.terminate() }
   let state = app.staticTexts["readium-validation-curl-state"]
   let counts = app.staticTexts["readium-validation-curl-counts"]
@@ -2564,8 +2608,14 @@ final class TapTests: XCTestCase {
    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed, trace.label)
   }
   waitReady(0)
+  let window = app.staticTexts["readium-validation-curl-window"]
+  if retry {
+   let warmed = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in window.label.hasSuffix(",3") }, object:nil)
+   XCTAssertEqual(XCTWaiter.wait(for:[warmed],timeout:15),.completed,window.label)
+  }
   sleep(2)
   let initial = counts.label.split(separator: ",").first
+  var snapshots: Substring?
   for i in 1...4 {
    app.coordinate(withNormalizedOffset: CGVector(dx: i <= 2 ? 0.85 : 0.15, dy: 0.5)).tap()
    waitReady(i)
@@ -2573,13 +2623,20 @@ final class TapTests: XCTestCase {
     // 反向隔页被故意延迟 2 秒，已在手的目标页仍须先落页。
     XCTAssertLessThan(Int(metric.label.split(separator: ",").first ?? "") ?? Int.max, 1500)
    } else { sleep(1) }
-   print("ONLINE_CURL slow=\(slow) turn=\(i) counts=\(counts.label) metric=\(metric.label)")
+   if retry && i == 2 { snapshots = metric.label.split(separator: ",").last }
+   if retry && i == 4 { XCTAssertEqual(metric.label.split(separator: ",").last, snapshots, "连续返回两页应直接复用原纸面") }
+   print("ONLINE_CURL window=\(window.label) slow=\(slow) turn=\(i) counts=\(counts.label) metric=\(metric.label)")
   }
   if !slow {
    app.swipeLeft(velocity: .fast)
    waitReady(5)
    app.swipeRight(velocity: .fast)
    waitReady(6)
+  }
+  if retry {
+   let fields = window.label.split(separator: ",").compactMap { Int($0) }
+   XCTAssertEqual(fields.first, 2)
+   XCTAssertGreaterThan(fields.dropFirst().first ?? 0, 0)
   }
   XCTAssertEqual(counts.label.split(separator: ",").first, initial, "同章预热命中时不应反复进行前台准备")
   zeroExternalRequests(app)

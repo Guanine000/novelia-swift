@@ -155,6 +155,8 @@ private struct ReadiumEPUBReaderViewContent: View {
                     .allowsHitTesting(false)
                 Text("\(model.curlPreparationCount),\(model.curlCompletedTurns),\(model.curlCancelledTurns)").accessibilityIdentifier("readium-validation-curl-counts").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
                 Text(verbatim: "\(model.curlTurnReadyMilliseconds),\(model.curlSnapshotCount)").accessibilityIdentifier("readium-validation-curl-performance").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
+                Text(verbatim: "\(model.curlRetries),\(model.curlWindowHits),\(model.curlWindowDepth)")
+                    .accessibilityIdentifier("readium-validation-curl-window").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
                 Text(model.curlOpeningMilliseconds.map(String.init).joined(separator: ",")).accessibilityIdentifier("readium-validation-curl-opening").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
                 Text(model.diagnosticsComplete ? "done" : (model.isScanningDiagnostics ? "scanning" : "idle")).accessibilityIdentifier("readium-validation-diagnostics").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
                 Text("\(model.curlLiveSnapshotCount)").accessibilityIdentifier("readium-validation-curl-live-snapshots").font(.system(size: 1)).opacity(0.01).allowsHitTesting(false)
@@ -233,7 +235,7 @@ private struct ReadiumEPUBReaderViewContent: View {
             if phase != .active { model.speech.flushResumePoint() }
             if phase != .background { model.synchronizeSharedSettings(systemIsDark: colorScheme == .dark) }
         }
-        .alert(model.curlSuspended ? "已停用仿真翻页" : "无法准备仿真翻页",
+        .alert("仿真翻页暂时不可用",
                isPresented: Binding(get: { model.curlError != nil }, set: { if !$0 { model.curlError = nil } })) {
             Button("好") { model.curlError = nil }
         } message: { Text(model.curlError ?? "") }

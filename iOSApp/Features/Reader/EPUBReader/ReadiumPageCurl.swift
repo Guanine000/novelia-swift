@@ -5,9 +5,9 @@ import ReadiumShared
 import UIKit
 import WebKit
 
-/// Readium 宿主拥有的卷页适配器。真实 WebView 保留正文交互，系统卷页只展示有限快照。
+/// Readium 宿主拥有的卷页适配器。真实 WebView 保留正文交互，Metal 卷页只展示附近的快照。
 /// 宿主另持一个复用同一 Publication 与配置的预取导航器；真实导航器不参与预取。
-/// 当前纸面复用真实正文，首方向优先，后台补另一侧及前方一页；取消不移动正文。
+/// 当前纸面复用真实正文，首方向优先，后台补另一侧及阅读方向的后续页面；取消不移动正文。
 @MainActor
 final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDelegate {
     private weak var model: ReadiumEPUBReaderModel?
@@ -19,13 +19,40 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private let cover = UIImageView()
     // 空遮罩只隐藏纸面渲染，不把纸面视图设为不可见，pan 仍可在共同祖先上识别。
     private let paperMask = CALayer()
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let loadingHint = UILabel()
+    private var reduceWindowUntil: CFTimeInterval = 0
+    /// 只保留同一排版下连续翻到的相对页，不按浮点进度猜测邻接关系。
+    /// 附加纸面不上传远端纹理，最多三张，按真实像素字节限制开销。
+    private var window: [Int: ReadiumCurlSheet] = [:]
+    private var extraLimit: Int {
+        guard CACurrentMediaTime() >= reduceWindowUntil, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              let image = sheets[0]?.image.cgImage else { return 0 }
+        return min(3, (48 * 1024 * 1024) / max(1, image.bytesPerRow * image.height))
+    }
+    private func remember(_ page: ReadiumCurlSheet, at offset: Int) {
+        guard abs(offset) >= 2, abs(offset) <= 3 else { return }
+        window[offset] = page
+        let limit = extraLimit
+        // 优先保留即将使用的隔页，其次保留刚读过、可供反向翻页的纸面。
+        let sign = preferredForward ? 1 : -1
+        let keep = [2 * sign, -2 * sign, 3 * sign, -3 * sign].filter { window[$0] != nil }.prefix(limit)
+        window = window.filter { keep.contains($0.key) }
+#if DEBUG
+        model?.curlWindowDepth = window.keys.map { abs($0) }.max() ?? 0
+#endif
+    }
+    private func clearWindow() {
+        window.removeAll()
+#if DEBUG
+        if model?.curlWindowDepth != 0 { model?.curlWindowDepth = 0 }
+#endif
+    }
     private let pager = MetalPageCurlViewController()
     private var sheets: [Int: ReadiumCurlSheet] = [:]
     /// 已确认的方向既可能有页面，也可能是边界；未准备的方向绝不能当作书籍边界。
     private var resolvedDirections: Set<Bool> = []
     private var work: Task<Void, Never>?
-    private var spinnerTask: Task<Void, Never>?
+    private var hintTask: Task<Void, Never>?
     private var firstPagePresentation: Task<Bool, Never>?
     /// 首屏检查对应的位置和布局；只有仍匹配时才省略真实正文的重复稳定等待。
     private var firstPresentedKey: String?
@@ -87,17 +114,18 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         return work != nil || waitingForNeighbor(direction)
     }
     private func scheduleLoadingIndicatorIfNeeded() {
-        guard spinnerTask == nil, waitingForRequestedPage, available else { return }
-        spinnerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
+        guard hintTask == nil, waitingForRequestedPage, available else { return }
+        hintTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
             guard !Task.isCancelled, let self, self.waitingForRequestedPage, self.available else { return }
-            self.spinner.startAnimating()
+            self.loadingHint.isHidden = false
+            self.model?.logCurl("waiting", since: self.lastInputAt)
         }
     }
     private func stopLoadingIndicator() {
-        spinnerTask?.cancel()
-        spinnerTask = nil
-        spinner.stopAnimating()
+        hintTask?.cancel()
+        hintTask = nil
+        loadingHint.isHidden = true
     }
     private enum AheadResult { case page(ReadiumCurlSheet), boundary }
     /// 同一预热任务在落页后可从「隔页」变成「邻页」。只在主线程交接，不另开影子导航器。
@@ -106,7 +134,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         var neighborKey: String?
         var finished = false
     }
-    /// 三张基础纸面之外，沿阅读方向预热一张；独立任务不锁住正文或发布进度。
+    /// 同一时间只有一个影子导航任务。隔页先返回给翻页流程，更远的纸面只进入窗口。
     private var ahead: (key: String, forward: Bool, configuration: String, state: LookaheadState, task: Task<AheadResult?, Never>)?
     private var isLookaheadRunning = false
     /// 影子导航器空闲回收定时器：当前页、邻页与预热页均已静态截图完成后，若长时间无翻页则释放隐藏的第二个 WKWebView，
@@ -130,9 +158,6 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private static let maximumPendingCommits = 2
     private var pendingCommits: [(target: Locator, forward: Bool)] = []
     private var commitTask: Task<Void, Never>?
-    private var lastCommitted: Locator?
-    /// 连续提交失败次数；成功提交一次即清零。达到阈值说明卷页与真实位置已对不上。
-    private var commitFailures = 0
     private var cancelling = false
     /// 最近一次用户翻页输入与当前动画开始时刻。只有动画期间仍有新输入才继续消费队列，
     /// 用户停手后不再把之前存下的方向逐页播完。
@@ -175,7 +200,15 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         addChild(pager); view.addSubview(pager.view); pager.didMove(toParent: self)
         pager.view.backgroundColor = .clear; pager.view.layer.mask = paperMask
         cover.contentMode = .scaleToFill; cover.isHidden = true; view.addSubview(cover)
-        spinner.hidesWhenStopped = true; view.addSubview(spinner)
+        loadingHint.text = "正在准备页面…"
+        loadingHint.font = .preferredFont(forTextStyle: .footnote)
+        loadingHint.textAlignment = .center
+        loadingHint.textColor = .secondaryLabel
+        loadingHint.backgroundColor = .secondarySystemBackground
+        loadingHint.layer.cornerRadius = 14
+        loadingHint.clipsToBounds = true
+        loadingHint.isHidden = true
+        view.addSubview(loadingHint)
         canvas.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(blockedTap(_:))))
         selectionPress.minimumPressDuration = 0.35
         selectionPress.allowableMovement = 14
@@ -230,6 +263,8 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.reduceWindowUntil = CACurrentMediaTime() + 60
+                self?.clearWindow()
                 self?.reclaimSnapshotNavigator(cancelRunningLookahead: true, clearBackdrop: true)
             }
         }
@@ -237,6 +272,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.clearWindow()
                 self?.reclaimSnapshotNavigator(cancelRunningLookahead: true, clearBackdrop: false)
             }
         }
@@ -249,7 +285,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pager.view.frame = view.bounds; cover.frame = view.bounds
-        spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let size = loadingHint.intrinsicContentSize
+        loadingHint.bounds.size = CGSize(width: size.width + 28, height: size.height + 14)
+        loadingHint.center = CGPoint(x: view.bounds.midX, y: view.bounds.maxY - view.safeAreaInsets.bottom - 52)
         refresh()
     }
     override func viewDidAppear(_ animated: Bool) {
@@ -327,17 +365,23 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private var renderingAvailable: Bool { MetalPageCurlViewController.isMetalAvailable }
 
     private var available: Bool {
-        enabled && renderingAvailable && model?.curlSuspended == false && !isDisappeared && !isRotating && cancellationDepth == 0 && model?.status == .ready && model?.speech.isActive == false && navigator?.settings.scroll == false
+        enabled && renderingAvailable && !isDisappeared && !isRotating && cancellationDepth == 0 && model?.status == .ready && model?.speech.isActive == false && navigator?.settings.scroll == false
     }
     private var key: String? {
-        guard let model, let location = displayLocation ?? model.locator, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-        return "\(model.navigatorRevision)|\((try? location.jsonString()) ?? "")|\(model.curlAppearanceKey)|\(view.bounds.size)|\(view.safeAreaInsets)|\(navigator?.view.bounds.size ?? .zero)"
+        guard let location = displayLocation ?? model?.locator, let configuration = renderingConfiguration,
+              view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+        // 标题、上下文及全书进度回调不改变纸面。布局和装饰版本仍由 configuration 隔离。
+        return "\(configuration)|\(view.bounds.size)|\(location.href.string)|\(location.locations.progression ?? 0)"
+    }
+    private func matchesDisplay(_ lhs: Locator?, _ rhs: Locator?) -> Bool {
+        guard let lhs, let rhs, let model, let navigator else { return lhs == rhs }
+        return model.curlMatches(lhs, rhs, in: navigator)
     }
     private func refresh() {
         guard isViewLoaded, cancellationDepth == 0 else { return }
         // 目录、书签或外部导航改变已提交位置时，显示游标必须跟回真实位置；
         // 卷页动画、准备或后台提交期间不动，否则会把屏幕上的页误当成新位置。
-        if !turning, work == nil, commitTask == nil, pendingCommits.isEmpty, displayLocation != model?.locator {
+        if !turning, work == nil, commitTask == nil, pendingCommits.isEmpty, !matchesDisplay(displayLocation, model?.locator) {
             displayLocation = model?.locator
             preparedKey = nil; failedKey = nil; carried = nil; resolvedDirections = []
             discardSnapshot()
@@ -383,7 +427,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         guard isViewLoaded else { return }
         let aligned: Bool
         if let display = displayLocation, let committed = model?.locator {
-            aligned = Self.samePage(display, committed)
+            aligned = matchesDisplay(display, committed)
         } else {
             aligned = true
         }
@@ -428,17 +472,19 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             displayLocation = model.locator
             preparedKey = nil; failedKey = nil; carried = nil; resolvedDirections = []
             model.curlReady = false
-            // 与 failCommit 同样计数：这条准备路径的提交失败此前不会停用卷页，会无限重试。
+            // 收敛失败后释放会话，不再继续使用未确认的纸面。
             failCommit()
             return
         }
 #if DEBUG
         model.curlPreparationCount += 1
 #endif
+        clearWindow()
         let previousAhead = ahead?.task
         ahead = nil
         previousAhead?.cancel()
         if let previousAhead { _ = await previousAhead.value }
+        if ahead == nil { isLookaheadRunning = false }
         guard !Task.isCancelled, available, model.navigator === real, key == self.key,
               let configuration = renderingConfiguration else {
             work = nil; discardSnapshot()
@@ -549,7 +595,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
             try Task.checkCancellation()
             guard available, key == self.key else { throw CancellationError() }
-            let finished = await model.finishCurlPreview(token, target: nil)
+            let finished = model.finishCurlPreview(token)
             transaction = nil
             guard finished != nil else { throw CurlError.restore }
 
@@ -565,8 +611,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
             syncPagerSheets()
         } catch {
-            let cleanup = Task { @MainActor in await model.finishCurlPreview(token, target: nil) }
-            _ = await cleanup.value
+            _ = model.finishCurlPreview(token)
             transaction = nil; preparedKey = nil
             model.curlReady = false
             // 仅位置键瞬时变化时复用已加载的影子视图，下轮会显式恢复新原点；布局变化或离开仍丢弃。
@@ -757,9 +802,15 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
 
     private func requestTurn(forward: Bool, isReplay: Bool = false) -> Bool {
         traceInput("turn f=\(forward) available=\(available) turning=\(turning) match=\(preparedKey == key) work=\(work != nil) sheets=\(sheets.keys.sorted())")
-        guard available, navigator?.currentSelection == nil else { return false }
+        // 旋转、取消与外部跳转交接期间忽略过期点击，避免其穿透到默认平移动画。
+        if enabled && renderingAvailable && (isRotating || cancelling || cancellationDepth > 0) { return true }
+        guard available else { return false }
+        if navigator?.currentSelection != nil { return true }
         // 回放排队方向不算新的用户输入，否则停手后的队列会被自己续命。
-        if !isReplay { lastInputAt = CACurrentMediaTime() }
+        if !isReplay {
+            lastInputAt = CACurrentMediaTime()
+            model?.logCurl(preparedKey == key && sheets[forward ? 1 : -1] != nil ? "hit" : "miss")
+        }
         guard !turning else {
             enqueueTurn(forward)
             pager.accelerateAnimationIfNeeded(remainingCap: 0.09)
@@ -783,7 +834,13 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         // 提交管道已满时不再开始新动画，避免显示无限领先、退出时回退过多。
         guard pendingCommits.count < Self.maximumPendingCommits else { enqueueTurn(forward); return true }
         guard sheets[forward ? 1 : -1] != nil else { model?.curlReachedBoundary(forward: forward); return true }
-        _ = pager.turn(forward: forward)
+        if !pager.turn(forward: forward) {
+            // 动画收尾短暂拒绝启动时保留输入，不交给宿主再执行一次平移。
+            if !isReplay {
+                enqueueTurn(forward)
+                DispatchQueue.main.async { [weak self] in _ = self?.performQueuedTurn() }
+            }
+        }
         return true
     }
     private func beginTurn(forward: Bool) {
@@ -801,7 +858,10 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         stopLoadingIndicator()
         transaction = token; turning = true
         cancelSnapshotIdleReclaim()
+        let request = lastInputAt.flatMap { $0 > turnBeganAt ? $0 : nil }
+        if request == nil { model?.logCurl("hit") }
         turnBeganAt = CACurrentMediaTime()
+        model?.logCurl("start", since: request)
         preferredForward = forward
 #if DEBUG
         if let previous = lastTurnFinishedAt {
@@ -829,6 +889,14 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         let previous = ahead?.task
         previous?.cancel()
         let state = LookaheadState()
+        let sign = forward ? 1 : -1
+#if DEBUG
+        // 慢加载夹具强制反向隔页未命中，否则刚读过的纸面会直接复用，测试无法覆盖等待路径。
+        if !forward, model.validatesPagination, ProcessInfo.processInfo.arguments.contains("-architectureCurlSlowLookahead") {
+            window[-2] = nil
+        }
+#endif
+        if let cached = window[2 * sign] { state.result = .page(cached) }
         isLookaheadRunning = true
         let task = Task { @MainActor [weak self] () -> AheadResult? in
             guard let self else { return nil }
@@ -895,24 +963,39 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
                     if movedSnapshot { filledSide = true }
                 }
                 guard let target = target ?? self.sheets[forward ? 1 : -1] else { return nil }
+                var base = target
+                // 先发布 +2，+3 只在空闲且有预算时生成。翻页不等待远端纸面。
+                for distance in 2...3 {
+                    if distance == 3 && (self.turning || state.neighborKey != nil || self.extraLimit < 2) { break }
+                    if let cached = self.window[sign * distance] {
+                        base = cached
+                        continue
+                    }
 #if DEBUG
-                // 仅在隔离测试中模拟反向隔页慢加载，确保目标页的提交不依赖它。
-                if !forward, model.validatesPagination, ProcessInfo.processInfo.arguments.contains("-architectureCurlSlowLookahead") {
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
-                }
+                    if !forward, model.validatesPagination, ProcessInfo.processInfo.arguments.contains("-architectureCurlSlowLookahead") {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
 #endif
-                guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: target.location, forward: forward, resetOrigin: filledSide || !previousLanded || needsWarmup) else {
+                    let started = ProcessInfo.processInfo.systemUptime
+                    guard let location = try await model.prefetchCurlNeighbor(in: snapshotNav, from: base.location, forward: forward,
+                        resetOrigin: distance == 2 && (filledSide || !previousLanded || needsWarmup)) else {
+                        try Task.checkCancellation()
+                        if distance == 2 { state.result = .boundary }
+                        break
+                    }
+                    try await self.waitForPage(in: snapshotNav)
+                    let image = try await self.snapshot(in: snapshotNav, for: location)
                     try Task.checkCancellation()
-                    state.result = .boundary
-                    return state.result
+                    guard self.available, self.renderingConfiguration == configuration,
+                          self.ahead?.state === state, (state.neighborKey ?? originKey) == self.key else { return nil }
+                    model.logCurl("snapshot", since: started)
+                    base = ReadiumCurlSheet(slot: sign, image: image, location: location)
+                    if distance == 2 {
+                        self.pager.prewarmLookahead(image)
+                        state.result = .page(base)
+                    }
+                    if state.neighborKey == nil { self.remember(base, at: sign * distance) }
                 }
-                try await self.waitForPage(in: snapshotNav)
-                let image = try await self.snapshot(in: snapshotNav, for: location)
-                try Task.checkCancellation()
-                guard self.available, self.renderingConfiguration == configuration else { return nil }
-                // 预热拍完 +2 页后立即异步上传至 Metal 纹理缓存，消除连翻首帧的同步纹理上传卡顿。
-                self.pager.prewarmLookahead(image)
-                state.result = .page(ReadiumCurlSheet(slot: forward ? 1 : -1, image: image, location: location))
                 return state.result
             } catch { return nil }
         }
@@ -952,14 +1035,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         setPansReady(false)
         work = Task { [weak self] in
             guard let self else { return }
-            // 正常阅读时已提前完成；快速连续翻页时让预热与卷页动画重叠，避免落页后再串行补拍。
-            let extra: AheadResult?
-            if self.pager.usesShortTurns {
-                // 在线跨章可能需要等待网络。目标纸面已就绪，不能让再下一页阻塞本页提交。
-                extra = warming?.state.result
-            } else {
-                extra = target != nil ? await warming?.task.value : nil
-            }
+            guard self.transaction != nil else { self.work = nil; self.refresh(); return }
+            // 本地与在线均只消费已经就绪的纸面，不把下一次预热串到本次落页后面。
+            let extra = warming?.state.result
             if self.cancelling {
                 self.turning = false; self.work = nil
                 self.canvas.blocksTouches = false
@@ -975,6 +1053,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
 #if DEBUG
                 model.curlCancelledTurns += 1
 #endif
+                model.logCurl("cancel", since: self.turnBeganAt)
                 model.curlReady = true
                 self.syncPagerSheets()
                 self.recordReadyLatency()
@@ -983,6 +1062,9 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             }
             let direction = sheet.slot > 0 ? 1 : -1
             let previous = self.sheets[0]
+            // 空闲回收会清空 snapshotConfiguration，但不影响已生成的纸面。
+            // 在移动显示游标前检查原位置与整套渲染配置，避免依赖影子导航器是否存活。
+            let configurationStillValid = self.preparedKey != nil && self.preparedKey == self.key
             self.displayLocation = target
             var pages = [0: ReadiumCurlSheet(slot: 0, image: sheet.image, location: target)]
             if let previous {
@@ -991,23 +1073,35 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             var resolved: Set<Bool> = [direction < 0]
             switch extra {
             case .page(let page)?:
+                if let cached = self.window[2 * direction], cached.image === page.image {
+                    model.logCurl("reuse")
+#if DEBUG
+                    model.curlWindowHits += 1
+#endif
+                }
                 pages[direction] = page; resolved.insert(direction > 0)
             case .boundary?:
                 resolved.insert(direction > 0)
             case nil:
                 break
             }
-            let configurationStillValid = self.snapshotConfiguration == self.renderingConfiguration
             self.carried = nil
-            if configurationStillValid, self.pager.usesShortTurns, let warming,
+            let oldWindow = self.window
+            self.clearWindow()
+            if configurationStillValid {
+                // 以刚落下的页为零点。原来的反向邻页变为 -2，原来的 +3 变为 +2。
+                if let reverse = self.sheets[-direction] { self.remember(reverse, at: -2 * direction) }
+                for (offset, cached) in oldWindow { self.remember(cached, at: offset - direction) }
+            }
+            if configurationStillValid, extra == nil, let warming,
                self.ahead?.state === warming.state, !warming.state.finished,
                !warming.task.isCancelled, warming.forward == forward, let newKey = self.key {
                 warming.state.neighborKey = newKey
                 self.ahead?.key = newKey
             } else {
                 self.ahead?.task.cancel()
-                self.ahead = nil
-                self.isLookaheadRunning = false
+                // 保留被取消的任务句柄，下一轮先等待它退出，防止两个任务同时驱动影子导航器。
+                if self.ahead?.state.finished == true { self.ahead = nil }
             }
             if configurationStillValid {
                 self.sheets = pages; self.resolvedDirections = resolved
@@ -1023,6 +1117,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             self.syncPagerSheets()
             self.recordReadyLatency()
             // 视觉立即前移；真实导航器在后台按顺序追赶。提交失败时再回退。
+            model.logCurl("landed", since: self.turnBeganAt)
             self.pendingCommits.append((target, direction > 0))
             self.startCommitWorker()
             self.refresh()
@@ -1036,14 +1131,12 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             guard let self else { return }
             while let item = self.pendingCommits.first {
                 if self.cancelling { break }
-                guard let actual = await model.commitCurlPreview(session, target: item.target, forward: item.forward) else {
+                guard await model.commitCurlPreview(session, target: item.target, forward: item.forward) != nil else {
                     self.commitTask = nil
                     self.failCommit()
                     return
                 }
                 self.pendingCommits.removeFirst()
-                self.lastCommitted = actual
-                self.commitFailures = 0
                 self.updatePaperVisibility()
                 self.performQueuedTurn()
             }
@@ -1070,24 +1163,20 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
             scheduleSnapshotIdleReclaim()
         }
     }
-    /// 提交失败：停掉流水线，回到最后一个已提交页并重新准备，不让阅读器进入 failed。
-    /// 连续失败说明卷页与真实导航器的位置已经对不上，继续重试只会反复吞掉翻页意图，
-    /// 因此第二次失败即在本会话停用卷页、交回跟手平移（不改写用户偏好，重开后重新尝试）。
+    /// 重试耗尽后丢弃预测页面，始终保留用户选择的卷页模式。下次输入从真实页重建。
     private func failCommit() {
-        commitFailures += 1
         pendingCommits.removeAll()
         clearQueuedTurns()
         if let session = transaction { model?.endCurlPreview(session) }
         transaction = nil
+        turning = false
+        pager.cancelActiveAnimation()
+        canvas.blocksTouches = false
         displayLocation = model?.locator
         preparedKey = nil; carried = nil; resolvedDirections = []
+        sheets.removeAll()
         discardSnapshot()
-        if commitFailures >= 2 {
-            model?.curlSuspended = true
-            model?.curlError = "仿真翻页连续无法提交位置，已停用并改用跟手平移；当前阅读进度不受影响，重新打开阅读器后可再次尝试。"
-        } else {
-            model?.curlError = "暂时无法提交翻页位置，请稍后重试。"
-        }
+        if !cancelling { model?.curlError = "未能确认翻页位置，请在当前页重新翻页。" }
         refresh()
     }
     /// 准备或取消前把显示页提交到真实导航器；提交失败时返回 false，由调用方回退。
@@ -1095,7 +1184,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
     private func drainCurlCommits() async -> Bool {
         if let commitTask { await commitTask.value }
         guard let session = transaction, let model else { return true }
-        if let target = displayLocation, model.locator == nil || !Self.samePage(target, model.locator!) {
+        if let target = displayLocation, model.locator == nil || !matchesDisplay(target, model.locator!) {
             guard await model.commitCurlPreview(session, target: target, forward: true) != nil else { return false }
         }
         model.endCurlPreview(session)
@@ -1174,7 +1263,13 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
               pendingCommits.isEmpty, queuedDirections.isEmpty, !isLookaheadRunning else { return }
         snapshotIdleReclaimTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: Self.snapshotIdleTimeoutNanoseconds)
+                var delay = Self.snapshotIdleTimeoutNanoseconds
+#if DEBUG
+                if self?.model?.validatesPagination == true && ProcessInfo.processInfo.arguments.contains("-architectureCurlShortIdle") {
+                    delay = 500_000_000
+                }
+#endif
+                try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
@@ -1189,19 +1284,23 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         cancelSnapshotIdleReclaim()
         guard snapshotNavigator != nil || clearBackdrop else { return }
         guard !turning, work == nil, commitTask == nil, pendingCommits.isEmpty, queuedDirections.isEmpty else { return }
-        if isLookaheadRunning {
+        if isLookaheadRunning || cancelRunningLookahead {
             guard cancelRunningLookahead else { return }
             ahead?.task.cancel()
             ahead = nil
             isLookaheadRunning = false
         }
         detachSnapshotNavigatorOnly()
+#if DEBUG
+        if model?.validatesPagination == true { traceInput("reclaimed") }
+#endif
         if clearBackdrop {
             cachedPaperBackdrop = nil
         }
     }
 
     private func discardSnapshot() {
+        clearWindow()
         cancelSnapshotIdleReclaim()
         ahead?.task.cancel(); ahead = nil; isLookaheadRunning = false
         detachSnapshotNavigatorOnly()
@@ -1228,7 +1327,7 @@ final class ReadiumPageCurlController: UIViewController, UIGestureRecognizerDele
         // 只有显示领先时才在取消前补提交；显示与已提交一致时保持真实导航器原状，
         // 由 Readium 自己处理旋转/重排，避免把逻辑位置重新解析成另一方向的分页起点。
         if let session = transaction, let model, let target = displayLocation,
-           !pendingCommits.isEmpty || model.locator == nil || !Self.samePage(target, model.locator!) {
+           !pendingCommits.isEmpty || model.locator == nil || !matchesDisplay(target, model.locator!) {
             _ = await model.commitCurlPreview(session, target: target, forward: true)
         }
         if let session = transaction { model?.endCurlPreview(session) }
@@ -1327,13 +1426,11 @@ private final class ReadiumCurlBurstObserver: UIGestureRecognizer {
         onEnded?(end.x - origin.x, end.y - origin.y, duration)
     }
 }
-private final class ReadiumCurlSheet: UIViewController {
+/// 纸面仅持有图像和位置，不为每个缓存项建立视图层级。
+private struct ReadiumCurlSheet {
     let slot: Int
-    let location: Locator
     let image: UIImage
-    init(slot: Int, image: UIImage, location: Locator) { self.slot = slot; self.location = location; self.image = image; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    override func loadView() { let imageView = UIImageView(image: image); imageView.contentMode = .scaleToFill; imageView.isUserInteractionEnabled = true; view = imageView }
+    let location: Locator
 }
 /// 已有选区时阻止卷页识别器，但不取消 WebKit 的选区手柄触摸。
 private final class ReadiumCurlSelectionGate: UIGestureRecognizer {

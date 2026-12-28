@@ -159,6 +159,10 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     @Published var curlPreparedDirections = 0
     @Published var curlInputLost = 0
     @Published var curlBetweenTurnsMilliseconds = 0
+    var curlRejectionInjected = false
+    @Published var curlRetries = 0
+    @Published var curlWindowHits = 0
+    @Published var curlWindowDepth = 0
     var curlPreparationFailure = ""
     @Published var curlInputTrace = ""
     @Published var curlOpeningMilliseconds = [-1, -1, -1, -1]
@@ -169,9 +173,6 @@ final class ReadiumEPUBReaderModel: ObservableObject {
     }
 #endif
     @Published var curlError: String?
-    /// 落页无法恢复位置时在本会话内停用卷页，改由宿主跟手平移接管。
-    /// 只影响本次阅读，不改写用户的翻页偏好；重开阅读器后按偏好重新尝试。
-    @Published var curlSuspended = false
     var onCurlTurn: ((Bool) -> Bool)?
     var cancelCurl: (() async -> Void)?
     /// 一次卷页会话可以覆盖多段动画；会话打开期间真实导航器按提交队列逐页追赶，
