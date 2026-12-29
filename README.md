@@ -20,8 +20,6 @@
 
 ---
 
-Novelia iOS 把 Novelia 的网络小说、文库和论坛带到 iPhone 与 iPad。可以在线阅读原文、译文或双语对照，也可以把书下载到本机，和自己导入的 TXT／EPUB／AZW3／MOBI 放进同一个书库离线阅读，并通过 WebDAV 在多台设备间同步。
-
 本项目是第三方客户端，不是 Novelia 网站的官方应用。
 
 ## 亮点
