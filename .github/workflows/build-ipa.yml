@@ -16,7 +16,7 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      - name: Test engine, build and verify both unsigned IPAs
+      - name: Test engine, check both targets and build unsigned IPA
         run: python3 -I scripts/build_validation.py --output "$RUNNER_TEMP/novelia-validation"
 
       - name: Show failing check
@@ -26,12 +26,10 @@ jobs:
             if [ -f "$log" ]; then tail -n 40 "$log"; fi
           done
 
-      - name: Upload both IPA artifacts
+      - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Novelia-unsigned-ipas
-          path: |
-            ${{ runner.temp }}/novelia-validation/Novelia-unsigned.ipa
-            ${{ runner.temp }}/novelia-validation/NoveliaLegacy-unsigned.ipa
+          name: Novelia-unsigned-ipa
+          path: ${{ runner.temp }}/novelia-validation/Novelia-unsigned.ipa
           if-no-files-found: error
           retention-days: 14

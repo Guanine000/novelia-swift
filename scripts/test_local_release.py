@@ -254,8 +254,8 @@ packages:
         self.assertEqual(workflow.count("scripts/build_validation.py"), 1)
         for duplicate in ("-scheme ", "ditto ", "zip -", "verify_release_privacy.py", "validate_ipa("):
             self.assertNotIn(duplicate, workflow)
-        for target in release.TARGETS:
-            self.assertIn(f"/novelia-validation/{target.scheme}-unsigned.ipa", workflow)
+        self.assertIn(f"/novelia-validation/{release.MAIN.scheme}-unsigned.ipa", workflow)
+        self.assertNotIn(f"/novelia-validation/{release.LEGACY.scheme}-unsigned.ipa", workflow)
 
     def test_manual_validation_defaults_and_engine_failure(self):
         script = Path(__file__).with_name("build_validation.py")
@@ -277,6 +277,7 @@ packages:
                 self.assertIn("YueduCoreText-Package", run.call_args.args[0])
                 self.assertEqual(build.call_args.args[0], out.resolve())
                 self.assertIsNone(build.call_args.kwargs["packages"])
+                self.assertTrue(build.call_args.kwargs["main_test"])
                 with self.assertRaises(FileExistsError):
                     validation.main()
                 argv[-1] = str(out.parent / "failed")
@@ -286,12 +287,18 @@ packages:
                 build.assert_called_once()
 
     def test_both_ipa_modes_share_checks_and_preserve_names(self):
-        for prefix, names in [(None, ["Novelia", "NoveliaLegacy"]), ("test", ["test", "test-ios15"]), ("main-test", ["main-test"])]:
-            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as directory, \
+        cases = [
+            (None, False, ["Novelia", "NoveliaLegacy"]),
+            (None, True, ["Novelia"]),
+            ("test", False, ["test", "test-ios15"]),
+            ("main-test", True, ["main-test"]),
+        ]
+        for prefix, main_test, names in cases:
+            with self.subTest(prefix=prefix, main_test=main_test), tempfile.TemporaryDirectory() as directory, \
                     mock.patch.object(release, "source_files", return_value=[]), \
                     mock.patch.object(release, "run") as run, mock.patch.object(release, "validate_ipa") as validate:
                 out = Path(directory)
-                paths = release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {}, prefix=prefix, main_test=prefix == "main-test")
+                paths = release.build_unsigned_ipas(out, out / "dd", "1.0.0", "12", {}, prefix=prefix, main_test=main_test)
                 self.assertEqual(paths, [out / (name + "-unsigned.ipa") for name in names])
                 commands = [call.args[0] for call in run.call_args_list]
                 builds = [cmd for cmd in commands if cmd[0] == "xcodebuild"]

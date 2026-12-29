@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""手动构建验证入口。仅产出验证用双包，不能替代带对应源码的本地分发。"""
+"""手动构建验证入口。两个目标仍编译并校验，仅产出主版未签名验证包，不能替代带对应源码的本地分发。"""
 import argparse
 import hashlib
 import importlib.util
@@ -51,7 +51,8 @@ def main():
                 cwd=release.ROOT / "Vendor/YueduCoreText", log=out / "engine.log")
     with release.cache.file_lock(derived.parent / (derived.name + ".lock")):
         ipas = release.build_unsigned_ipas(out, derived, version, build, before,
-                                          packages=args.packages.resolve() if args.packages else None)
+                                          packages=args.packages.resolve() if args.packages else None,
+                                          main_test=True)
     for ipa in ipas:
         print(hashlib.sha256(ipa.read_bytes()).hexdigest(), ipa.name)
 

@@ -938,7 +938,7 @@ scripts/check_both_targets.sh
 
 公开候选版构建同时指定 `--public-release --public-release-tag`，确保配套源码说明指向精确候选标签；参数和分发材料见 [本机构建与分发](docs/BUILD.md)。
 
-单独生成主版测试 IPA 可用 `--main-test`，仍执行两个目标的 Release 检查。缓存与源码归档只接受 NoveliaECH 版本化框架的五个固定相对链接，链接目标与实际文件分别参与摘要。先用 `python3 -I scripts/test_local_release.py` 验证打包规则，再用 `scripts/build_local_release.py` 做本地发布构建。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动工作流仅调用验证入口 `python3 -I scripts/build_validation.py --output build/validation-01` 并收集两个 IPA。两条路径统一在 `build_local_release.py` 的 `TARGETS` 和 `build_unsigned_ipas` 维护目标、编译、打包、许可、隐私与 Release 检查。引擎测试、缓存和分发附件的区别见[构建文档](docs/BUILD.md)。
+单独生成主版测试 IPA 可用 `--main-test`，仍执行两个目标的 Release 检查。缓存与源码归档只接受 NoveliaECH 版本化框架的五个固定相对链接，链接目标与实际文件分别参与摘要。先用 `python3 -I scripts/test_local_release.py` 验证打包规则，再用 `scripts/build_local_release.py` 做本地发布构建。它已经对两个 scheme 做 Release 真机构建；`run` 在任一构建非 0 退出时抛错，外层写出 FAILED-DO-NOT-DISTRIBUTE 并重新抛出，不会写出 SUCCESS。手动工作流仅调用验证入口 `python3 -I scripts/build_validation.py --output build/validation-01`，在检查两个目标后仅收集主版 IPA。两条路径统一在 `build_local_release.py` 的 `TARGETS` 和 `build_unsigned_ipas` 维护目标、编译、打包、许可、隐私与 Release 检查。引擎测试、缓存和分发附件的区别见[构建文档](docs/BUILD.md)。
 
 使用替代后台操作真实页面时，先构建独立验证 App，再执行 UI 脚本：
 
