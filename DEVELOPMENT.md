@@ -407,6 +407,11 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 ### 摘录与笔记
 
+跨书笔记中心由「我的」和书库菜单进入。ReaderAnnotationsSheet.swift 中的 NoteCenterView 观察应用持有的 ReaderAnnotationStore，NoteCenterQuery 复用单书筛选并扩展书名、章节名、来源和排序。只展示未删除的正式记录。书库按 annotationStorageKeys 匹配，在线目录按当前账号读取本机缓存，书名仅供展示。NoteSourceCapture 在阅读器可确定来源时将书名与章节名缓存到同一存储目录的 source-labels.json。此文件可缺省，不参与 WebDAV 冲突判定，不改旧记录或草稿格式。
+
+从详情返回正文时，NoteOpening 随本次阅读导航传递，仅在对应引擎就绪后消费一次。整书笔记沿用原进度，在线作品与可更新 EPUB 优先核对章节 ID，TXT 使用分页单元映射到滚动章节。原书或章节缺失保留快照，匹配失败不得按同名书猜测。
+
+
 自由笔记复用 ReaderAnnotation 的 ID、书籍键、草稿、删除墓碑与同步路径。noteScope 缺省表示旧选区，chapter 固定创建时的章节索引、可用的章节 ID 和标题，book 不绑定章节，索引 0 仅供存储。两者均用空引文和零长度范围，不参与渲染、定位、冲突替换或标记偏好记忆。正式记录要求非空正文，新建草稿的空目标与输入分开校验，仅按 UUID 恢复。旧版本会过滤零长度记录，多设备使用前应先升级，避免旧端重写清单造成遗漏。
 
 单书列表与阅读抽屉复用 ReaderAnnotationsDrawerPane。AnnotationQuery 只消费 Store 按书籍键读取的正式记录，保持原文顺序或按创建时间排序。搜索匹配摘录和笔记，筛选条件取交集，Markdown 使用同一份可见结果。本机草稿独立显示，不参与筛选或导出。可选 favorite 随标注按原有时间戳合并，旧记录缺省为未收藏，旧客户端重写可能丢失收藏。收藏更新先核对原记录，不影响色板和样式偏好。

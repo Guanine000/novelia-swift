@@ -34,6 +34,7 @@ struct EPUBReaderView: View {
 private struct EPUBReaderViewContent: View {
     @ObservedObject private var settings: ReaderSettings
     @ObservedObject private var backgrounds: ReaderBackgroundStore
+    @Environment(\.noteOpening) private var noteOpening
     @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var model: EPUBReaderModel
     @Environment(\.dismiss) private var dismiss
@@ -81,7 +82,7 @@ private struct EPUBReaderViewContent: View {
         _model = StateObject(wrappedValue: EPUBReaderModel(settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd))
     }
 
-    var body: some View {
+    private var readingSurface: some View {
         GeometryReader { geometry in
             ZStack {
                 ReaderBackgroundView(dark: model.isDarkMode, fallback: model.pageBackgroundColor).ignoresSafeArea()
@@ -235,6 +236,16 @@ private struct EPUBReaderViewContent: View {
         .environmentObject(autoRead)
         .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: false,
             blocked: !keyboardEnabled, step: autoTurn))
+    }
+
+    var body: some View {
+        readingSurface
+        .modifier(NoteSourceCapture(store: settings.annotations, key: model.status == .ready ? model.bookmarkKey : nil,
+                                    legacy: model.legacyBookmarkKey, title: model.source?.bookTitle ?? "") { item in
+            guard item.chapterIndex < model.chapterCount else { return nil }
+            return model.chapterTitle(item.chapterIndex)
+        })
+        .task(id: noteTargetReady) { openNoteTarget() }
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.isLayingOut && !speech.isActive
@@ -334,6 +345,21 @@ private struct EPUBReaderViewContent: View {
     }
 
     // MARK: 顶部工具栏（覆盖层，显隐不改视口）
+
+    private var noteTargetReady: Bool {
+        noteOpening != nil && model.status == .ready && model.currentPageRange != nil && !model.isLayingOut
+    }
+
+    private func openNoteTarget() {
+        guard noteTargetReady, let item = noteOpening?.take() else { return }
+        guard let target = item.readingTarget(key: model.bookmarkKey, legacy: model.legacyBookmarkKey,
+                                             count: model.chapterCount, chapterID: { model.webChapterID($0) }) else {
+            model.annotationError = "书籍或章节已变化，无法定位原文。已保留笔记快照。"
+            return
+        }
+        if target.noteScope == .chapter { model.jump(toChapter: target.chapterIndex, progression: 0) }
+        else { model.jump(toPassage: ReaderPassage(chapter: target.chapterIndex, annotation: target, fromNoteCenter: true)) }
+    }
 
     private var topBar: some View {
         ReaderTopBarShell(
@@ -885,7 +911,7 @@ private struct EPUBReaderPageSurface: View, Equatable {
         .compatSheet(item: $annotationEditor) { target in
             AnnotationEditorSheet(target: target.draft, store: settings.annotations, quick: target.quick)
         }
-        .alert("无法添加标注", isPresented: Binding(
+        .alert("摘录与笔记", isPresented: Binding(
             get: { model.annotationError != nil },
             set: { if !$0 { model.annotationError = nil } })) {
             Button("好") { model.annotationError = nil }

@@ -450,6 +450,9 @@ extension ReadiumEPUBReaderModel {
                 $0.highlight = highlight
                 $0.after = after
             })
+            if passage.fromNoteCenter, highlight.isEmpty {
+                self.annotationError = "未能精确匹配摘录，将按原章节位置定位。"
+            }
             await self.performJump(navigator, to: target)
         }
     }

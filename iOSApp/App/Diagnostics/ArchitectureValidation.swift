@@ -42,8 +42,10 @@ extension AppServices {
                 ? "2024年4月3日，林舟在旧港收到一封信。\n他想起2021年9月6日，白岚独自乘船离开。\n信封上的笔迹似乎和白岚的一样。\n" : ""
             // 缩短首章，以真实滚动速度验证章末停留和自动衔接。
             let firstCount = ProcessInfo.processInfo.arguments.contains("-architectureAutoRead") ? 12 : 80
+            let uniquePassage = ProcessInfo.processInfo.arguments.contains("-architectureNotesCenter")
+                ? "船靠岸时，灯塔正好亮了两次。\n\n" : ""
             let text = "第一章 起点\n" + prologue + String(repeating: sentence, count: firstCount)
-                + "第二章 续听\n" + String(repeating: ProcessInfo.processInfo.arguments.contains("-architectureCharacterPortrait") ? "林舟决定与白岚共同调查，并约定次日在旧码头会合。\n\n" : "第二章验证正文，用于跨章续听和重启恢复。\n\n", count: 80)
+                + "第二章 续听\n" + uniquePassage + String(repeating: ProcessInfo.processInfo.arguments.contains("-architectureCharacterPortrait") ? "林舟决定与白岚共同调查，并约定次日在旧码头会合。\n\n" : "第二章验证正文，用于跨章续听和重启恢复。\n\n", count: 80)
                 + "第三章 终点\n" + String(repeating: "第三章验证正文，用于完整分章识别。\n\n", count: 80)
             try! Data(text.utf8).write(to: directory.appendingPathComponent("architecture.txt"))
             let record = LocalWenkuEPUB(id: UUID(), title: "架构验证TXT", filename: "architecture.txt", addedAt: Date(),
@@ -137,6 +139,23 @@ extension AppServices {
                 try! local.readerSettings.characters.setPortrait(jpeg, entity: id, scope: scope)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("-architectureNotesCenter") {
+            let hash = try! FileContentHash.sha256(support.appendingPathComponent("WenkuEPUB/architecture.txt"))
+            let notes = local.annotations
+            let quote = "船靠岸时，灯塔正好亮了两次。"
+            let item = try! notes.add(bookKey: "txt:" + hash, chapterIndex: 1,
+                range: NSRange(location: 0, length: quote.utf16.count), quote: quote, projectionIdentity: "",
+                color: .green, note: "从第二章继续阅读，记得核对前一章的线索。")
+            try! notes.toggleFavorite(item)
+            let old = try! notes.add(bookKey: "epub:missing", chapterIndex: 3,
+                range: NSRange(location: 0, length: 9), quote: "沿着旧路走回了海边", projectionIdentity: "",
+                color: .blue, note: "海边这一段也许是故事的转折点。")
+            notes.rememberSources([old], title: "旧城手记") { _ in "第四章 回廊" }
+            let chapterDraft = try! notes.prepareNote(bookKey: "txt:" + hash, chapter: 2, title: "第三章 终点")
+            _ = try! notes.commit(chapterDraft, color: .yellow, note: "终点和出发时的风景形成了呼应。")
+            let draft = try! notes.prepareNote(bookKey: "txt:" + hash)
+            _ = try! notes.commit(draft, color: .yellow, note: "重读时，留意故事里三次出现的车站。")
+        }
         local.readerSettings.pagedTextReading = readium || ProcessInfo.processInfo.arguments.contains("-architectureNativeOnline")
         let configuration = APIConfiguration(
             novelAPI: URL(string: "https://novels.example.invalid/api/")!,
@@ -211,6 +230,19 @@ extension AppServices {
         let forum = ForumAuthStore(configuration: configuration,
             tokenStore: FixtureTokenStore(username: ArchitectureFixtureBackend.username),
             refreshQueue: refreshQueue, cookieStore: cookieStore)
+        if ProcessInfo.processInfo.arguments.contains("-architectureNotesCenter") {
+            // 故意使用已过期的下标，验证从摘录按章节 ID 回到第二章。
+            let quote = "段落28号"
+            let item = try! local.annotations.add(bookKey: "online:remote/fixture/one", chapterIndex: 0,
+                chapterID: "2", progression: 0.54, range: NSRange(location: 0, length: quote.utf16.count),
+                quote: quote, projectionIdentity: "", color: .purple, note: "留意第二章的转折。")
+            local.annotations.rememberSources([item], title: "架构验证小说") { _ in "第二章" }
+            let owner = account.offlineAccountScope
+            Task {
+                let novel = try await backend.novel(providerId: "fixture", novelId: "one")
+                try await local.readerSettings.offlineChapters.saveCatalog(novel, account: owner)
+            }
+        }
         let conversationAI: ReadingAIStore?
         if ProcessInfo.processInfo.arguments.contains("-architectureBookQuestion") {
             let ai = ReadingAIStore(defaults: local.readerSettings.defaults, keys: MemoryReadingAIKeys(), client: ArchitectureBookQuestionAI())

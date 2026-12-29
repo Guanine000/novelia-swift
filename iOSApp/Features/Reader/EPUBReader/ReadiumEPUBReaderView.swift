@@ -29,6 +29,7 @@ private struct ReadiumEPUBReaderViewContent: View {
     @Environment(\.libraryReaderContext) private var libraryReaderContext
     @ObservedObject private var settings: ReaderSettings
     @ObservedObject private var backgrounds: ReaderBackgroundStore
+    @Environment(\.noteOpening) private var noteOpening
     @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var model: ReadiumEPUBReaderModel
     @Environment(\.dismiss) private var dismiss
@@ -74,7 +75,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         _model = StateObject(wrappedValue: ReadiumEPUBReaderModel(settings: settings, backgrounds: backgrounds, webContext: webContext, onReachedEnd: onReachedEnd))
     }
 
-    var body: some View {
+    private var readingSurface: some View {
         GeometryReader { geometry in
             ZStack {
                 // 书籍自带的页面底色由模型涂在各章节视图上，随书页一起滑动。
@@ -200,6 +201,16 @@ private struct ReadiumEPUBReaderViewContent: View {
         }
         .modifier(ReaderAutoModifier(session: autoRead, speech: model.speech, scroll: false,
             blocked: !keyboardEnabled, step: autoTurn))
+    }
+
+    var body: some View {
+        readingSurface
+        .modifier(NoteSourceCapture(store: settings.annotations, key: model.status == .ready ? model.bookmarkKey : nil,
+                                    legacy: model.legacyBookmarkKey, title: model.bookTitle) { item in
+            guard item.chapterIndex < model.chapterCount else { return nil }
+            return model.chapterTitle(item.chapterIndex)
+        })
+        .task(id: noteTargetReady) { openNoteTarget() }
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.speech.isActive && !isShowingTOC && !isShowingStyle
@@ -316,7 +327,7 @@ private struct ReadiumEPUBReaderViewContent: View {
         .compatSheet(item: $model.activeAnnotation) { target in
             AnnotationEditorSheet(target: target.draft, store: model.settings.annotations, quick: target.quick)
         }
-        .alert("无法添加标注", isPresented: Binding(
+        .alert("摘录与笔记", isPresented: Binding(
             get: { model.annotationError != nil },
             set: { if !$0 { model.annotationError = nil } })) {
             Button("好") { model.annotationError = nil }
@@ -383,6 +394,21 @@ private struct ReadiumEPUBReaderViewContent: View {
             )
         }
         return actions
+    }
+
+    private var noteTargetReady: Bool {
+        noteOpening != nil && model.status == .ready && model.currentPageRange != nil && model.viewportRestoration == nil
+    }
+
+    private func openNoteTarget() {
+        guard noteTargetReady, let item = noteOpening?.take() else { return }
+        guard let target = item.readingTarget(key: model.bookmarkKey, legacy: model.legacyBookmarkKey,
+                                             count: model.chapterCount, chapterID: { model.webChapterID($0) }) else {
+            model.annotationError = "书籍或章节已变化，无法定位原文。已保留笔记快照。"
+            return
+        }
+        if target.noteScope == .chapter { model.jump(toChapter: target.chapterIndex, progression: 0) }
+        else { model.jump(toPassage: ReaderPassage(chapter: target.chapterIndex, annotation: target, fromNoteCenter: true)) }
     }
 
     private var topBar: some View {

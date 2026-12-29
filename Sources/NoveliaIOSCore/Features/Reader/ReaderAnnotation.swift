@@ -425,6 +425,7 @@ struct ReaderPassage: Identifiable {
     let progression: Double
     let snippet: String
     let annotation: ReaderAnnotation?
+    var fromNoteCenter = false
 
     init(chapter: Int, bookmark: ReaderBookmark?) {
         self.chapter = chapter
@@ -433,7 +434,8 @@ struct ReaderPassage: Identifiable {
         annotation = nil
     }
 
-    init(chapter: Int, annotation: ReaderAnnotation) {
+    init(chapter: Int, annotation: ReaderAnnotation, fromNoteCenter: Bool = false) {
+        self.fromNoteCenter = fromNoteCenter
         self.chapter = chapter
         progression = annotation.progression ?? 0
         snippet = annotation.quote
@@ -449,5 +451,56 @@ struct ReaderPassage: Identifiable {
 
     func offset(in text: String) -> Int {
         match(in: text)?.location ?? min(max(0, text.utf16.count - 1), Int(progression * Double(text.utf16.count)))
+    }
+}
+
+/// 跨书查询按存储身份聚合，标题只参与展示与搜索，不能用来合并同名书。
+struct NoteCenterQuery: Equatable {
+    enum Order: String, CaseIterable { case updated = "最近更新", newest = "最新创建", oldest = "最早创建", book = "书籍顺序" }
+    var filter = AnnotationQuery()
+    var order = Order.updated
+    var bookKey: String?
+    var source: String?
+
+    func results(_ items: [ReaderAnnotation], titles: [String: String], chapters: [UUID: String],
+                 sources: [String: String]) -> [ReaderAnnotation] {
+        var base = filter
+        let term = base.trimmed
+        base.keyword = ""
+        base.order = .chapter
+        return base.results(in: items).filter { item in
+            guard bookKey == nil || bookKey == item.bookKey,
+                  source == nil || source == sources[item.bookKey] else { return false }
+            return term.isEmpty || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
+                || titles[item.bookKey]?.localizedStandardContains(term) == true
+                || chapters[item.id]?.localizedStandardContains(term) == true
+        }.sorted { a, b in
+            switch order {
+            case .updated: if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            case .newest: if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+            case .oldest: if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+            case .book:
+                if a.bookKey != b.bookKey {
+                    let comparison = (titles[a.bookKey] ?? "").localizedStandardCompare(titles[b.bookKey] ?? "")
+                    return comparison == .orderedSame ? a.bookKey < b.bookKey : comparison == .orderedAscending
+                }
+                if a.chapterIndex != b.chapterIndex { return a.chapterIndex < b.chapterIndex }
+                if a.startUTF16 != b.startUTF16 { return a.startUTF16 < b.startUTF16 }
+            }
+            return a.id.uuidString < b.id.uuidString
+        }
+    }
+}
+
+extension ReaderAnnotation {
+    /// 目录更新可能改变下标。已有稳定章节 ID 时找不到即停止，不能误跳到另一章。
+    func readingTarget(key: String?, legacy: String?, count: Int, chapterID resolve: (Int) -> String?) -> Self? {
+        guard !isDeleted, noteScope != .book, bookKey == key || bookKey == legacy, count > 0 else { return nil }
+        var target = self
+        if let chapterID {
+            guard let index = (0..<count).first(where: { resolve($0) == chapterID }) else { return nil }
+            target.chapterIndex = index
+        }
+        return (0..<count).contains(target.chapterIndex) ? target : nil
     }
 }

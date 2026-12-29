@@ -9,6 +9,31 @@ import Foundation
 final class ReaderAnnotationStore: ObservableObject {
     static let maxPerBook = 1_000
     @Published private(set) var records: [String: ReaderAnnotation] = [:]
+    // 目录名称只作本机展示快照。独立于正文记录，补齐旧数据不会改变同步时间或草稿冲突判定。
+    struct SourceLabel: Codable, Equatable {
+        let book: String
+        let chapter: String?
+    }
+    private(set) var sourceLabels: [String: SourceLabel] = [:]
+    private var labelsURL: URL? { fileURL?.deletingLastPathComponent().appendingPathComponent("source-labels.json") }
+
+    func rememberSources(_ items: [ReaderAnnotation], title: String, chapter: (ReaderAnnotation) -> String?) {
+        guard !title.isEmpty, !items.isEmpty else { return }
+        var changed = false
+        for item in items where !item.isDeleted {
+            let id = item.id.uuidString
+            let label = SourceLabel(book: title, chapter: item.sectionTitle ?? chapter(item) ?? sourceLabels[id]?.chapter)
+            if sourceLabels[id] != label { sourceLabels[id] = label; changed = true }
+        }
+        if changed { persistLabels() }
+    }
+
+    private func persistLabels() {
+        guard let labelsURL else { return }
+        // 缓存可从书籍重建，写入失败不能阻断笔记保存。
+        try? JSONEncoder().encode(sourceLabels).write(to: labelsURL, options: .atomic)
+    }
+
     private let fileURL: URL?
     // 草稿单独通知列表，输入时不触发标注渲染或 WebDAV 自动同步。
     let drafts: AnnotationDraftLibrary
@@ -45,6 +70,10 @@ final class ReaderAnnotationStore: ObservableObject {
         if let fileURL, let data = try? Data(contentsOf: fileURL),
            let saved = try? JSONDecoder().decode([String: ReaderAnnotation].self, from: data) {
             records = saved.filter { $0.key == $0.value.id.uuidString && $0.value.isValid }
+            if let labelsURL, let data = try? Data(contentsOf: labelsURL),
+               let saved = try? JSONDecoder().decode([String: SourceLabel].self, from: data) {
+                sourceLabels = saved.filter { records[$0.key]?.isDeleted == false }
+            }
         }
     }
 
@@ -266,6 +295,9 @@ final class ReaderAnnotationStore: ObservableObject {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
         }
+        let oldCount = sourceLabels.count
+        sourceLabels = sourceLabels.filter { next[$0.key]?.isDeleted == false }
+        if sourceLabels.count != oldCount { persistLabels() }
         records = next
     }
 }

@@ -75,6 +75,13 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 profileHeroCard
                 quickHubGrid
+                NavigationLink {
+                    NoteCenterView(store: readerSettings.annotations)
+                } label: {
+                    MeNavigationRow(title: "笔记中心", subtitle: "跨书查看摘录、笔记与收藏",
+                                    systemImage: "note.text", iconTint: NoveliaStyle.brandGreen)
+                        .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 16))
+                }.buttonStyle(.plain).accessibilityLabel("笔记中心")
                 readingSection
                 appearanceSection
                 dataAndNetworkSection

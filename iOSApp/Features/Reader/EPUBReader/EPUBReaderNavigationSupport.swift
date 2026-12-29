@@ -409,6 +409,9 @@ extension EPUBReaderModel {
                 guard pageBook === book, !Task.isCancelled else { return }
                 var mappedOffset: Int?
                 if let passage, let text = book.sourceText(spineIndex: spineIndex) {
+                    if passage.fromNoteCenter, passage.match(in: text) == nil {
+                        annotationError = "未能精确匹配摘录，已定位到原章节附近。"
+                    }
                     mappedOffset = passage.offset(in: text)
                 } else if let exactOffset, let text = book.sourceText(spineIndex: spineIndex) {
                     let plain = BookTextSearch.plainText(html: try await container.chapterHTML(at: spineIndex))

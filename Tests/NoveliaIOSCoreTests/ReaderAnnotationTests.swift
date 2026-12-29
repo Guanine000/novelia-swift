@@ -540,3 +540,59 @@ final class ReaderAnnotationTests: XCTestCase {
         XCTAssertFalse(value.isValid)
     }
 }
+
+extension ReaderAnnotationTests {
+    func testNoteCenterFiltersSourcesAndPreservesMissingSnapshots() {
+        var a = annotation("epub:a", updated: 20)
+        a.favorite = true
+        a.note = "回信"
+        a.customColorHex = "aa1199"
+        let b = annotation("epub:b", updated: 30)
+        let lost = annotation("txt:missing", updated: 10)
+        let items = [a, b, lost, annotation(deleted: true)]
+        let titles = ["epub:a": "同一本书", "epub:b": "同一本书"]
+        var query = NoteCenterQuery()
+        func result() -> [UUID] {
+            query.results(items, titles: titles, chapters: [a.id: "海边"], sources: ["epub:a": "文库"]).map(\.id)
+        }
+        XCTAssertEqual(result(), [b.id, a.id, lost.id])
+        query.filter.keyword = "同一本"
+        XCTAssertEqual(result(), [b.id, a.id])
+        query.bookKey = "epub:b"
+        XCTAssertEqual(result(), [b.id])
+        query.bookKey = nil
+        query.source = "文库"
+        query.filter.ink = "#AA1199"
+        query.filter.favoritesOnly = true
+        for text in ["回信", "海边", "第一段"] {
+            query.filter.keyword = text
+            XCTAssertEqual(result(), [a.id])
+        }
+        query.filter.kind = .book
+        XCTAssertTrue(result().isEmpty)
+    }
+
+    func testNoteCenterRejectsChangedBookAndMissingChapter() {
+        var item = annotation("online:a")
+        item.chapterID = "stable"
+        let ids = ["new", "stable"]
+        XCTAssertEqual(item.readingTarget(key: "online:a", legacy: nil, count: 2) { ids[$0] }?.chapterIndex, 1)
+        XCTAssertNil(item.readingTarget(key: "online:b", legacy: nil, count: 2) { ids[$0] })
+        XCTAssertNil(item.readingTarget(key: "online:a", legacy: nil, count: 1) { ids[$0] })
+        item.noteScope = .book
+        XCTAssertNil(item.readingTarget(key: "online:a", legacy: nil, count: 2) { ids[$0] })
+    }
+
+    func testLocalSourceLabelsDoNotMutateSyncedNotes() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let item = try store.commit(store.prepareNote(bookKey: "epub:first", chapter: 2, title: "第三章"),
+                                    color: .blue, note: "灯塔")
+        store.rememberSources([item], title: "海港") { _ in nil }
+        let reopened = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(reopened.annotation(id: item.id), item)
+        XCTAssertEqual(reopened.sourceLabels[item.id.uuidString]?.chapter, "第三章")
+        XCTAssertEqual(reopened.sourceLabels[item.id.uuidString]?.book, "海港")
+        try reopened.remove(item.id)
+        XCTAssertTrue(ReaderAnnotationStore(directory: directory).sourceLabels.isEmpty)
+    }
+}

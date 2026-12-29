@@ -2556,6 +2556,121 @@ final class TapTests: XCTestCase {
   let shot = XCTAttachment(screenshot: app.screenshot())
   shot.name = name; shot.lifetime = .keepAlways; add(shot)
  }
+ func testNoteCenterChapter() { checkFreeNoteFromCenter(chapter: true) }
+ func testNoteCenterBook() { checkFreeNoteFromCenter(chapter: false) }
+ func checkFreeNoteFromCenter(chapter: Bool) {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  app.buttons["筛选笔记"].tap()
+  let type = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "类型")).firstMatch
+  XCTAssertTrue(type.waitForExistence(timeout:5)); type.tap()
+  app.buttons[chapter ? "章节笔记" : "整书笔记"].firstMatch.tap()
+  app.buttons["完成"].firstMatch.tap()
+  let rows = app.buttons.matching(identifier:"note-center-row")
+  XCTAssertEqual(rows.count,1)
+  rows.firstMatch.tap()
+  let open = app.buttons["note-center-read"].firstMatch
+  XCTAssertTrue(open.waitForExistence(timeout:5)); open.tap()
+  let info = app.buttons["reader-book-info"].firstMatch
+  XCTAssertTrue(info.waitForExistence(timeout:12))
+  let expected = chapter ? "第三章" : "第一章"
+  let hit = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+   (info.value as? String ?? "").contains(expected)
+  },object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[hit],timeout:10),.completed)
+  XCTAssertFalse(app.alerts.firstMatch.exists)
+ }
+ func testNoteCenterOnline() {
+  let app = centerApp("online")
+  defer { app.terminate() }
+  let field = app.textFields.firstMatch
+  field.tap(); field.typeText("段落28号")
+  let row = app.buttons["note-center-row"].firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout:6)); row.tap()
+  let open = app.buttons["note-center-read"].firstMatch
+  XCTAssertTrue(open.waitForExistence(timeout:6)); open.tap()
+  let info = app.buttons["reader-book-info"].firstMatch
+  XCTAssertTrue(info.waitForExistence(timeout:12))
+  XCTAssertTrue((info.value as? String ?? "").contains("第二章"))
+  sleep(3)
+  toolbarShot(app, "notes-online")
+  let hit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "段落28号")).firstMatch
+  XCTAssertTrue(hit.waitForExistence(timeout:8))
+  XCTAssertTrue(hit.frame.intersects(app.frame))
+  zeroExternalRequests(app)
+ }
+ func testNoteCenterTXT() { checkCenterReader("txt") }
+ func testNoteCenterNative() { checkCenterReader("native") }
+ func testNoteCenterReadium() { checkCenterReader("readium") }
+ func centerApp(_ engine: String, library: Bool = false) -> XCUIApplication {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  app.launchArguments = ["-architectureValidation","-resetArchitectureValidation","-architectureTXT","-architectureNotesCenter","-architectureToolbarPreview"]
+  if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
+  if engine == "readium" { app.launchArguments.append("-architectureReadium") }
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout:20))
+  if library {
+   app.buttons["书库"].firstMatch.tap()
+   app.buttons["书库菜单"].firstMatch.tap()
+  } else {
+   app.buttons["我的"].firstMatch.tap()
+   reveal(app.buttons["笔记中心"].firstMatch,app:app)
+  }
+  app.buttons["笔记中心"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["笔记中心"].waitForExistence(timeout:8))
+  return app
+ }
+ func checkCenterReader(_ engine: String) {
+  let app = centerApp(engine, library: engine == "txt")
+  defer { app.terminate() }
+  let tabs = app.segmentedControls.firstMatch
+  XCTAssertTrue(tabs.waitForExistence(timeout:5))
+  toolbarShot(app,"notes-list-" + engine)
+  tabs.buttons["收藏"].tap()
+  let row = app.buttons["note-center-row"].firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout:6)); row.tap()
+  toolbarShot(app,"notes-detail-" + engine)
+  let read = app.buttons["note-center-read"].firstMatch
+  XCTAssertTrue(read.waitForExistence(timeout:6)); read.tap()
+  let info = app.buttons["reader-book-info"].firstMatch
+  XCTAssertTrue(info.waitForExistence(timeout:20))
+  let hit = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+   (info.value as? String ?? "").contains("第二章")
+  },object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[hit],timeout:12),.completed)
+  XCTAssertFalse(app.alerts.firstMatch.exists)
+  toolbarShot(app,"notes-target-" + engine)
+  if engine == "txt" { app.navigationBars.firstMatch.buttons.element(boundBy:0).tap() }
+  else { app.buttons["返回"].firstMatch.tap() }
+  XCTAssertTrue(app.navigationBars["笔记详情"].waitForExistence(timeout:8))
+  app.navigationBars["笔记详情"].buttons.element(boundBy:0).tap()
+  XCTAssertTrue(tabs.buttons["收藏"].isSelected)
+ }
+ func testNoteCenterBrowse() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let tabs = app.segmentedControls.firstMatch
+  tabs.buttons["书籍"].tap()
+  toolbarShot(app,"notes-books")
+  app.buttons["note-center-book"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["note-center-row"].firstMatch.waitForExistence(timeout:4))
+  tabs.buttons["全部"].tap()
+  app.buttons["筛选笔记"].tap()
+  toolbarShot(app,"notes-filters")
+  app.buttons["完成"].firstMatch.tap()
+  let field = app.textFields.firstMatch
+  field.tap(); field.typeText("旧城")
+  XCTAssertEqual(app.buttons.matching(identifier:"note-center-row").count,1)
+  app.buttons["note-center-row"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["笔记详情"].waitForExistence(timeout:6))
+  XCTAssertFalse(app.buttons["note-center-read"].exists)
+  app.buttons["收藏"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["取消收藏"].firstMatch.waitForExistence(timeout:5))
+  toolbarShot(app,"notes-missing")
+  app.navigationBars["笔记详情"].buttons.element(boundBy:0).tap()
+  XCTAssertEqual(field.value as? String, "旧城")
+ }
  func testCompactOnline() { checkCompactSearch("scroll") }
  func testCompactTXT() { checkCompactSearch("txt") }
  func testCompactReadium() { checkCompactSearch("readium") }

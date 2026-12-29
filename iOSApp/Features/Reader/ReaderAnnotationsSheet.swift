@@ -355,3 +355,421 @@ private struct AnnotationDraftRows: View {
         }
     }
 }
+
+// MARK: - 跨书笔记中心
+
+/// 请求随本次阅读导航传递。阅读器重排、重新出现、切换引擎时不应再次跳转。
+final class NoteOpening {
+    let note: ReaderAnnotation
+    private(set) var consumed = false
+    init(_ note: ReaderAnnotation) { self.note = note }
+    func take() -> ReaderAnnotation? {
+        guard !consumed else { return nil }
+        consumed = true
+        return note.noteScope == .book ? nil : note
+    }
+}
+
+private struct NoteOpeningKey: EnvironmentKey { static let defaultValue: NoteOpening? = nil }
+extension EnvironmentValues {
+    var noteOpening: NoteOpening? {
+        get { self[NoteOpeningKey.self] }
+        set { self[NoteOpeningKey.self] = newValue }
+    }
+}
+
+/// 在阅读器已有章节信息时记录显示名，列表滚动时无需反复打开 EPUB 或解析 TXT。
+struct NoteSourceCapture: ViewModifier {
+    let store: ReaderAnnotationStore
+    let key: String?
+    var legacy: String? = nil
+    let title: String
+    let chapter: (ReaderAnnotation) -> String?
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let key {
+                Color.clear.frame(width: 0, height: 0)
+                    .onReceive(store.$records) { records in
+                        let rows = records.values.filter { $0.bookKey == key || $0.bookKey == legacy }
+                        store.rememberSources(rows, title: title, chapter: chapter)
+                    }.id(key)
+            }
+        }
+    }
+}
+
+private struct NoteSource {
+    var book: LibraryBook?
+    var novel: Novel?
+    var resumeChapter = 0
+    let title: String
+    let kind: String
+
+    func index(_ note: ReaderAnnotation) -> Int? {
+        guard let novel, !novel.chapters.isEmpty else { return nil }
+        if note.noteScope == .book {
+            let saved = resumeChapter
+            return novel.chapters.indices.contains(saved) ? saved : 0
+        }
+        guard let id = note.chapterID else { return nil }
+        return novel.chapters.firstIndex { $0.id == id }
+    }
+
+    func reason(_ note: ReaderAnnotation) -> String? {
+        if let book {
+            if book.isCloudOnly { return "请先从书库下载原书，再返回阅读。" }
+            if !FileManager.default.fileExists(atPath: book.fileURL.path) { return "本机文件缺失，已保留笔记快照。" }
+            return nil
+        }
+        if novel == nil { return "暂未找到原书或本机目录，仍可查看和收藏这条记录。" }
+        return index(note) == nil ? "原章节已不在目录中，已保留笔记快照。" : nil
+    }
+}
+
+struct NoteCenterView: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    @EnvironmentObject private var library: LibraryStateStore
+    @EnvironmentObject private var web: WebNovelDownloadStore
+    @EnvironmentObject private var wenku: WenkuLocalLibraryStore
+    @EnvironmentObject private var cloud: CloudBookStore
+    @EnvironmentObject private var settings: ReaderSettings
+    @EnvironmentObject private var auth: AccountAuthStore
+    @State private var catalogs: [String: Novel] = [:]
+    @State private var chapterTitles: [String: [String: String]] = [:]
+    @State private var account = ""
+    @State private var tab = "全部"
+    @State private var query = NoteCenterQuery()
+    @State private var selected: UUID?
+    @State private var failure: String?
+    @State private var picking = false
+
+    private func sources(_ items: [ReaderAnnotation]) -> [String: NoteSource] {
+        var map: [String: NoteSource] = [:]
+        for book in library.books(web: web, wenku: wenku, cloud: cloud) {
+            let type: String
+            switch book.origin {
+            case .webNovel: type = "网络下载"
+            case .wenku(let record): type = record.parentWenkuID != nil ? "文库" : (record.sourceWebNovel == nil ? "本地导入" : "网络下载")
+            }
+            for key in library.annotationStorageKeys(for: book) where map[key]?.book?.isCloudOnly != false {
+                map[key] = NoteSource(book: book, title: book.title, kind: type)
+            }
+        }
+        for item in items where map[item.bookKey] == nil {
+            let novel = account == auth.offlineAccountScope ? catalogs[item.bookKey] : nil
+            let label = store.sourceLabels[item.id.uuidString]
+            let resume = novel.map { settings.defaults.integer(forKey: ReadingProgressStore.chapterKey(novelID: $0.id)) } ?? 0
+            map[item.bookKey] = NoteSource(novel: novel, resumeChapter: resume, title: novel?.title ?? label?.book ?? "未找到原书",
+                                          kind: novel != nil ? "在线" : "原书缺失")
+        }
+        return map
+    }
+
+    var body: some View {
+        let items = store.records.values.filter { !$0.isDeleted }
+        let map = sources(items)
+        let chapters = Dictionary(uniqueKeysWithValues: items.map { item in
+            (item.id, chapter(item, map[item.bookKey]))
+        })
+        let rows = query.results(items, titles: map.mapValues(\.title), chapters: chapters, sources: map.mapValues(\.kind))
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索书名、章节、原文或笔记", text: $query.filter.keyword)
+                        .font(.subheadline).submitLabel(.search).compatAutocorrectionDisabled()
+                    if !query.filter.keyword.isEmpty {
+                        Button { query.filter.keyword = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .accessibilityLabel("清空搜索")
+                    }
+                }.padding(.horizontal, 12).frame(minHeight: 40).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 12))
+                Button { picking = true } label: {
+                    Image(systemName: query.source != nil || filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.title2).frame(width: 44, height: 44)
+                }.accessibilityLabel("筛选笔记")
+            }.padding(.horizontal, 16)
+            Picker("笔记分类", selection: $tab) {
+                ForEach(["全部", "书籍", "收藏"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).padding(.horizontal, 16)
+            .onValueChange(of: tab) { _, value in
+                query.filter.favoritesOnly = value == "收藏"
+                query.bookKey = nil
+            }
+            HStack {
+                if let key = query.bookKey {
+                    Button { query.bookKey = nil } label: {
+                        Label(map[key]?.title ?? "全部书籍", systemImage: "chevron.left").lineLimit(1)
+                    }
+                }
+                if tab == "书籍" && query.bookKey == nil {
+                    Text("\(Set(rows.map(\.bookKey)).count) 本 · \(rows.count) 条").foregroundStyle(.secondary)
+                } else { Text("\(rows.count) 条").foregroundStyle(.secondary) }
+                Spacer()
+                Menu {
+                    Picker("排序", selection: $query.order) {
+                        ForEach(NoteCenterQuery.Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                } label: { Label(query.order.rawValue, systemImage: "arrow.up.arrow.down") }
+            }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 32)
+            if rows.isEmpty {
+                Spacer()
+                Image(systemName: "note.text").font(.largeTitle).foregroundStyle(.secondary)
+                Text(items.isEmpty ? "还没有摘录或笔记" : "没有匹配的笔记").font(.headline)
+                if items.isEmpty { Text("阅读时保存的摘录和笔记会显示在这里。").font(.footnote).foregroundStyle(.secondary) }
+                else { Button("查看全部") { tab = "全部"; query = NoteCenterQuery() } }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        if tab == "书籍" && query.bookKey == nil {
+                            bookGroups(rows, map)
+                        } else {
+                            ForEach(rows) { row in
+                                if let source = map[row.bookKey] {
+                                    NoteCenterCard(item: row, source: source, chapter: chapters[row.id] ?? "",
+                                        full: false, open: { selected = row.id }, star: { toggle(row) })
+                                }
+                            }
+                        }
+                    }.padding(.horizontal, 16).padding(.bottom, 24)
+                }
+            }
+        }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .navigationTitle("笔记中心").navigationBarTitleDisplayMode(.inline)
+        .compatToolbar(.hidden, for: .tabBar)
+        .compatNavigationDestination(item: $selected) { id in
+            if let item = store.annotation(id: id), let source = map[item.bookKey] {
+                NoteCenterDetail(store: store, id: id, source: source, chapter: chapters[id] ?? "")
+            } else { Text("这条笔记已删除") }
+        }
+        .compatSheet(isPresented: $picking) {
+            NoteCenterFilters(query: $query, colors: Set(items.filter { $0.noteScope == nil }.map(\.inkKey)).sorted())
+        }
+        .task(id: "\(auth.offlineAccountScope)|\(web.isReady)|\(wenku.isReady)") {
+            let scope = auth.offlineAccountScope
+            // 从「我的」冷启动时书库标签可能尚未出现，此处只请求已有书库实例补齐身份。
+            let books = library.books(web: web, wenku: wenku, cloud: cloud)
+            if web.isReady && wenku.isReady && books.contains(where: { !$0.isCloudOnly && library.hashByBook[$0.key] == nil }) {
+                await library.refreshHashes(for: books)
+            }
+            var novels = [String: Novel]()
+            for key in Set(items.map(\.bookKey)) where key.hasPrefix("online:") && novels[key] == nil {
+                guard !Task.isCancelled else { return }
+                novels[key] = await settings.offlineChapters.cachedCatalog(bookID: String(key.dropFirst(7)), account: scope)
+            }
+            guard !Task.isCancelled else { return }
+            // 仅加载有笔记的作品目录。标题按章节 ID 建索引，避免搜索每个字符都遍历长目录。
+            chapterTitles = novels.mapValues { novel in
+                Dictionary(novel.chapters.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+            }
+            account = scope; catalogs = novels
+        }
+        .alert("收藏失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("好") { failure = nil }
+        } message: { Text(failure ?? "") }
+    }
+
+    private var filtered: Bool {
+        var filter = query.filter
+        filter.favoritesOnly = false
+        return filter.hasFilters
+    }
+
+    private func chapter(_ item: ReaderAnnotation, _ source: NoteSource?) -> String {
+        if item.noteScope == .book { return "整书笔记" }
+        if source?.novel != nil, let id = item.chapterID, let title = chapterTitles[item.bookKey]?[id] { return title }
+        return item.sectionTitle ?? store.sourceLabels[item.id.uuidString]?.chapter ?? "第 \(item.chapterIndex + 1) 章"
+    }
+
+    private func toggle(_ item: ReaderAnnotation) {
+        do { try store.toggleFavorite(item) } catch { failure = error.localizedDescription }
+    }
+
+    private func bookGroups(_ rows: [ReaderAnnotation], _ sources: [String: NoteSource]) -> some View {
+        let groups = Dictionary(grouping: rows, by: \.bookKey)
+        var seen = Set<String>()
+        let keys = rows.map(\.bookKey).filter { seen.insert($0).inserted }
+        return ForEach(keys, id: \.self) { key in
+            if let source = sources[key] {
+                Button { query.bookKey = key } label: {
+                    HStack(spacing: 12) {
+                        NoteSourceCover(source: source)
+                        VStack(alignment: .leading) {
+                            Text(source.title).font(.headline).lineLimit(2)
+                            Text(source.kind).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(groups[key]?.count ?? 0) 条").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.padding(14).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 16))
+                }.buttonStyle(.plain).accessibilityIdentifier("note-center-book")
+            }
+        }
+    }
+}
+
+private struct NoteSourceCover: View {
+    let source: NoteSource
+    var body: some View {
+        Group {
+            if let book = source.book { LibraryCoverView(book: book, width: 34, height: 46) }
+            else if let novel = source.novel { BookCover(novel: novel, width: 34, height: 46) }
+            else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
+        }.frame(width: 34, height: 46).accessibilityHidden(true)
+    }
+}
+
+private struct NoteCenterCard: View {
+    let item: ReaderAnnotation
+    let source: NoteSource
+    let chapter: String
+    let full: Bool
+    let open: () -> Void
+    let star: () -> Void
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                NoteSourceCover(source: source)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(source.title).font(.subheadline.weight(.semibold)).lineLimit(full ? nil : 1)
+                    Text(source.kind + " · " + chapter).font(.caption).foregroundStyle(.secondary).lineLimit(full ? nil : 1)
+                }
+                Spacer(minLength: 42)
+            }
+            if item.noteScope == nil {
+                Text(item.quote).font(.body).lineSpacing(4).lineLimit(full ? nil : 4)
+                    .padding(.leading, 12).overlay(alignment: .leading) {
+                        Capsule().fill(item.markTint).frame(width: 3)
+                    }
+            }
+            if item.hasNote {
+                Text(item.note).font(.callout).lineSpacing(3).lineLimit(full ? nil : 3)
+                    .foregroundStyle(item.noteScope == nil ? Color.secondary : Color.primary)
+            }
+            HStack {
+                Text(item.noteScope == .book ? "笔记" : (item.noteScope?.title ?? (item.hasNote ? "摘录与笔记" : "摘录")))
+                Spacer()
+                Text(item.updatedAt, style: .date)
+            }.font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if full { text.textSelection(.enabled) }
+            else {
+                Button(action: open) { text }.buttonStyle(.plain).accessibilityIdentifier("note-center-row")
+            }
+            Button(action: star) {
+                Image(systemName: item.isFavorite ? "star.fill" : "star")
+                    .foregroundStyle(item.isFavorite ? Color.orange : Color.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(item.isFavorite ? "取消收藏" : "收藏")
+        }
+        .padding(16).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct NoteCenterDetail: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    let id: UUID
+    let source: NoteSource
+    let chapter: String
+    @State private var failure: String?
+
+    var body: some View {
+        ScrollView {
+            if let note = store.annotation(id: id) {
+                VStack(spacing: 16) {
+                    NoteCenterCard(item: note, source: source, chapter: chapter, full: true, open: {}) {
+                        do { try store.toggleFavorite(note) } catch { failure = error.localizedDescription }
+                    }
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                    if let reason = source.reason(note) {
+                        Label(reason, systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        NavigationLink {
+                            NoteReadingDestination(note: note, source: source)
+                        } label: {
+                            Label(note.noteScope == .book ? "打开书籍" : note.noteScope == .chapter ? "打开章节" : "回到原文",
+                                  systemImage: "book").font(.headline).frame(maxWidth: .infinity, minHeight: 46)
+                        }.buttonStyle(.borderedProminent).accessibilityIdentifier("note-center-read")
+                    }
+                }.padding(16)
+            } else { Text("这条笔记已删除") }
+        }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .navigationTitle("笔记详情").navigationBarTitleDisplayMode(.inline)
+        .compatToolbar(.hidden, for: .tabBar)
+    }
+}
+
+private struct NoteReadingDestination: View {
+    let note: ReaderAnnotation
+    let source: NoteSource
+    @State private var opening: NoteOpening
+
+    init(note: ReaderAnnotation, source: NoteSource) {
+        self.note = note
+        self.source = source
+        _opening = State(initialValue: NoteOpening(note))
+    }
+
+    var body: some View {
+        Group {
+            if let book = source.book { LibraryReaderDestination(book: book) }
+            else if let novel = source.novel, let index = source.index(note) {
+                ReaderView(novel: novel, startingAt: index)
+            }
+        }.environment(\.noteOpening, opening)
+    }
+}
+
+private struct NoteCenterFilters: View {
+    @Binding var query: NoteCenterQuery
+    let colors: [String]
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        CompatNavigationStack {
+            Form {
+                Section {
+                    Picker("类型", selection: $query.filter.kind) {
+                        ForEach(AnnotationQuery.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("来源", selection: $query.source) {
+                        Text("全部来源").tag(nil as String?)
+                        ForEach(["在线", "网络下载", "文库", "本地导入", "原书缺失"], id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                    Picker("笔记", selection: $query.filter.notes) {
+                        ForEach(AnnotationQuery.NoteFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }
+                Section("摘录标记") {
+                    Picker("颜色", selection: $query.filter.ink) {
+                        Text("全部颜色").tag(nil as String?)
+                        ForEach(colors, id: \.self) { key in
+                            Text(ReaderAnnotation.Color(rawValue: key)?.title ?? key).tag(Optional(key))
+                        }
+                    }
+                    Picker("样式", selection: $query.filter.style) {
+                        Text("全部样式").tag(nil as ReaderAnnotation.MarkStyle?)
+                        ForEach(ReaderAnnotation.MarkStyle.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }
+                }
+            }
+            .navigationTitle("筛选笔记").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("重置") {
+                        query.source = nil
+                        query.filter = AnnotationQuery(keyword: query.filter.keyword, favoritesOnly: query.filter.favoritesOnly)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }.compatPresentationDetents(.medium, .large)
+    }
+}

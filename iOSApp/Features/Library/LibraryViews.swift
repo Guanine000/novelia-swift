@@ -598,6 +598,9 @@ struct LibraryView: View {
             .accessibilityLabel("导入 TXT 或 EPUB")
             .disabled(importer.isBusy)
             Menu {
+                NavigationLink { NoteCenterView(store: readerSettings.annotations) } label: {
+                    Label("笔记中心", systemImage: "note.text")
+                }
                 if hasSelectableBooks {
                     Button { bookActions.beginSelection() } label: {
                         Label("选择书籍", systemImage: "checklist")

@@ -76,6 +76,8 @@ struct ReaderView: View {
     @State private var isLoadingChapter = false
     @State private var chapterError: String?
     @State private var retry = OnlineChapterRetry()
+    @State private var noteLocationWarning = false
+    @Environment(\.noteOpening) private var noteOpening
     @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
@@ -234,6 +236,19 @@ struct ReaderView: View {
             )
         } else {
             scrollReader
+                .alert("无法精确定位摘录", isPresented: $noteLocationWarning) {
+                    Button("好") {}
+                } message: { Text("原文或分章已变化，请核对当前位置。原摘录仍保留在笔记中心。") }
+                .modifier(NoteSourceCapture(store: settings.annotations, key: novel.passageKey, title: novel.title) { item in
+                    novel.chapters.first { $0.id == item.chapterID }?.title
+                })
+                .onAppear {
+                    if let item = noteOpening?.take(), item.bookKey == novel.passageKey,
+                       let index = novel.chapters.firstIndex(where: { $0.id == item.chapterID }) {
+                        if item.noteScope == nil { pendingPassage = ReaderPassage(chapter: index, annotation: item, fromNoteCenter: true) }
+                        chapterIndex = index
+                    }
+                }
                 .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: true,
                     blocked: isShowingSearch || isShowingSpeech || isShowingKeyboardSettings || isShowingChapterDirectory, step: autoScroll))
                 .trackReadingTime(ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online),
@@ -437,8 +452,13 @@ struct ReaderView: View {
                 if let target = pendingPassage, target.chapter == chapterIndex {
                     let snapshot = renderSnapshot(for: chapter)
                     guard !snapshot.joinedText.isEmpty else { return }
+                    if target.fromNoteCenter, target.match(in: snapshot.joinedText) == nil { noteLocationWarning = true }
                     let offset = target.offset(in: snapshot.joinedText)
-                    if let row = snapshot.ranges.compactMap({ $0 }).last(where: { $0.lowerBound <= offset }) {
+                    if target.fromNoteCenter {
+                        // 新页面的惰性容器可能尚未创建目标段落。先定位外层行，再等目标文本块参与布局。
+                        await revealNote(offset: offset, snapshot: snapshot, proxy: proxy)
+                        guard !Task.isCancelled else { return }
+                    } else if let row = snapshot.ranges.compactMap({ $0 }).last(where: { $0.lowerBound <= offset }) {
                         proxy.scrollTo("text-block-\(row.lowerBound)", anchor: .top)
                         await Task.yield()
                         guard !Task.isCancelled else { return }
@@ -724,6 +744,24 @@ struct ReaderView: View {
         let localRanges = ReaderTextRanges.sourceRanges(of: chunks, in: snapshot.texts[index])
         guard let chunk = localRanges.compactMap({ $0 }).first(where: { $0.contains(position.currentOffset - range.lowerBound) }) else { return }
         proxy.scrollTo("text-offset-\(range.lowerBound + chunk.lowerBound)", anchor: .center)
+    }
+
+    private func revealNote(offset: Int, snapshot: OnlineScrollRenderSnapshot, proxy: ScrollViewProxy) async {
+        guard let row = snapshot.layout.rows.first(where: { row in
+            switch row.kind {
+            case .text(_, _, let range): return range?.contains(offset) == true
+            case .bilingualPair(let items): return items.contains { $0.range?.contains(offset) == true }
+            case .image: return false
+            }
+        }) else { noteLocationWarning = true; return }
+        for _ in 0..<3 {
+            do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
+            guard manualScrollKey != scrollKey else { return }
+            proxy.scrollTo(row.id, anchor: .center)
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            scrollToFind(proxy, offset: offset)
+        }
     }
 
     private func scrollToFind(_ proxy: ScrollViewProxy, offset: Int) {

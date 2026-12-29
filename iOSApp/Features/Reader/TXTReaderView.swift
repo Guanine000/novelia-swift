@@ -61,6 +61,8 @@ struct DownloadedWebNovelTXTReader: View {
     /// 目录字数的来源（已解析的书），打开目录时才统计。
     @State private var parsedBook: TXTParsedBook?
     @State private var tocWordCounts: ReaderTOCWordCounts?
+    @State private var noteLocationWarning = false
+    @Environment(\.noteOpening) private var noteOpening
     @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var speech = SpeechPlaybackController()
     @StateObject private var txtSession = TXTReadingSession()
@@ -191,6 +193,14 @@ struct DownloadedWebNovelTXTReader: View {
                 .id(adjustmentRevision)
         } else {
             scrollReader
+                .alert("无法精确定位摘录", isPresented: $noteLocationWarning) {
+                    Button("好") {}
+                } message: { Text("原文或分章已变化，请核对当前位置。原摘录仍保留在笔记中心。") }
+                .modifier(NoteSourceCapture(store: settings.annotations, key: chapters == nil ? nil : preferenceID, title: title) { item in
+                    guard let index = unitStarts.lastIndex(where: { $0 <= item.chapterIndex }),
+                          let chapters, chapters.indices.contains(index) else { return nil }
+                    return chapters[index].title
+                })
                 .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: true,
                     blocked: isShowingSearch || isShowingSpeech || isShowingKeyboardSettings || isShowingContents || isShowingAdjustment, step: autoScroll))
                 .modifier(ReaderRecapPresentation(store: settings.recaps,
@@ -588,6 +598,15 @@ struct DownloadedWebNovelTXTReader: View {
                 parsedBook = book
                 tocWordCounts = nil
                 chapters = book.chapters
+                if let item = noteOpening?.take() {
+                    if item.bookKey == id, let index = starts.lastIndex(where: { $0 <= item.chapterIndex }),
+                       let part = passageUnits(index).first(where: { $0.unit == item.chapterIndex }) {
+                        if item.noteScope == nil, ReaderAnnotationResolver.resolve(item, in: part.text) == nil {
+                            noteLocationWarning = true
+                        }
+                        jumpToAnnotation(item)
+                    } else { noteLocationWarning = true }
+                }
                 txtSession.openOrUpdate(
                     fileHash: book.contentHash,
                     adjustmentRevision: adjustmentRevision,
