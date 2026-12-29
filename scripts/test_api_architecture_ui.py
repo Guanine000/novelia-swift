@@ -2338,7 +2338,7 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(done.waitForExistence(timeout: 20))
   app.buttons["清理本书缓存"].tap()
   app.buttons["清理缓存"].tap()
-  XCTAssertTrue(app.staticTexts["当前账号还没有离线章节。可在网络小说详情或阅读菜单中缓存章节。"].waitForExistence(timeout: 10))
+  XCTAssertTrue(app.staticTexts["当前账号还没有离线章节。可在网络小说详情或阅读器顶部的书籍信息中缓存章节。"].waitForExistence(timeout: 10))
  }
  func testDiscoveryCommentsDownloadAndLibrary() {
   let app = start(); defer { app.terminate() }
@@ -2522,7 +2522,7 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(body.waitForExistence(timeout: 30))
   zeroExternalRequests(app)
  }
- func openPassageReader(_ engine: String, question: Bool = false, curl: Bool = false, slowLookahead: Bool = false, curlFault: String? = nil) -> XCUIApplication {
+ func openPassageReader(_ engine: String, question: Bool = false, curl: Bool = false, slowLookahead: Bool = false, curlFault: String? = nil, autoRead: Bool = false, keepPreferences: Bool = false, toolbarPreview: Bool = false) -> XCUIApplication {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
   app.launchArguments = ["-architectureValidation", "-readerMode", "original", "-resetArchitectureValidation"]
@@ -2531,6 +2531,9 @@ final class TapTests: XCTestCase {
   if engine == "txt" { app.launchArguments.append("-architectureTXT") }
   if question { app.launchArguments.append("-architectureBookQuestion") }
   if curl { app.launchArguments += ["-architecturePagination", "-reader.readiumPageCurl.v1", "YES"] }
+  if toolbarPreview { app.launchArguments.append("-architectureToolbarPreview") }
+  if keepPreferences { app.launchArguments.removeAll { $0 == "-resetArchitectureValidation" } }
+  if autoRead { app.launchArguments += ["-architectureAutoRead","-reader.autoRead.interval","3","-reader.autoRead.speed","100"] }
   if let curlFault { app.launchArguments.append(curlFault) }
   if slowLookahead { app.launchArguments.append("-architectureCurlSlowLookahead") }
   app.launch()
@@ -2547,6 +2550,188 @@ final class TapTests: XCTestCase {
   }
   XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout: 20))
   return app
+ }
+ func toolbarShot(_ app: XCUIApplication, _ name: String) {
+  usleep(550000)
+  let shot = XCTAttachment(screenshot: app.screenshot())
+  shot.name = name; shot.lifetime = .keepAlways; add(shot)
+ }
+ func testCompactOnline() { checkCompactSearch("scroll") }
+ func testCompactTXT() { checkCompactSearch("txt") }
+ func testCompactReadium() { checkCompactSearch("readium") }
+ func checkCompactSearch(_ engine: String) {
+  let app = openPassageReader(engine, toolbarPreview: true)
+  defer { app.terminate() }
+  let search = app.buttons["书内搜索"].firstMatch
+  XCTAssertTrue(search.waitForExistence(timeout: 8))
+  toolbarShot(app,"compact-header-" + engine)
+  search.tap()
+  let field = app.textFields.firstMatch
+  XCTAssertTrue(field.waitForExistence(timeout: 6))
+  toolbarShot(app,"compact-input-" + engine)
+  XCTAssertGreaterThan(field.frame.midY, app.frame.height * 0.65)
+  XCTAssertTrue(app.buttons["查找"].firstMatch.exists)
+  app.navigationBars["搜索"].buttons["关闭"].firstMatch.tap()
+  XCTAssertTrue(search.waitForExistence(timeout: 5))
+ }
+ func checkReaderHeader(_ app: XCUIApplication, _ mode: String) {
+  let info = app.buttons["reader-book-info"].firstMatch
+  let search = app.buttons["书内搜索"].firstMatch
+  XCTAssertTrue(info.waitForExistence(timeout: 8))
+  XCTAssertTrue(search.waitForExistence(timeout: 8))
+  XCTAssertGreaterThan(search.frame.midX, info.frame.maxX)
+  XCTAssertEqual(app.buttons.matching(identifier: "书内搜索").count, 1)
+  toolbarShot(app,"toolbar-header-" + mode)
+  info.tap()
+  XCTAssertTrue(app.navigationBars["书籍信息"].waitForExistence(timeout: 8))
+  if mode == "txt" {
+   XCTAssertTrue(app.staticTexts["来源"].firstMatch.waitForExistence(timeout: 5))
+  } else {
+   XCTAssertTrue(app.buttons["书籍主页"].firstMatch.waitForExistence(timeout: 5))
+   XCTAssertTrue(app.buttons["离线章节"].firstMatch.exists)
+  }
+  toolbarShot(app,"toolbar-info-" + mode)
+  if mode == "online" {
+   app.buttons["离线章节"].firstMatch.tap()
+   let offline = app.navigationBars["离线章节"].firstMatch
+   XCTAssertTrue(offline.waitForExistence(timeout: 8))
+   offline.buttons.element(boundBy: 0).tap()
+   XCTAssertTrue(app.navigationBars["书籍信息"].waitForExistence(timeout: 8))
+  }
+  app.navigationBars["书籍信息"].buttons["完成"].firstMatch.tap()
+  search.tap()
+  XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 6))
+  toolbarShot(app,"toolbar-search-" + mode)
+  app.navigationBars["搜索"].buttons["关闭"].firstMatch.tap()
+  XCTAssertTrue(info.waitForExistence(timeout: 6))
+ }
+ func testReaderToolbarLayout() {
+  let app = openPassageReader("scroll", toolbarPreview: true)
+  defer { app.terminate() }
+  let more = app.buttons["阅读菜单"].firstMatch
+  checkReaderHeader(app, "online")
+  toolbarShot(app, "toolbar-default")
+  readerAction(app,"自定义工具栏").tap()
+  let auto = app.buttons["reader-add-autoRead"].firstMatch
+  XCTAssertTrue(auto.waitForExistence(timeout: 5))
+  toolbarShot(app, "toolbar-editor")
+  auto.tap()
+  app.buttons["右移"].firstMatch.tap()
+  app.buttons["完成"].firstMatch.tap()
+  let direct = app.buttons["自动阅读"].firstMatch
+  XCTAssertTrue(direct.waitForExistence(timeout: 5))
+  XCTAssertGreaterThan(direct.frame.midX, app.buttons["朗读"].firstMatch.frame.midX)
+  toolbarShot(app, "toolbar-custom")
+  more.tap()
+  XCTAssertTrue(app.buttons["书签"].firstMatch.waitForExistence(timeout: 5))
+  toolbarShot(app, "toolbar-more")
+  app.buttons["书签"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["关闭"].firstMatch.waitForExistence(timeout: 5))
+  app.buttons["关闭"].firstMatch.tap()
+  direct.tap()
+  XCTAssertTrue(app.buttons["开始自动阅读"].firstMatch.waitForExistence(timeout: 5))
+  app.terminate()
+  // 不重置偏好，切换到分页引擎核对上次保存的顺序。
+  let paged = openPassageReader("native", keepPreferences: true, toolbarPreview: true)
+  defer { paged.terminate() }
+  XCTAssertTrue(paged.buttons["自动阅读"].firstMatch.waitForExistence(timeout: 10))
+  toolbarShot(paged, "toolbar-native")
+  checkReaderHeader(paged, "native")
+  readerAction(paged,"自定义工具栏").tap()
+  paged.buttons["恢复默认"].firstMatch.tap()
+  paged.buttons["取消"].firstMatch.tap()
+  XCTAssertTrue(paged.buttons["自动阅读"].firstMatch.waitForExistence(timeout: 5))
+ }
+ func testReaderToolbarThreeSlots() {
+  let app = openPassageReader("txt", toolbarPreview: true)
+  defer { app.terminate() }
+  checkReaderHeader(app, "txt")
+  readerAction(app,"自定义工具栏").tap()
+  app.buttons["移除"].firstMatch.tap()
+  XCTAssertFalse(app.buttons["移除"].firstMatch.isEnabled)
+  app.buttons["完成"].firstMatch.tap()
+  toolbarShot(app, "toolbar-three")
+  XCTAssertFalse(app.buttons["书签"].firstMatch.exists)
+  readerAction(app,"自定义工具栏").tap()
+  app.buttons["reader-slot-3"].tap()
+  app.buttons["reader-add-images"].tap()
+  app.buttons["完成"].firstMatch.tap()
+  app.buttons["插图画廊"].firstMatch.tap()
+  app.buttons["知道了"].firstMatch.tap()
+  readerAction(app,"自定义工具栏").tap()
+  app.buttons["恢复默认"].firstMatch.tap()
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["书签"].firstMatch.waitForExistence(timeout: 5))
+ }
+ func testReaderToolbarGraph() {
+  let app = openPassageReader("txt", question: true, toolbarPreview: true)
+  defer { app.terminate() }
+  readerAction(app,"自定义工具栏").tap()
+  app.buttons["reader-add-characters"].tap()
+  app.buttons["完成"].firstMatch.tap()
+  app.buttons["人物关系图谱"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["人物关系图谱"].waitForExistence(timeout: 12))
+ }
+ func testReaderToolbarReadium() {
+  let app = openPassageReader("readium", curl: true, toolbarPreview: true)
+  defer { app.terminate() }
+  checkReaderHeader(app, "readium")
+  readerAction(app,"自定义工具栏").tap()
+  app.buttons["reader-slot-3"].tap()
+  XCTAssertFalse(app.buttons["reader-add-search"].exists)
+  app.buttons["reader-add-notes"].tap()
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["书内搜索"].firstMatch.waitForExistence(timeout: 5))
+  toolbarShot(app, "toolbar-readium")
+  readerAction(app,"设置").tap()
+  XCTAssertTrue(app.navigationBars["阅读设置"].waitForExistence(timeout: 6))
+  let customize = app.buttons["自定义工具栏"].firstMatch
+  reveal(customize, app: app); customize.tap()
+  XCTAssertTrue(app.buttons["reader-slot-0"].waitForExistence(timeout: 5))
+ }
+ func testAutoReadOnline() { checkAutoRead("scroll") }
+ func testAutoReadTXT() { checkAutoRead("txt") }
+ func testAutoReadNative() { checkAutoRead("native") }
+ func testAutoReadReadium() { checkAutoRead("readium") }
+ func checkAutoRead(_ engine: String) {
+  let app = openPassageReader(engine, curl: engine == "readium", autoRead: true)
+  defer { app.terminate() }
+  let paged = engine == "native" || engine == "readium"
+  let position = app.buttons["reader-position-label"].firstMatch
+  let text = app.scrollViews.staticTexts.firstMatch
+  sleep(2)
+  let before = paged ? position.label : String(describing: text.frame)
+  readerAction(app, "自动阅读").tap()
+  let start = app.buttons["开始自动阅读"].firstMatch
+  XCTAssertTrue(start.waitForExistence(timeout: 5))
+  let shot = XCTAttachment(screenshot: app.screenshot()); shot.lifetime = .keepAlways; add(shot)
+  start.tap()
+  XCTAssertTrue(app.buttons["暂停自动阅读"].waitForExistence(timeout: 5))
+  let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+   if engine == "readium" {
+    let turns = app.staticTexts["readium-validation-curl-counts"].label.split(separator:",").dropFirst().first
+    return (turns.flatMap { Int($0) } ?? 0) > 0
+   }
+   return (paged ? position.label : String(describing: text.frame)) != before
+  }, object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[changed], timeout:10),.completed, before)
+  if engine == "txt" {
+   let second = app.scrollViews.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "第二章")).firstMatch
+   XCTAssertTrue(second.waitForExistence(timeout:25))
+  }
+  if engine == "scroll" {
+   XCUIDevice.shared.press(.home)
+   sleep(1)
+   app.activate()
+  } else {
+   app.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5)).tap()
+  }
+  let resume = app.buttons["继续自动阅读"].firstMatch
+  XCTAssertTrue(resume.waitForExistence(timeout:5)); resume.tap()
+  let pause = app.buttons["暂停自动阅读"].firstMatch
+  XCTAssertTrue(pause.waitForExistence(timeout:5)); pause.tap()
+  app.buttons["结束自动阅读"].firstMatch.tap()
+  XCTAssertFalse(resume.exists)
  }
  func testOnlineReadiumCurlChapterReverse() {
   let app = openPassageReader("readium", curl: true, curlFault: "-architectureCurlCompare")

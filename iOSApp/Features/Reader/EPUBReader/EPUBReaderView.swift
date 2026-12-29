@@ -34,6 +34,7 @@ struct EPUBReaderView: View {
 private struct EPUBReaderViewContent: View {
     @ObservedObject private var settings: ReaderSettings
     @ObservedObject private var backgrounds: ReaderBackgroundStore
+    @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var model: EPUBReaderModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.readerCloseAction) private var readerCloseAction
@@ -231,6 +232,9 @@ private struct EPUBReaderViewContent: View {
                                                        title: bookURL?.deletingPathExtension().lastPathComponent ?? "样例书", kind: .epub),
                           ready: model.status == .ready,
                           session: model.readingSession.coordinator)
+        .environmentObject(autoRead)
+        .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: false,
+            blocked: !keyboardEnabled, step: autoTurn))
         .pageKeyboardActions(enabled: keyboardEnabled, keyboardActions)
         .modifier(ReaderRecapPresentation(store: settings.recaps, source: model.localRecapSource,
             active: model.status == .ready && !model.isLayingOut && !speech.isActive
@@ -332,61 +336,25 @@ private struct EPUBReaderViewContent: View {
     // MARK: 顶部工具栏（覆盖层，显隐不改视口）
 
     private var topBar: some View {
-        // 布局与材质由共用骨架提供；菜单内容与显隐（不淡出，直接禁用）保持本引擎行为。
         ReaderTopBarShell(
             bookTitle: model.source?.bookTitle ?? "阅读器",
             chapterTitle: currentChapterTitle,
-            titleTrailer: { EmptyView() },
-            menu: {
-                if let action = textBook?.adjustTXTChapters {
-                    Button {
-                        speech.stop()
-                        action()
-                    } label: {
-                        Label("TXT分章调整", systemImage: "text.alignleft")
-                    }
-                    .accessibilityLabel("TXT分章调整")
-                }
-                if let accessory { accessory }
-                if let context = libraryReaderContext {
-                    LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
-                }
-                Button { bookQuestion = model.questionSource(cached: textBook?.searchChapterText) } label: {
-                    Label("书内问答", systemImage: "text.bubble")
-                }.disabled(model.status != .ready || model.currentPageRange == nil)
-                if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
-                Button {
-                    bookmarksTab = .search; isShowingBookmarks = true
-                } label: {
-                    Label("书内搜索", systemImage: "magnifyingglass")
-                }
-                .accessibilityLabel("书内搜索")
-                if model.bookmarkKey != nil {
-                    Button {
-                        tocTab = .annotations
-                        isShowingTOC = true
-                    } label: {
-                        Label("摘录与笔记", systemImage: "highlighter")
-                    }
-                    .accessibilityLabel("摘录与笔记")
-                }
-                if model.imageLibrary.isAvailable {
-                    Button {
-                        tocTab = .images
-                        isShowingTOC = true
-                    } label: {
-                        Label("插图画廊", systemImage: "photo.on.rectangle.angled")
-                    }
-                    .accessibilityLabel("插图画廊")
-                }
-                ReaderHistoryActions(backCount: model.jumpHistory.backCount, canForward: model.jumpHistory.canForward) { direction in
-                    tocReturnID = nil
-                    model.returnToReading(direction)
-                }
-            }
+            search: { bookmarksTab = .search; isShowingBookmarks = true },
+            titleTrailer: { EmptyView() }
         )
         .opacity(showChrome ? 1 : 0)
         .disabled(!showChrome)
+    }
+
+    private func autoTurn(_ distance: CGFloat) -> ReaderAutoSession.Step {
+        guard model.status == .ready, !model.isAnimating, !model.isLayingOut else { return .waiting }
+        if model.canTurn(forward: true) {
+            return autoRead.turnNative?() == true ? .moved : .waiting
+        }
+        let chapter = model.location.spineIndex
+        guard chapter == model.chapterCount - 1, model.pageBook?.isChapterComplete(chapter) == true else { return .waiting }
+        model.blockedTurn(forward: true)
+        return .finished
     }
 
     private var keyboardEnabled: Bool {
@@ -400,8 +368,8 @@ private struct EPUBReaderViewContent: View {
             close: { if let readerCloseAction { readerCloseAction() } else { dismiss() } })
         if model.status == .ready {
             actions += PageKeyAction.pages(
-                previous: { speech.suspendFollow(true); model.commitTurn(forward: false) },
-                next: { speech.suspendFollow(true); model.commitTurn(forward: true) },
+                previous: { autoRead.pause(); speech.suspendFollow(true); model.commitTurn(forward: false) },
+                next: { autoRead.pause(); speech.suspendFollow(true); model.commitTurn(forward: true) },
                 isRightToLeft: model.isCurrentChapterRightToLeft
             )
             let currentChapter = model.currentPageRange?.chapter ?? 0
@@ -409,8 +377,8 @@ private struct EPUBReaderViewContent: View {
                 bookmarks: { tocTab = .bookmarks; isShowingTOC = true },
                 annotations: model.bookmarkKey != nil ? { tocTab = .annotations; isShowingTOC = true } : nil,
                 speech: { isShowingSpeech = true },
-                previousChapter: model.chapterCount > 1 ? { speech.suspendFollow(true); model.jump(toChapter: max(0, currentChapter - 1), progression: 0) } : nil,
-                nextChapter: model.chapterCount > 1 ? { speech.suspendFollow(true); model.jump(toChapter: min(model.chapterCount - 1, currentChapter + 1), progression: 0) } : nil,
+                previousChapter: model.chapterCount > 1 ? { autoRead.pause(); speech.suspendFollow(true); model.jump(toChapter: max(0, currentChapter - 1), progression: 0) } : nil,
+                nextChapter: model.chapterCount > 1 ? { autoRead.pause(); speech.suspendFollow(true); model.jump(toChapter: min(model.chapterCount - 1, currentChapter + 1), progression: 0) } : nil,
                 decreaseFontSize: { settings.adjustFontSize(by: -1) },
                 increaseFontSize: { settings.adjustFontSize(by: 1) }
             )
@@ -427,6 +395,47 @@ private struct EPUBReaderViewContent: View {
     }
 
     // MARK: 底部状态栏（页码 + 进度条）
+
+    private var shortcutActions: [ReaderShortcut: () -> Void] {
+        var items: [ReaderShortcut: () -> Void] = [
+            .contents: { tocTab = .contents; isShowingTOC = true },
+            .bookmarks: { tocTab = .bookmarks; isShowingTOC = true },
+            .speech: { isShowingSpeech = true },
+            .settings: { draftStyle = model.style; isShowingStyle = true },
+            .autoRead: { autoRead.pause(); autoRead.showingOptions = true }
+        ]
+        if model.currentPageRange != nil {
+            items[.question] = { bookQuestion = model.questionSource(cached: textBook?.searchChapterText) }
+        }
+        if model.bookmarkKey != nil {
+            items[.notes] = { tocTab = .annotations; isShowingTOC = true }
+        }
+        if model.imageLibrary.isAvailable {
+            items[.images] = { tocTab = .images; isShowingTOC = true }
+        }
+        return items
+    }
+
+    @ViewBuilder private var extraReaderMenu: some View {
+        if let action = textBook?.adjustTXTChapters {
+            Button {
+                speech.stop()
+                action()
+            } label: {
+                Label("TXT分章调整", systemImage: "text.alignleft")
+            }
+            .accessibilityLabel("TXT分章调整")
+        }
+        if let accessory { accessory }
+        if let context = libraryReaderContext {
+            LibraryReaderMenuItems(showCompletionCard: context.session.showCompletionCard)
+        }
+        if model.localRecapSource != nil { ReaderRecapMenu(store: settings.recaps) }
+        ReaderHistoryActions(backCount: model.jumpHistory.backCount, canForward: model.jumpHistory.canForward) { direction in
+            tocReturnID = nil
+            model.returnToReading(direction)
+        }
+    }
 
     private var bottomBar: some View {
         ReaderBottomBarShell(
@@ -447,10 +456,7 @@ private struct EPUBReaderViewContent: View {
                 positionAndScrub
                 chapterButton(index + 1, forward: true)
             }
-            ReaderActionBar(contents: { tocTab = .contents; isShowingTOC = true },
-                bookmarks: { tocTab = .bookmarks; isShowingTOC = true },
-                speech: { isShowingSpeech = true },
-                settings: { draftStyle = model.style; isShowingStyle = true })
+            ReaderActionBar(actions: shortcutActions) { extraReaderMenu }
                 .disabled(model.status != .ready)
         }
     }

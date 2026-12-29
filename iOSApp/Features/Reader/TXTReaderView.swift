@@ -61,6 +61,7 @@ struct DownloadedWebNovelTXTReader: View {
     /// 目录字数的来源（已解析的书），打开目录时才统计。
     @State private var parsedBook: TXTParsedBook?
     @State private var tocWordCounts: ReaderTOCWordCounts?
+    @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var speech = SpeechPlaybackController()
     @StateObject private var txtSession = TXTReadingSession()
     @State private var isShowingSpeech = false
@@ -190,6 +191,8 @@ struct DownloadedWebNovelTXTReader: View {
                 .id(adjustmentRevision)
         } else {
             scrollReader
+                .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: true,
+                    blocked: isShowingSearch || isShowingSpeech || isShowingKeyboardSettings || isShowingContents || isShowingAdjustment, step: autoScroll))
                 .modifier(ReaderRecapPresentation(store: settings.recaps,
                     source: parsedBook.map {
                         .txt($0, title: title, chapter: chapterIndex,
@@ -227,6 +230,53 @@ struct DownloadedWebNovelTXTReader: View {
             if let preferenceID { settings.deactivateBook(preferenceID) }
             ReaderKeepScreenOn.deactivate()
         }
+    }
+
+    private func autoScroll(_ distance: CGFloat) -> ReaderAutoSession.Step {
+        autoRead.advanceScroll(distance, chapter: chapterIndex, ready: bodyChunksChapterIndex == chapterIndex) {
+            if ProcessInfo.processInfo.systemUptime - lastManualScroll > 1 { lastManualScroll = ProcessInfo.processInfo.systemUptime }
+        } atBottom: {
+            let last = isAtLastTXTChapter
+            goToNextChapter()
+            return !last
+        }
+    }
+
+    private var shortcutActions: [ReaderShortcut: () -> Void] {
+        [
+            .contents: { tocTab = .contents; isShowingContents = true },
+            .bookmarks: { tocTab = .bookmarks; isShowingContents = true },
+            .speech: { isShowingSpeech = true },
+            .settings: { isShowingKeyboardSettings = true },
+            .autoRead: { autoRead.pause(); autoRead.showingOptions = true },
+            .notes: { tocTab = .annotations; isShowingContents = true },
+            .question: { openBookQuestion() }
+        ]
+    }
+
+    @ViewBuilder private var extraReaderMenu: some View {
+        Button {
+            speech.stop()
+            isShowingAdjustment = true
+        } label: {
+            Label("TXT分章调整", systemImage: "text.alignleft")
+        }
+        .accessibilityLabel("TXT分章调整")
+        if let context = libraryReaderContext {
+            LibraryReaderMenuItems(showCompletionCard: context.session.showCompletionCard)
+        }
+        Button {
+            let chunk = visibleAnchor.flatMap { Int($0.dropFirst("text-chunk-".count)) } ?? 0
+            if let chapters, chapters.indices.contains(chapterIndex), bodyChunks.indices.contains(chunk) {
+                let ranges = ReaderTextRanges.sourceRanges(of: bodyChunks, in: settings.projection.apply(chapters[chapterIndex].body))
+                selectPassage(ranges[chunk]?.lowerBound ?? 0)
+            }
+        } label: { Label("选段标注", systemImage: "highlighter") }
+        ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
+            tocReturnID = nil
+            returnToReading(direction)
+        }
+        ReaderRecapMenu(store: settings.recaps)
     }
 
     private var scrollReader: some View {
@@ -276,7 +326,7 @@ struct DownloadedWebNovelTXTReader: View {
                         .padding(.top, 20)
                         .padding(.bottom, 36)
                         .background(GeometryReader { geometry in
-                            Color.clear.preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
+                            ReaderAutoScrollProbe(session: autoRead).allowsHitTesting(false).preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
                         })
                     }
                     .environment(\.scrollPassageMarks, ScrollPassageMarks(marks: resolvedMarks, select: selectPassage))
@@ -294,9 +344,7 @@ struct DownloadedWebNovelTXTReader: View {
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        ReaderActionBar(contents: { tocTab = .contents; isShowingContents = true },
-                            bookmarks: { tocTab = .bookmarks; isShowingContents = true },
-                            speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
+                        ReaderActionBar(actions: shortcutActions) { extraReaderMenu }
                             .padding(.vertical, 4).background(.regularMaterial)
                     }
                     .background(endFrame(.viewport))
@@ -330,14 +378,14 @@ struct DownloadedWebNovelTXTReader: View {
                         && !isShowingAdjustment && !isShowingKeyboardSettings,
                         readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { tocTab = .contents; isShowingContents = true },
                             settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
-                        + PageKeyAction.scrollPages(onManualScroll: { speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
-                        + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in goToPreviousChapter() }),
-                           .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in goToNextChapter() })]
+                        + PageKeyAction.scrollPages(onManualScroll: { autoRead.pause(); speech.suspendFollow(true); lastManualScroll = ProcessInfo.processInfo.systemUptime })
+                        + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in autoRead.pause(); goToPreviousChapter() }),
+                           .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in autoRead.pause(); goToNextChapter() })]
                         + readerExtendedKeyboardActions(
                             bookmarks: { tocTab = .bookmarks; isShowingContents = true },
                             speech: { isShowingSpeech = true },
-                            previousChapter: { goToPreviousChapter() },
-                            nextChapter: { goToNextChapter() },
+                            previousChapter: { autoRead.pause(); goToPreviousChapter() },
+                            nextChapter: { autoRead.pause(); goToNextChapter() },
                             decreaseFontSize: { settings.adjustFontSize(by: -1) },
                             increaseFontSize: { settings.adjustFontSize(by: 1) }
                         ))
@@ -424,56 +472,11 @@ struct DownloadedWebNovelTXTReader: View {
                         }
                     })
         .toolbar {
-            // 与分页阅读器一致：顶栏同时显示书名与当前章节。
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    if let chapterTitle = chapters?[chapterIndex].title, !chapterTitle.isEmpty {
-                        Text(chapterTitle)
-                            .font(NoveliaStyle.fontMicro)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+                ReaderBookTitle(title: title, chapter: chapters.flatMap { $0.indices.contains(chapterIndex) ? $0[chapterIndex].title : nil } ?? "") { EmptyView() }
             }
             ToolbarItem(placement: .compatTopBarTrailing) {
-                Menu {
-                Button {
-                    speech.stop()
-                    isShowingAdjustment = true
-                } label: {
-                    Label("TXT分章调整", systemImage: "text.alignleft")
-                }
-                .accessibilityLabel("TXT分章调整")
-                if let context = libraryReaderContext {
-                    LibraryReaderMenuItems(book: context.book, showCompletionCard: context.session.showCompletionCard)
-                }
-                Button {
-                    searchTab = .search; isShowingSearch = true
-                } label: {
-                    Label("书内搜索", systemImage: "magnifyingglass")
-                }
-                .accessibilityLabel("书内搜索")
-                Button {
-                    let chunk = visibleAnchor.flatMap { Int($0.dropFirst("text-chunk-".count)) } ?? 0
-                    if let chapters, chapters.indices.contains(chapterIndex), bodyChunks.indices.contains(chunk) {
-                        let ranges = ReaderTextRanges.sourceRanges(of: bodyChunks, in: settings.projection.apply(chapters[chapterIndex].body))
-                        selectPassage(ranges[chunk]?.lowerBound ?? 0)
-                    }
-                } label: { Label("选段标注", systemImage: "highlighter") }
-                Button { tocTab = .annotations; isShowingContents = true } label: {
-                    Label("摘录与笔记", systemImage: "note.text")
-                }
-                Button { openBookQuestion() } label: { Label("书内问答", systemImage: "text.bubble") }
-                ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
-                    tocReturnID = nil
-                    returnToReading(direction)
-                }
-                ReaderRecapMenu(store: settings.recaps)
-                } label: { Image(systemName: "ellipsis.circle") }
-                .accessibilityLabel("阅读菜单")
+                ReaderSearchButton { searchTab = .search; isShowingSearch = true }
             }
         }
         .onReceive(settings.annotations.objectWillChange) { _ in marksRevision &+= 1 }

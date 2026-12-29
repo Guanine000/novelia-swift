@@ -198,14 +198,13 @@ private struct ReaderBarAppearance: ViewModifier {
     }
 }
 
-/// 两个分页引擎共用的阅读页顶栏骨架：返回、双行标题与「阅读菜单」容器。
-/// 菜单内容与显隐策略因引擎而异，由调用方传入；这里只统一布局、材质与无障碍。
-struct ReaderTopBarShell<MenuContent: View, TitleTrailer: View>: View {
+/// 两个分页引擎共用的返回、书籍信息与书内搜索入口。
+struct ReaderTopBarShell<TitleTrailer: View>: View {
     @Environment(\.dismiss) private var dismiss
     let bookTitle: String
     let chapterTitle: String
+    let search: () -> Void
     @ViewBuilder var titleTrailer: TitleTrailer
-    @ViewBuilder var menu: MenuContent
 
     var body: some View {
         HStack(spacing: 12) {
@@ -219,27 +218,9 @@ struct ReaderTopBarShell<MenuContent: View, TitleTrailer: View>: View {
             }
             .accessibilityLabel("返回")
             .hoverEffect(.highlight)
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(bookTitle)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    titleTrailer
-                }
-                if !chapterTitle.isEmpty {
-                    Text(chapterTitle)
-                        .font(NoveliaStyle.fontMicro)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            Menu { menu } label: {
-                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("阅读菜单")
-            .hoverEffect(.highlight)
+            ReaderBookTitle(title: bookTitle, chapter: chapterTitle) { titleTrailer }
+                .frame(maxWidth: .infinity)
+            ReaderSearchButton(inNavigationBar: false, search: search)
         }
         .foregroundStyle(.primary)
         .padding(.horizontal, 10)
@@ -2437,33 +2418,318 @@ struct ReaderTOCReturnButton: View {
 }
 
 
-/// 与键盘入口共用同一组动作。分页时整个底栏覆盖在正文上，显隐不触发重排。
-struct ReaderActionBar: View {
-    let contents: () -> Void
-    let bookmarks: () -> Void
-    let speech: () -> Void
-    let settings: () -> Void
+private extension ReaderShortcut {
+    var title: String {
+        switch self {
+        case .contents: return "目录"
+        case .bookmarks: return "书签"
+        case .speech: return "朗读"
+        case .settings: return "设置"
+        case .autoRead: return "自动阅读"
+        case .notes: return "摘录"
+        case .question: return "书内问答"
+        case .characters: return "人物关系"
+        case .timeline: return "时间线"
+        case .images: return "插图"
+        }
+    }
+    var fullTitle: String {
+        switch self {
+        case .notes: return "摘录与笔记"
+        case .images: return "插图画廊"
+        case .timeline: return "章节摘要与时间线"
+        case .characters: return "人物关系图谱"
+        default: return title
+        }
+    }
+    var icon: String {
+        switch self {
+        case .contents: return "list.bullet"
+        case .bookmarks: return "bookmark"
+        case .speech: return "speaker.wave.2"
+        case .settings: return "slider.horizontal.3"
+        case .autoRead: return "play.circle"
+        case .notes: return "note.text"
+        case .question: return "text.bubble"
+        case .characters: return "person.2"
+        case .timeline: return "clock.arrow.circlepath"
+        case .images: return "photo.on.rectangle.angled"
+        }
+    }
+}
+
+private struct ReaderToolLabel: View {
+    let title: String
+    let icon: String
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 19)).frame(height: 22)
+            Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+/// 在线作品直接沿用阅读器当前的详情快照，不为打开信息面板再次请求正文。
+private struct ReaderOnlineNovelKey: EnvironmentKey { static let defaultValue: Novel? = nil }
+extension EnvironmentValues {
+    var readerOnlineNovel: Novel? {
+        get { self[ReaderOnlineNovelKey.self] }
+        set { self[ReaderOnlineNovelKey.self] = newValue }
+    }
+}
+
+struct ReaderBookTitle<Badge: View>: View {
+    let title: String
+    let chapter: String
+    @ViewBuilder var badge: Badge
+    @Environment(\.readerOnlineNovel) private var novel
+    @Environment(\.libraryReaderContext) private var library
+    @State private var showingInfo = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            item("目录", "list.bullet", contents)
-            item("书签", "bookmark", bookmarks)
-            item("朗读", "speaker.wave.2", speech)
-            item("设置", "slider.horizontal.3", settings)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func item(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 19)).frame(height: 22)
-                Text(title).font(.caption)
+        Button { showingInfo = true } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    badge
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if !chapter.isEmpty {
+                    Text(chapter).font(NoveliaStyle.fontMicro).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
+        .buttonStyle(.plain)
+        .accessibilityLabel("书籍信息，\(title)")
+        .accessibilityValue(chapter)
+        .accessibilityIdentifier("reader-book-info")
+        .compatSheet(isPresented: $showingInfo) {
+            if let library {
+                LibraryBookDetailView(book: library.book, readerChapter: chapter)
+            } else {
+                ReaderBookInfoSheet(title: title, chapter: chapter, novel: novel)
+                    .compatPresentationDetents(.height(570), .large)
+            }
+        }
+    }
+}
+
+private struct ReaderBookInfoSheet: View {
+    let title: String
+    let chapter: String
+    let novel: Novel?
+    @Environment(\.dismiss) private var dismiss
+    @State private var expanded = false
+
+    var body: some View {
+        CompatNavigationStack {
+            List {
+                Section {
+                    HStack(alignment: .center, spacing: 16) {
+                        if let novel { BookCover(novel: novel, width: 82, height: 112) }
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(title).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                            if let novel {
+                                if !novel.author.isEmpty { Text(novel.author).foregroundStyle(.secondary) }
+                                Text("共 \(novel.chapters.count) 章").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.padding(.vertical, 6)
+                    if !chapter.isEmpty { CompatLabeledContent("当前章节", value: chapter) }
+                }
+                if let novel {
+                    Section("内容简介") {
+                        let summary = novel.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let canExpand = summary.count > 80 || summary.contains("\n")
+                        Text(summary.isEmpty ? "暂无简介" : summary)
+                            .lineSpacing(5).lineLimit(expanded || !canExpand ? nil : 5)
+                        if canExpand {
+                            Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                        }
+                    }
+                    Section {
+                        NavigationLink { NovelDetailView(novel: novel) } label: {
+                            Label("书籍主页", systemImage: "book.closed")
+                        }
+                        NavigationLink { OfflineChapterManagementView(novel: novel) } label: {
+                            Label("离线章节", systemImage: "arrow.down.circle")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("书籍信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+struct ReaderSearchButton: View {
+    var inNavigationBar = true
+    let search: () -> Void
+    var body: some View {
+        Button(action: search) {
+            // 系统导航栏自带点击边距，只有分页的自绘顶栏需要补齐点击区。
+            let icon = Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
+            if inNavigationBar { icon }
+            else { icon.frame(width: 44, height: 44).contentShape(Rectangle()) }
+        }
+        .accessibilityLabel("书内搜索")
+    }
+}
+
+private struct ReaderToolbarEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.readerShortcuts) private var saved = ""
+    @State private var draft = ReaderShortcut.defaults
+    @State private var selected = 1
+    private var adding: Bool { selected == draft.count }
+    // 顶栏弹出的 sheet 在部分系统上会丢失阅读器的 accentColor。
+    @AppStorage(SettingsKey.appThemeColor) private var theme = AppThemeColor.novelia.rawValue
+    @AppStorage(SettingsKey.appThemeCustomHex) private var customHex = "559775"
+    private var tint: Color { AppThemeColor.color(for: theme, customHex: customHex) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("取消") { dismiss() }.frame(minWidth: 44, minHeight: 44)
+                Spacer()
+                Text("自定义工具栏").font(.headline)
+                Spacer()
+                Button("完成") {
+                    saved = draft.map(\.rawValue).joined(separator: ",")
+                    dismiss()
+                }.font(.headline).frame(minWidth: 44, minHeight: 44)
+            }.padding(.horizontal, 16).padding(.top, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack { Text("底部快捷操作"); Spacer(); Text("\(draft.count) / 4") }
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        ForEach(0..<4, id: \.self) { index in
+                            let tool = index < draft.count ? draft[index] : nil
+                            Button { selected = index } label: {
+                                ReaderToolLabel(title: tool?.title ?? "添加", icon: tool?.icon ?? "plus")
+                                    .padding(.vertical, 6)
+                                    .foregroundStyle(selected == index ? tint : Color.primary)
+                                    .background(selected == index ? tint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected == index ? tint : Color.clear, lineWidth: 1.5))
+                            }
+                            .accessibilityLabel(tool?.title ?? "添加")
+                            .accessibilityIdentifier("reader-slot-\(index)")
+                            .accessibilityAddTraits(selected == index ? .isSelected : [])
+                        }
+                    }.padding(5).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                    HStack(spacing: 8) {
+                        moveButton("左移", "arrow.left", disabled: adding || selected == 0) {
+                            draft.swapAt(selected, selected - 1); selected -= 1
+                        }
+                        moveButton("右移", "arrow.right", disabled: selected >= draft.count - 1) {
+                            draft.swapAt(selected, selected + 1); selected += 1
+                        }
+                        moveButton("移除", "minus", disabled: draft.count == 3) {
+                            draft.remove(at: selected); selected = min(selected, draft.count - 1)
+                        }
+                    }
+                    Text(adding ? "添加到工具栏" : "将「\(draft[selected].title)」替换为")
+                        .font(.subheadline).foregroundStyle(.secondary).padding(.top, 6)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                        ForEach(ReaderShortcut.allCases.filter { !draft.contains($0) }, id: \.self) { item in
+                            Button {
+                                if adding { draft.append(item) } else { draft[selected] = item }
+                            } label: {
+                                ReaderToolLabel(title: item.title, icon: item.icon).padding(.vertical, 5)
+                                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            }.accessibilityLabel(item.title).accessibilityIdentifier("reader-add-" + item.rawValue)
+                        }
+                    }
+                    Text("其余操作收进「更多」。当前书籍不支持的快捷操作会保留位置并置灰。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button { draft = ReaderShortcut.defaults; selected = 1 } label: {
+                        Label("恢复默认", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity, minHeight: 44)
+                    }.foregroundStyle(tint)
+                }.buttonStyle(.plain).padding(16)
+            }
+        }
+        .tint(tint)
+        .onAppear { draft = ReaderShortcut.layout(saved) }
+        .compatPresentationDetents(.height(510), .large)
+    }
+
+    private func moveButton(_ name: String, _ icon: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(name, systemImage: icon).font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        }.disabled(disabled).accessibilityLabel(name)
+    }
+}
+
+/// 各阅读器提供已有动作与专属菜单，底栏只负责分配位置，不创建新的阅读状态。
+struct ReaderActionBar<Extra: View>: View {
+    @AppStorage(SettingsKey.readerShortcuts) private var saved = ""
+    @Environment(\.timelineAction) private var timeline
+    @Environment(\.readerGraphAction) private var graph
+    @State private var editing = false
+    @State private var unavailable: ReaderShortcut?
+    let actions: [ReaderShortcut: () -> Void]
+    @ViewBuilder var extra: Extra
+
+    private func action(_ item: ReaderShortcut) -> (() -> Void)? {
+        switch item {
+        case .timeline: return timeline
+        case .characters: return graph
+        default: return actions[item]
+        }
+    }
+
+    var body: some View {
+        let layout = ReaderShortcut.layout(saved)
+        HStack(spacing: 0) {
+            ForEach(layout, id: \.self) { item in
+                let perform = action(item)
+                Button {
+                    if let perform { perform() } else { unavailable = item }
+                } label: {
+                    ReaderToolLabel(title: item.title, icon: item.icon).opacity(perform == nil ? 0.4 : 1)
+                }
+                .accessibilityLabel(item.fullTitle)
+                .accessibilityHint(perform == nil ? "当前不可用，点按查看原因" : "")
+            }
+            Menu {
+                ForEach(ReaderShortcut.allCases.filter { !layout.contains($0) }, id: \.self) { item in
+                    if let perform = action(item) {
+                        Button(action: perform) { Label(item.fullTitle, systemImage: item.icon) }
+                    }
+                }
+                Divider()
+                extra
+                Divider()
+                Button { editing = true } label: { Label("自定义工具栏", systemImage: "square.and.pencil") }
+            } label: {
+                ReaderToolLabel(title: "更多", icon: "ellipsis.circle")
+            }
+            .accessibilityLabel("更多")
+            .accessibilityIdentifier("阅读菜单")
+        }
+        .buttonStyle(.plain)
+        .compatSheet(isPresented: $editing) { ReaderToolbarEditor() }
+        .alert(item: $unavailable) { item in
+            Alert(title: Text(item.fullTitle), message: Text(reason(item)), dismissButton: .default(Text("知道了")))
+        }
+    }
+
+    private func reason(_ item: ReaderShortcut) -> String {
+        switch item {
+        case .images: return "当前阅读模式没有可用的插图画廊。"
+        case .characters, .timeline: return "请从书库打开支持此功能的本地书籍。"
+        case .question: return "正文尚未准备好，请稍后再试。"
+        default: return "当前书籍暂不支持此操作。"
+        }
     }
 }
 
@@ -2473,6 +2739,7 @@ private struct ReaderExtraSettings: View {
     let localMetrics: Bool
     var supportsTextMode = true
     @State private var editing = false
+    @State private var editingToolbar = false
     @AppStorage(SettingsKey.readerKeepScreenOn) private var keepScreenOn = false
     @AppStorage(SettingsKey.readerMode) private var mode = ReaderMode.bilingual.rawValue
     @AppStorage(SettingsKey.readerBilingualOrder) private var order = ReaderBilingualOrder.originalFirst.rawValue
@@ -2503,6 +2770,15 @@ private struct ReaderExtraSettings: View {
 
     var body: some View {
         MeCardSection(title: "阅读偏好") {
+            Button { editingToolbar = true } label: {
+                MeNavigationRow(title: "自定义工具栏", subtitle: "选择常用操作和排列顺序",
+                                systemImage: "square.and.pencil", iconTint: NoveliaStyle.brandGreen)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("自定义工具栏")
+            .compatSheet(isPresented: $editingToolbar) { ReaderToolbarEditor() }
+            MeRowDivider()
+
             Button {
                 editing = true
             } label: {
@@ -2659,5 +2935,245 @@ private struct ReaderExtraSettings: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+}
+
+// MARK: - 自动阅读
+
+/// 每次打开阅读器独立持有。只记忆速度、间隔和时长，退出或切换引擎不会自行重启。
+@MainActor
+final class ReaderAutoSession: ObservableObject {
+    enum Phase { case idle, running, paused }
+    enum Step { case moved, waiting, finished }
+    @Published var showingOptions = false
+    @Published private(set) var phase: Phase = .idle
+    weak var scrollView: UIScrollView?
+    var turnNative: (() -> Bool)?
+    private var remaining: TimeInterval?
+    private var started: TimeInterval = 0
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func start(minutes: Int) {
+        remaining = minutes > 0 ? Double(minutes) * 60 : nil
+        resume()
+    }
+    func resume() {
+        bottomSince = nil
+        fraction = 0
+        holdUntil = 0
+        started = now
+        phase = .running
+    }
+    func pause() {
+        guard phase == .running else { return }
+        if let remaining { self.remaining = max(0, remaining - (now - started)) }
+        phase = .paused
+    }
+    func stop() {
+        remaining = nil
+        phase = .idle
+    }
+
+    /// 分页按完整间隔触发一次，滚动按实际经过时间计算位移。挂起期间不累积翻页请求。
+    func run(scroll: Bool, speed: Double, interval: Double, speech: SpeechPlaybackController,
+             step: @MainActor (CGFloat) -> Step) async {
+        var last = now
+        var due = last + (scroll ? 0.35 : interval)
+        var waitingSince: TimeInterval?
+        while !Task.isCancelled && phase == .running {
+            let time = now
+            if speech.isActive || UIApplication.shared.applicationState != .active { pause(); return }
+            if let remaining, time - started >= remaining { stop(); return }
+            if time >= due {
+                let delta = min(0.08, max(0, time - last))
+                switch step(CGFloat(speed * delta)) {
+                case .finished: stop(); return
+                case .waiting:
+                    if waitingSince == nil { waitingSince = time }
+                    if time - (waitingSince ?? time) >= 20 { pause(); return }
+                    due = time + 0.25
+                case .moved:
+                    waitingSince = nil
+                    due = time + (scroll ? 0 : interval)
+                }
+            }
+            last = time
+            do { try await Task.sleep(nanoseconds: scroll ? 16_666_667 : 100_000_000) }
+            catch { return }
+        }
+    }
+
+    private var fraction: CGFloat = 0
+    private var bottomSince: TimeInterval?
+    private var previousChapter: Int?
+    private var holdUntil: TimeInterval = 0
+    func advanceScroll(_ distance: CGFloat, chapter: Int, ready: Bool, onMove: () -> Void,
+                       atBottom: () -> Bool) -> Step {
+        if previousChapter != chapter {
+            previousChapter = chapter
+            bottomSince = nil
+            fraction = 0
+            holdUntil = now + 0.45
+        }
+        guard ready, now >= holdUntil, let view = scrollView, view.window != nil,
+              view.bounds.height > 0, view.contentSize.height > 0 else { return .waiting }
+        if view.isTracking || view.isDragging || view.isDecelerating { pause(); return .waiting }
+        let end = max(-view.adjustedContentInset.top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
+        let y = view.contentOffset.y
+        if y >= end - 0.5 {
+            // 给章末最后一屏留出阅读时间，也让延迟排版有机会更新内容高度。
+            if bottomSince == nil { bottomSince = now }
+            guard now - (bottomSince ?? now) >= 2 else { return .waiting }
+            bottomSince = nil
+            holdUntil = now + 0.5
+            return atBottom() ? .moved : .finished
+        }
+        bottomSince = nil
+        onMove()
+        let target = min(end, y + distance + fraction)
+        view.setContentOffset(CGPoint(x: view.contentOffset.x, y: target), animated: false)
+        // UIScrollView 按物理像素取整，累积不足一个像素的位移以支持慢速阅读。
+        fraction = max(-1, min(1, target - view.contentOffset.y))
+        return .moved
+    }
+}
+
+/// 从正文内部找到所属滚动视图，避免误滚目录、引文弹窗或其他阅读器。
+struct ReaderAutoScrollProbe: UIViewRepresentable {
+    let session: ReaderAutoSession
+    final class Probe: UIView {
+        weak var session: ReaderAutoSession?
+        override func didMoveToWindow() { super.didMoveToWindow(); bind() }
+        func bind() {
+            guard window != nil else { return }
+            var node = superview
+            while let current = node {
+                if let scroll = current as? UIScrollView { session?.scrollView = scroll; return }
+                node = current.superview
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Probe { let v = Probe(); v.session = session; return v }
+    func updateUIView(_ view: Probe, context: Context) { view.session = session; view.bind() }
+}
+
+/// 被动观察触摸起点。始终拒绝识别，保留原来的点击、选字、翻页和下拉书签手势。
+private struct ReaderAutoTouchProbe: UIViewRepresentable {
+    let session: ReaderAutoSession
+    final class Probe: UIView, UIGestureRecognizerDelegate {
+        weak var session: ReaderAutoSession?
+        private let observer = UITapGestureRecognizer()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            observer.view?.removeGestureRecognizer(observer)
+            observer.delegate = self
+            window?.addGestureRecognizer(observer)
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            session?.pause()
+            return false
+        }
+    }
+    func makeUIView(context: Context) -> Probe { let v = Probe(); v.session = session; return v }
+    func updateUIView(_ view: Probe, context: Context) {}
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.session = nil }
+}
+
+struct ReaderAutoModifier: ViewModifier {
+    @ObservedObject var session: ReaderAutoSession
+    @ObservedObject var speech: SpeechPlaybackController
+    let scroll: Bool
+    let blocked: Bool
+    let step: @MainActor (CGFloat) -> ReaderAutoSession.Step
+    @Environment(\.scenePhase) private var scene
+    @AppStorage(SettingsKey.autoReadSpeed) private var speed = 30.0
+    @AppStorage(SettingsKey.autoReadInterval) private var interval = 15.0
+    @AppStorage(SettingsKey.autoReadMinutes) private var minutes = 0
+    @State private var startAfterDismiss = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if session.phase == .running { ReaderAutoTouchProbe(session: session).allowsHitTesting(false) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if session.phase != .idle && !blocked {
+                    HStack(spacing: 0) {
+                        if session.phase == .running {
+                            Button { session.pause() } label: { Image(systemName: "pause.fill").frame(width: 44, height: 44) }
+                                .accessibilityLabel("暂停自动阅读")
+                        } else {
+                            Button { session.resume() } label: { Image(systemName: "play.fill").frame(width: 44, height: 44) }
+                                .accessibilityLabel("继续自动阅读").disabled(speech.isActive)
+                            Button { session.showingOptions = true } label: { Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44) }
+                                .accessibilityLabel("自动阅读设置")
+                            Button { session.stop() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                                .accessibilityLabel("结束自动阅读")
+                        }
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                    .padding(.trailing, 16).padding(.bottom, 78)
+                }
+            }
+            .compatSheet(isPresented: $session.showingOptions, onDismiss: {
+                defer { startAfterDismiss = false }
+                guard startAfterDismiss, !blocked, scene == .active, !speech.isActive else { return }
+                session.start(minutes: minutes)
+            }) { options }
+            .task(id: session.phase) {
+                guard session.phase == .running else { return }
+                await session.run(scroll: scroll, speed: speed, interval: interval, speech: speech, step: step)
+            }
+            .onValueChange(of: blocked || speech.isActive || scene != .active) { _, inactive in
+                if inactive { startAfterDismiss = false; session.pause() }
+            }
+            .onDisappear { startAfterDismiss = false; session.stop() }
+    }
+
+    private var options: some View {
+        ScrollView { optionsContent.padding(22) }
+            .tint(NoveliaStyle.brandGreen)
+            .compatPresentationDetents(.height(360), .large)
+    }
+
+    private var optionsContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("自动阅读").font(.title2.bold())
+                Spacer()
+                Button { session.showingOptions = false } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                }.accessibilityLabel("关闭")
+            }
+            HStack {
+                Label(scroll ? "滚动速度" : "翻页间隔", systemImage: scroll ? "scroll" : "timer")
+                Spacer()
+                Text(scroll ? "每秒 \(Int(speed)) 点" : "每页 \(Int(interval)) 秒").monospacedDigit()
+            }
+            if scroll {
+                Slider(value: $speed, in: 5...120, step: 5).accessibilityLabel("滚动速度")
+            } else {
+                Slider(value: $interval, in: 3...90, step: 1).accessibilityLabel("翻页间隔")
+            }
+            HStack {
+                Label("定时停止", systemImage: "moon.zzz")
+                Spacer()
+                Picker("定时停止", selection: $minutes) {
+                    Text("不限时").tag(0)
+                    ForEach([5, 10, 15, 30, 45, 60, 90], id: \.self) { Text("\($0) 分钟").tag($0) }
+                }.labelsHidden().pickerStyle(.menu)
+            }
+            Text(speech.isActive ? "请先结束朗读，再开始自动阅读。" : "自动衔接下一章。触摸屏幕或切到后台会暂停，点播放按钮继续。")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button {
+                startAfterDismiss = true
+                session.showingOptions = false
+            } label: {
+                Label("开始自动阅读", systemImage: "play.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+            }.buttonStyle(.borderedProminent).disabled(speech.isActive)
+        }
     }
 }

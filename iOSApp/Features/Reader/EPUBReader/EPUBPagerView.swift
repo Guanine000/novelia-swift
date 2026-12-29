@@ -98,6 +98,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
     var paperColor: UIColor = .systemBackground
     var paperBackground: UIImage?
     var images: PageImages
+    @EnvironmentObject private var autoRead: ReaderAutoSession
 
     func makeUIViewController(context: Context) -> EPUBPagerContainer {
         let container = EPUBPagerContainer()
@@ -108,6 +109,7 @@ struct EPUBPagerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ container: EPUBPagerContainer, context: Context) {
         let view = container.interaction
+        autoRead.turnNative = { [weak view] in view?.autoTurn() ?? false }
         view.canTurnProvider = canTurn
         view.commitHandler = onCommit
         view.animatingChangeHandler = onAnimatingChange
@@ -636,6 +638,13 @@ final class EPUBPagerUIView: UIView, UIGestureRecognizerDelegate {
 
     /// 吸附到目标页：动画只移动 strip，结束后回调宿主提交新页（宿主用同一 PageID 的
     /// 缓存位图刷新，strip 归零后视觉不变）。
+    // 复用交互翻页的动画与提交回调，不在动画开始前提前写入阅读位置。
+    func autoTurn() -> Bool {
+        guard window != nil, !isAnimating, selectionBounds.isEmpty, canTurnProvider?(true) == true else { return false }
+        completeTurn(forward: true)
+        return true
+    }
+
     private func completeTurn(forward: Bool, touchYRatio: CGFloat = 0.80) {
         if let curlTurnHandler { curlTurnHandler(forward, touchYRatio); return }
         let width = max(bounds.width, pageSize.width)

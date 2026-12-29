@@ -16,6 +16,7 @@ struct CharacterSeriesView: View {
     var initialQuery = ""
     /// 浏览入口：隐藏卷序、生成、校准等列表操作，人物详情仍可编辑已有资料。
     var readOnly = false
+    var openGraph = false
     @EnvironmentObject private var settings: ReaderSettings
     @EnvironmentObject private var library: LibraryStateStore
     @State private var order = [String]()
@@ -98,7 +99,38 @@ struct CharacterSeriesView: View {
     private var remainingChapters: Int { selectedBooks.reduce(0) { $0 + max(0, (boundaries[$1] ?? 0) - processed($1)) } }
     private var hasHistory: Bool { selectedBooks.contains { processed($0) > 0 } }
 
+    private var graph: some View {
+        CharacterGraphView(scope: .init(work: workID, volumes: order, currentBook: currentBook,
+            currentChapter: boundaries[currentBook] ?? 0, identities: identities, readBoundaries: boundaries),
+            books: books, store: store, world: settings.worldview)
+    }
+
     var body: some View {
+        // 快捷入口直接展示图谱，和人物卡列表共用卷序校验及已读范围，避免弹窗出现时再推入第二层。
+        Group {
+            if !openGraph {
+                cardsList
+            } else if !ready || graphLoadID != loadID || currentBook.isEmpty {
+                ProgressView("正在读取人物关系…")
+            } else if order.count == 1 || store.order(work: workID) == order {
+                graph
+            } else {
+                Text("请先在更新人物卡中确认卷序，再查看人物关系图谱。").padding()
+            }
+        }
+        .onAppear {
+            guard order.isEmpty else { return }
+            let saved = store.order(work: workID).filter { key in books.contains { $0.key == key } }
+            let remaining = books.filter { !saved.contains($0.key) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.key)
+            order = saved + remaining; query = initialQuery
+            currentBook = order.contains(initialBook ?? "") ? initialBook! : order.first ?? ""
+        }
+        // 进人物卡详情会让本页"消失"、返回时又会重跑 .task：这两处都不能顺手取消生成，
+        // 否则点开一张卡就会把正在跑的扫描掐掉。只有显式暂停、改配置或换范围才取消。
+        .task(id: loadID) { if generation == nil || !ready { await loadScope(cancelGeneration: false) } }
+    }
+
+    private var cardsList: some View {
         List {
             if !readOnly, progress != nil || message != nil || !aiLog.isEmpty {
                 Section {
@@ -151,9 +183,7 @@ struct CharacterSeriesView: View {
                 Section {
                     if order.count == 1 || store.order(work: workID) == order {
                         NavigationLink {
-                            CharacterGraphView(scope: .init(work: workID, volumes: order, currentBook: currentBook,
-                                currentChapter: boundaries[currentBook] ?? 0, identities: identities, readBoundaries: boundaries),
-                                books: books, store: store, world: settings.worldview)
+                            graph
                         } label: {
                             Label("人物关系图谱", systemImage: "point.3.connected.trianglepath.dotted")
                         }.accessibilityIdentifier("character-graph")
@@ -403,16 +433,6 @@ struct CharacterSeriesView: View {
         } message: {
             Text("将删除本作品的全部人物卡、角色图片和逐章检查点，同时清空本机的“已否决”记录——之前删掉的条目也会重新参与提取。卷序保留。之后点“生成人物卡”从第一章重新扫描，会产生新的模型费用。")
         }
-        .onAppear {
-            guard order.isEmpty else { return }
-            let saved = store.order(work: workID).filter { key in books.contains { $0.key == key } }
-            let remaining = books.filter { !saved.contains($0.key) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.key)
-            order = saved + remaining; query = initialQuery
-            currentBook = order.contains(initialBook ?? "") ? initialBook! : order.first ?? ""
-        }
-        // 进人物卡详情会让本页"消失"、返回时又会重跑 .task：这两处都不能顺手取消生成，
-        // 否则点开一张卡就会把正在跑的扫描掐掉。只有显式暂停、改配置或换范围才取消。
-        .task(id: loadID) { if generation == nil || !ready { await loadScope(cancelGeneration: false) } }
         .onValueChange(of: scanSeries) { _, _ in cancel(); message = nil }
         .onValueChange(of: ai.configuration) { _, _ in cancel(); message = nil }
         .onValueChange(of: settings.projectionRevision) { _, _ in cancel() }

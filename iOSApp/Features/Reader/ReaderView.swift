@@ -76,6 +76,7 @@ struct ReaderView: View {
     @State private var isLoadingChapter = false
     @State private var chapterError: String?
     @State private var retry = OnlineChapterRetry()
+    @StateObject private var autoRead = ReaderAutoSession()
     @StateObject private var speech = SpeechPlaybackController()
     @State private var isShowingSpeech = false
     /// 章节目录与书签统一为半屏纸面抽屉，便于边看正文边跳章。
@@ -233,6 +234,8 @@ struct ReaderView: View {
             )
         } else {
             scrollReader
+                .modifier(ReaderAutoModifier(session: autoRead, speech: speech, scroll: true,
+                    blocked: isShowingSearch || isShowingSpeech || isShowingKeyboardSettings || isShowingChapterDirectory, step: autoScroll))
                 .trackReadingTime(ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online),
                                   ready: !chapter.originalText.isEmpty,
                                   session: onlineSession.coordinator)
@@ -246,6 +249,7 @@ struct ReaderView: View {
             }
         }
         .environment(\.speechBookRoute, .online(novel))
+        .environment(\.readerOnlineNovel, novel)
         .onAppear {
             settings.activateBook("online:" + novel.id)
             ReaderKeepScreenOn.activate()
@@ -272,6 +276,39 @@ struct ReaderView: View {
         .onValueChange(of: settings.projectionRevision) { _, _ in speech.stop() }
     }
 
+    private func autoScroll(_ distance: CGFloat) -> ReaderAutoSession.Step {
+        if chapterError != nil && chapter.originalText.isEmpty { autoRead.pause(); return .waiting }
+        return autoRead.advanceScroll(distance, chapter: chapterIndex, ready: !isLoadingChapter && !chapter.originalText.isEmpty) {
+            if manualScrollKey != scrollKey { beginManualScroll() }
+        } atBottom: {
+            guard chapterIndex + 1 < novel.chapters.count else { return false }
+            changeChapter(by: 1)
+            return true
+        }
+    }
+
+    private var shortcutActions: [ReaderShortcut: () -> Void] {
+        [
+            .contents: { drawerTab = .contents; isShowingChapterDirectory = true },
+            .bookmarks: { drawerTab = .bookmarks; isShowingChapterDirectory = true },
+            .speech: { isShowingSpeech = true },
+            .settings: { isShowingKeyboardSettings = true },
+            .autoRead: { autoRead.pause(); autoRead.showingOptions = true },
+            .notes: { drawerTab = .annotations; isShowingChapterDirectory = true },
+            .question: { openBookQuestion() }
+        ]
+    }
+
+    @ViewBuilder private var extraReaderMenu: some View {
+        Button {
+            selectPassage(visibleAnchor.flatMap { Int($0.dropFirst("text-offset-".count)) } ?? 0)
+        } label: { Label("选段标注", systemImage: "highlighter") }
+        ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
+            tocReturnID = nil
+            returnToReading(direction)
+        }
+    }
+
     private var scrollReader: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -291,6 +328,7 @@ struct ReaderView: View {
                             .foregroundStyle(readerSecondaryText)
                     }
                     .padding(.top, 14)
+                    .id("online-reader-top")
 
                     Rectangle()
                         .fill(NoveliaStyle.brandGreen.opacity(0.28))
@@ -348,7 +386,7 @@ struct ReaderView: View {
                 .frame(maxWidth: 660)
                 .frame(maxWidth: .infinity)
                 .background(GeometryReader { geometry in
-                    Color.clear.preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
+                    ReaderAutoScrollProbe(session: autoRead).allowsHitTesting(false).preference(key: ReaderChapterTop.self, value: geometry.frame(in: .named("reader-scroll")).minY)
                 })
             }
             .coordinateSpace(name: "reader-scroll")
@@ -362,9 +400,7 @@ struct ReaderView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ReaderActionBar(contents: { drawerTab = .contents; isShowingChapterDirectory = true },
-                    bookmarks: { drawerTab = .bookmarks; isShowingChapterDirectory = true },
-                    speech: { isShowingSpeech = true }, settings: { isShowingKeyboardSettings = true })
+                ReaderActionBar(actions: shortcutActions) { extraReaderMenu }
                     .padding(.vertical, 4).background(.regularMaterial)
             }
             .background(ReaderBackgroundView(dark: appearance.isDark(system: systemColorScheme), fallback: readerBackground).ignoresSafeArea())
@@ -373,14 +409,14 @@ struct ReaderView: View {
                 && !isShowingKeyboardSettings,
                 readerKeyboardActions(search: { searchTab = .search; isShowingSearch = true }, contents: { drawerTab = .contents; isShowingChapterDirectory = true },
                     settings: { isShowingKeyboardSettings = true }, close: { if let readerCloseAction { readerCloseAction() } else { keyboardDismiss() } })
-                + PageKeyAction.scrollPages(onManualScroll: { beginManualScroll() })
-                + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in changeChapter(by: -1) }),
-                   .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in changeChapter(by: 1) })]
+                + PageKeyAction.scrollPages(onManualScroll: { autoRead.pause(); beginManualScroll() })
+                + [.init(input: UIKeyCommand.inputLeftArrow, title: "上一章", perform: { _ in autoRead.pause(); changeChapter(by: -1) }),
+                   .init(input: UIKeyCommand.inputRightArrow, title: "下一章", perform: { _ in autoRead.pause(); changeChapter(by: 1) })]
                 + readerExtendedKeyboardActions(
                     bookmarks: { drawerTab = .bookmarks; isShowingChapterDirectory = true },
                     speech: { isShowingSpeech = true },
-                    previousChapter: { changeChapter(by: -1) },
-                    nextChapter: { changeChapter(by: 1) },
+                    previousChapter: { autoRead.pause(); changeChapter(by: -1) },
+                    nextChapter: { autoRead.pause(); changeChapter(by: 1) },
                     decreaseFontSize: { settings.adjustFontSize(by: -1) },
                     increaseFontSize: { settings.adjustFontSize(by: 1) }
                 ))
@@ -435,6 +471,11 @@ struct ReaderView: View {
                     settings.recordWebPosition(id: novel.id, chapterIndex: newIndex)
                 }
                 guard returnAnchor == nil else { return }
+                // 自动跨章时正文可能还未加载，标题始终存在。
+                if autoRead.phase == .running {
+                    proxy.scrollTo("online-reader-top", anchor: .top)
+                    return
+                }
                 withAnimation(.easeInOut(duration: 0.2)) {
                     proxy.scrollTo(novel.chapters[newIndex].id, anchor: .top)
                 }
@@ -470,37 +511,7 @@ struct ReaderView: View {
                     })
         .toolbar {
                 ToolbarItem(placement: .compatTopBarTrailing) {
-                    Menu {
-                    Button {
-                        searchTab = .search; isShowingSearch = true
-                    } label: {
-                        Label("书内搜索", systemImage: "magnifyingglass")
-                    }
-                    .accessibilityLabel("书内搜索")
-                    Button {
-                        selectPassage(visibleAnchor.flatMap { Int($0.dropFirst("text-offset-".count)) } ?? 0)
-                    } label: { Label("选段标注", systemImage: "highlighter") }
-                    Button { drawerTab = .annotations; isShowingChapterDirectory = true } label: {
-                        Label("摘录与笔记", systemImage: "note.text")
-                    }
-                    Button { openBookQuestion() } label: { Label("书内问答", systemImage: "text.bubble") }
-                    ReaderHistoryActions(backCount: jumpHistory.backCount, canForward: jumpHistory.canForward) { direction in
-                        tocReturnID = nil
-                        returnToReading(direction)
-                    }
-                    NavigationLink {
-                        NovelDetailView(novel: novel)
-                    } label: {
-                        Label("书籍主页", systemImage: "book.closed")
-                    }
-                    NavigationLink {
-                        OfflineChapterManagementView(novel: novel)
-                    } label: {
-                        Label("离线章节", systemImage: "arrow.down.circle")
-                    }
-
-                    } label: { Image(systemName: "ellipsis.circle") }
-                    .accessibilityLabel("阅读菜单")
+                    ReaderSearchButton { searchTab = .search; isShowingSearch = true }
                 }
             }
             .onAppear {
@@ -587,19 +598,8 @@ struct ReaderView: View {
             jumpHistory = .init()
         }
         .toolbar {
-            // 与分页阅读器一致：顶栏同时显示书名与当前章节。
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(novel.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    if !chapter.title.isEmpty {
-                        Text(chapter.title)
-                            .font(NoveliaStyle.fontMicro)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+                ReaderBookTitle(title: novel.title, chapter: chapter.title) { EmptyView() }
             }
         }
         .navigationTitle("阅读")
@@ -690,7 +690,7 @@ struct ReaderView: View {
 
     /// 先定位懒加载行，再定位行内文本块。搜索、朗读和手动操作优先于恢复。
     private func restoreScroll(_ proxy: ScrollViewProxy) async {
-        guard pendingPassage == nil, !chapter.originalText.isEmpty, manualScrollKey != scrollKey, selectedSearchHit == nil,
+        guard autoRead.phase != .running, pendingPassage == nil, !chapter.originalText.isEmpty, manualScrollKey != scrollKey, selectedSearchHit == nil,
               returnAnchor == nil, speechPosition == nil else { return }
         let snapshot = renderSnapshot(for: chapter)
         guard let saved = OnlineChapterAnchor.read(settings.defaults, book: novel.id,
@@ -1304,14 +1304,14 @@ private struct OnlinePagedReader: View {
         // 显示模式或来源变化后，用新正文重新解析本机锚点。
         Group {
             #if NOVELIA_READIUM_ONLY
-            ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
+            ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: nil,
                                   statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             #else
             if #available(iOS 17, *), engine == .native {
-                EPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
+                EPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: nil,
                                statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             } else {
-                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: accessoryView,
+                ReadiumEPUBReaderView(bookURL: nil, textBook: makeBook(), accessory: nil,
                                       statisticsBook: ReadingBook(id: "online:\(novel.id)", title: novel.title, kind: .online))
             }
             #endif
@@ -1410,17 +1410,6 @@ private struct OnlinePagedReader: View {
             onPageTurn: saveAnchor,
             onReportHistory: reportHistory
         )
-    }
-
-    private var accessoryView: AnyView {
-        AnyView(Group {
-            NavigationLink {
-                NovelDetailView(novel: novel)
-            } label: {
-                Label("书籍主页", systemImage: "book.closed")
-            }
-            NavigationLink("离线章节") { OfflineChapterManagementView(novel: novel) }
-        })
     }
 
 }

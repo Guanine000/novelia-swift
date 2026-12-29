@@ -191,6 +191,7 @@ struct LocalRecapSource {
 
 private struct CharacterLookupKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }
 private struct AIContextExplainKey: EnvironmentKey { static let defaultValue: ((String, String?) -> Void)? = nil }
+private struct ReaderGraphActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct TimelineActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct ReadingRecapActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private struct CharacterCardsKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
@@ -206,6 +207,10 @@ extension EnvironmentValues {
     var aiContextExplain: ((String, String?) -> Void)? {
         get { self[AIContextExplainKey.self] }
         set { self[AIContextExplainKey.self] = newValue }
+    }
+    var readerGraphAction: (() -> Void)? {
+        get { self[ReaderGraphActionKey.self] }
+        set { self[ReaderGraphActionKey.self] = newValue }
     }
     var timelineAction: (() -> Void)? {
         get { self[TimelineActionKey.self] }
@@ -269,7 +274,11 @@ struct ReaderRecapPresentation: ViewModifier {
     @State private var showingTimeline = false
     @State private var showingCharacters = false
     @State private var showingCards = false
-    @State private var showingCardsReadOnly = false
+    private enum CharacterDestination: Identifiable {
+        case cards, graph
+        var id: Self { self }
+    }
+    @State private var characterDestination: CharacterDestination?
     @State private var showingWorldview = false
     @State private var showingPreviousVolume = false
     @State private var characterQuery = ""
@@ -290,7 +299,8 @@ struct ReaderRecapPresentation: ViewModifier {
                 explainRequest = AIContextExplainRequest(selection: trimmed, context: context, bookTitle: source?.title)
             } : nil)
             .environment(\.characterCards, libraryBookKey == nil ? nil : { showingCards = true })
-            .environment(\.characterCardsReadOnly, libraryBookKey == nil ? nil : { showingCardsReadOnly = true })
+            .environment(\.characterCardsReadOnly, libraryBookKey == nil ? nil : { characterDestination = .cards })
+            .environment(\.readerGraphAction, libraryBookKey == nil ? nil : { characterDestination = .graph })
             .environment(\.worldviewLexicon, libraryBookKey == nil ? nil : { showingWorldview = true })
             .environment(\.previousVolumeRecap, libraryBookKey == nil ? nil : { showingPreviousVolume = true })
             .task(id: source?.bookKey) {
@@ -325,11 +335,11 @@ struct ReaderRecapPresentation: ViewModifier {
                     }
                 }
             }
-            .compatSheet(isPresented: $showingCardsReadOnly) {
+            .compatSheet(item: $characterDestination) { destination in
                 NavigationView {
                     if let libraryBookKey {
-                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey, source: source, readOnly: true)
-                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回阅读") { showingCardsReadOnly = false } } }
+                        ReadingCharacterCardsEntry(libraryBookKey: libraryBookKey, source: source, readOnly: true, openGraph: destination == .graph)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回阅读") { characterDestination = nil } } }
                     }
                 }
             }

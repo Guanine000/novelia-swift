@@ -778,7 +778,7 @@ struct OfflineChapterManagementView: View {
                 .font(.system(size: 16, weight: .bold, design: .rounded))
                 .foregroundStyle(NoveliaStyle.ink)
 
-            Text("当前账号还没有离线章节。可在网络小说详情或阅读菜单中缓存章节。")
+            Text("当前账号还没有离线章节。可在网络小说详情或阅读器顶部的书籍信息中缓存章节。")
                 .font(NoveliaStyle.fontBody)
                 .foregroundStyle(NoveliaStyle.muted)
                 .multilineTextAlignment(.center)

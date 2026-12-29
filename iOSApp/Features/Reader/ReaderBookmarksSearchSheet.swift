@@ -30,6 +30,14 @@ struct ReaderBookmarksSearchSheet: View {
     @State private var searchedChapters = 0
     @State private var searchTask: Task<Void, Never>?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    // 初始面板只容纳输入和范围提示，提交后为结果列表留出空间。
+    private var initialHeight: CompatDetent {
+        guard #available(iOS 16, *), tab == .search, searchedQuery == nil, typeSize <= .xxLarge else { return .medium }
+        return .height(scopeDescription == nil ? 124 : 162)
+    }
+
     var body: some View {
         CompatNavigationStack {
             VStack(spacing: 0) {
@@ -44,7 +52,7 @@ struct ReaderBookmarksSearchSheet: View {
                 ToolbarItem(placement: .compatTopBarTrailing) { Button("关闭") { dismiss() } }
             }
         }
-        .compatPresentationDetents(.medium, .large)
+        .compatPresentationDetents(initialHeight, .large)
         .onDisappear { searchTask?.cancel() }
         .alert("书签保存失败", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("好", role: .cancel) { saveError = nil }
@@ -104,25 +112,35 @@ struct ReaderBookmarksSearchSheet: View {
 
     private var searchPane: some View {
         VStack(spacing: 0) {
-            if let scopeDescription { Text(scopeDescription).font(.footnote).foregroundStyle(.secondary).padding(.horizontal) }
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索本书内容", text: $query)
-                    .textInputAutocapitalization(.never)
-                    .compatAutocorrectionDisabled()
-                    .submitLabel(.search)
-                    .focused($isSearchFocused)
-                    .onSubmit(startSearch)
+            HStack(spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("搜索本书内容", text: $query)
+                        .font(.callout)
+                        .textInputAutocapitalization(.never)
+                        .compatAutocorrectionDisabled()
+                        .submitLabel(.search)
+                        .focused($isSearchFocused)
+                        .onSubmit(startSearch)
+                    if searchTask != nil { ProgressView().controlSize(.small) }
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 36)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .onTapGesture { isSearchFocused = true }
                 Button("查找", action: startSearch)
+                    .font(.callout.weight(.medium))
                     .frame(minWidth: 44, minHeight: 44)
                     .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchTask != nil)
-                if searchTask != nil {
-                    ProgressView().controlSize(.small)
-                }
             }
-            .padding(10)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal)
+            .padding(.horizontal, 18)
+            if let scopeDescription {
+                Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22).padding(.vertical, 5)
+            }
             List {
                 if let searchedQuery {
                     Section {

@@ -79,6 +79,10 @@ enum SettingsKey {
 
     /// 阅读期间阻止自动锁屏（屏幕常亮）；默认关闭，仅阅读器前台生效。
     static let readerKeepScreenOn = "readerKeepScreenOn"
+    static let readerShortcuts = "reader.shortcuts.v1"
+    static let autoReadSpeed = "reader.autoRead.speed"
+    static let autoReadInterval = "reader.autoRead.interval"
+    static let autoReadMinutes = "reader.autoRead.minutes"
     /// 底栏页面顺序，以逗号分隔的 `AppTab` 原始值保存。
     static let tabBarOrder = "tabBar.order"
     /// 启动时打开的页面：`AppTab` 原始值，或 `last` 表示上次使用的页面。
@@ -286,5 +290,26 @@ public struct WenkuDownloadPreferences: Equatable, Codable, Sendable {
     public func save(to defaults: UserDefaults) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: SettingsKey.Download.wenkuPreferences)
+    }
+}
+
+/// 快捷项按稳定标识存储。书籍能力仅影响可用性，切换阅读器时不能改写按钮位置。
+enum ReaderShortcut: String, CaseIterable, Identifiable {
+    var id: String { rawValue }
+    case contents, bookmarks, speech, settings, autoRead, notes, question, characters, timeline, images
+
+    static let defaults: [Self] = [.contents, .bookmarks, .speech, .settings]
+
+    static func layout(_ raw: String) -> [Self] {
+        let ids = raw.components(separatedBy: ",")
+        guard (3...4).contains(ids.count), Set(ids).count == ids.count else { return defaults }
+        // 搜索已固定在顶栏。旧布局中只替换搜索所在位置，保留其余快捷项及顺序。
+        var items = ids.compactMap(Self.init(rawValue:))
+        if let index = ids.firstIndex(of: "search"), items.count == ids.count - 1,
+           let replacement = defaults.first(where: { !items.contains($0) }) {
+            items.insert(replacement, at: index)
+        }
+        guard items.count == ids.count else { return defaults }
+        return items
     }
 }

@@ -40,7 +40,9 @@ extension AppServices {
             // 同一组本机 AI 验证数据包含倒叙与推测，便于对照叙述顺序和实际日期。
             let prologue = ProcessInfo.processInfo.arguments.contains("-architectureBookQuestion")
                 ? "2024年4月3日，林舟在旧港收到一封信。\n他想起2021年9月6日，白岚独自乘船离开。\n信封上的笔迹似乎和白岚的一样。\n" : ""
-            let text = "第一章 起点\n" + prologue + String(repeating: sentence, count: 80)
+            // 缩短首章，以真实滚动速度验证章末停留和自动衔接。
+            let firstCount = ProcessInfo.processInfo.arguments.contains("-architectureAutoRead") ? 12 : 80
+            let text = "第一章 起点\n" + prologue + String(repeating: sentence, count: firstCount)
                 + "第二章 续听\n" + String(repeating: ProcessInfo.processInfo.arguments.contains("-architectureCharacterPortrait") ? "林舟决定与白岚共同调查，并约定次日在旧码头会合。\n\n" : "第二章验证正文，用于跨章续听和重启恢复。\n\n", count: 80)
                 + "第三章 终点\n" + String(repeating: "第三章验证正文，用于完整分章识别。\n\n", count: 80)
             try! Data(text.utf8).write(to: directory.appendingPathComponent("architecture.txt"))
@@ -329,6 +331,8 @@ struct ArchitectureValidationIndicator: View {
             Text("验证环境 · 外部请求 \(ArchitectureNetworkTrap.count) · 正文请求 \(ArchitectureNetworkTrap.chapterCount) · 本机正文 \(ArchitectureNetworkTrap.localDocumentCount) · 批次 \(ArchitectureNetworkTrap.batchCount) · EPUB请求 \(ArchitectureNetworkTrap.downloadCount) · Readium起播 \(ReadiumSpeechEngine.validationStartCount)")
                 .font(.caption2).padding(4).background(.regularMaterial).allowsHitTesting(false)
                 .accessibilityIdentifier("architecture-validation-status")
+                // 截图时保留自动化读取和外部请求计数，避免诊断条遮住阅读器顶栏。
+                .opacity(ProcessInfo.processInfo.arguments.contains("-architectureToolbarPreview") ? 0.01 : 1)
         }
     }
 }

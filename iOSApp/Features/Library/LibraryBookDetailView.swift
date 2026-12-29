@@ -31,13 +31,15 @@ struct LibraryReaderDestination: View {
 struct LibraryBookDetailView: View {
     private let initialBook: LibraryBook
     let embedded: Bool
+    let readerChapter: String?
     let onRead: ((LibraryBook) -> Void)?
     @State private var editing = false
     @State private var expanded = false
 
-    init(book: LibraryBook, embedded: Bool = false, onRead: ((LibraryBook) -> Void)? = nil) {
+    init(book: LibraryBook, embedded: Bool = false, readerChapter: String? = nil, onRead: ((LibraryBook) -> Void)? = nil) {
         initialBook = book
         self.embedded = embedded
+        self.readerChapter = readerChapter
         self.onRead = onRead
     }
 
@@ -91,6 +93,21 @@ struct LibraryBookDetailView: View {
                     bookHeroCard(status: status, bookStatus: bookStatus)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                         .listRowBackground(Color.clear)
+                }
+                if let readerChapter {
+                    Section {
+                        if !readerChapter.isEmpty { CompatLabeledContent("当前章节", value: readerChapter) }
+                        if let novel = LibraryReaderContext.homepageNovel(for: book) {
+                            NavigationLink { NovelDetailView(novel: novel) } label: {
+                                Label("书籍主页", systemImage: "book.closed")
+                            }
+                        }
+                        if case .wenku(let record) = book.origin, let parent = record.parentWenkuID {
+                            NavigationLink {
+                                WenkuDetailView(outline: WenkuNovelOutline(id: parent, title: record.parentWenkuTitle ?? book.title))
+                            } label: { Label("查看文库详情", systemImage: "info.circle") }
+                        }
+                    }
                 }
                 Section("内容简介") {
                     if introduction.isEmpty {
@@ -207,7 +224,7 @@ struct LibraryBookDetailView: View {
             }
             .compatScrollContentBackgroundHidden()
             .background(NoveliaStyle.paper.ignoresSafeArea())
-            .navigationTitle(embedded ? "书籍详情" : "详细信息")
+            .navigationTitle(readerChapter != nil ? "书籍信息" : (embedded ? "书籍详情" : "详细信息"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

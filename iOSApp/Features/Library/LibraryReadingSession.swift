@@ -68,21 +68,13 @@ extension LibraryReaderContext {
     }
 }
 
-/// 阅读菜单中的完读卡与「书籍主页」入口；有书库书籍上下文时即可使用。
+/// 阅读菜单中的完读卡入口；有书库书籍上下文时即可使用。
 struct LibraryReaderMenuItems: View {
-    let book: LibraryBook
     var showCompletionCard: () -> Void
 
     var body: some View {
         Button(action: showCompletionCard) {
             Label("生成阅读完读卡", systemImage: "sparkles.rectangle.stack")
-        }
-        if let novel = LibraryReaderContext.homepageNovel(for: book) {
-            NavigationLink {
-                NovelDetailView(novel: novel)
-            } label: {
-                Label("书籍主页", systemImage: "book.closed")
-            }
         }
     }
 }
