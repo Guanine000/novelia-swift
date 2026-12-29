@@ -126,7 +126,7 @@ struct AboutAndDiagnosticsView: View {
                     .disabled(isExportingLogs)
                 }
 
-                MeSectionFooter(text: "导出本应用最近 7 天内当前运行可读取的诊断事件，仅保留错误码、耗时和数量等信息，省略标识符、文件路径和未经审查的文本。")
+                MeSectionFooter(text: "导出最近 7 天的应用诊断日志。只保留错误码、耗时和计数等排查信息，不包含账号、文件路径和书籍正文。")
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
