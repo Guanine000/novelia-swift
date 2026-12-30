@@ -596,3 +596,102 @@ extension ReaderAnnotationTests {
         XCTAssertTrue(ReaderAnnotationStore(directory: directory).sourceLabels.isEmpty)
     }
 }
+
+extension ReaderAnnotationTests {
+    func testTagBatchPersistsAndRejectsStaleSelectionAtomically() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let a = annotation(), b = annotation("txt:b")
+        let original = [a.id.uuidString: a, b.id.uuidString: b]
+        try store.applySynced(original)
+        XCTAssertNil((try JSONSerialization.jsonObject(with: JSONEncoder().encode(a)) as? [String: Any])?["tagChanges"])
+        try store.organize([a, b], adding: ["  #伏笔 ", "伏笔", "回顾"], favorite: true)
+        let loaded = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(loaded.records, store.records)
+        let selected = Array(loaded.records.values)
+        for row in selected {
+            XCTAssertEqual(Set(row.tags), ["伏笔", "回顾"])
+            XCTAssertTrue(row.isFavorite)
+        }
+        try loaded.organize(selected, removing: ["回顾"], favorite: false)
+        let current = try XCTUnwrap(loaded.annotation(id: a.id))
+        XCTAssertFalse(current.isFavorite)
+        XCTAssertEqual(current.tags, ["伏笔"])
+        let saved = loaded.records
+        XCTAssertThrowsError(try loaded.organize([current, b], adding: ["人物"]))
+        XCTAssertThrowsError(try loaded.organize([current], adding: ["#  "]))
+        XCTAssertThrowsError(try loaded.organize([current], adding: [String(repeating: "字", count: 25)]))
+        XCTAssertEqual(loaded.records, saved)
+        var query = NoteCenterQuery()
+        query.tag = "伏笔"
+        query.filter.keyword = "#伏笔"
+        XCTAssertEqual(query.results(Array(saved.values), titles: [:], chapters: [:], sources: [:]).count, 2)
+        query.tag = "回顾"
+        XCTAssertTrue(query.results(Array(saved.values), titles: [:], chapters: [:], sources: [:]).isEmpty)
+    }
+
+    func testTagRenameMergeRemovalKeepContentAndDraft() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let a = annotation()
+        let draft = ReaderAnnotationStore.Draft(editing: a)
+        try store.applySynced([a.id.uuidString: a])
+        try store.organize([a], adding: ["回顾", "线索"])
+        try store.renameTag("线索", to: "伏笔")
+        let revised = try store.commit(draft, color: .yellow, note: "正文")
+        XCTAssertEqual(Set(revised.tags), ["回顾", "伏笔"])
+        XCTAssertThrowsError(try store.renameTag("回顾", to: nil, expected: [a]))
+        try store.renameTag("伏笔", to: "回顾")
+        XCTAssertEqual(store.annotation(id: a.id)?.tags, ["回顾"])
+        try store.renameTag("回顾", to: nil)
+        let updated = try XCTUnwrap(store.annotation(id: a.id))
+        XCTAssertTrue(updated.tags.isEmpty)
+        XCTAssertEqual(updated.note, "正文")
+        XCTAssertEqual(updated.quote, a.quote)
+    }
+
+    func testOversizeTagHistoryKeepsTextAndDeletionInSync() throws {
+        var note = annotation()
+        let id = note.id.uuidString
+        note.tagChanges = Dictionary(uniqueKeysWithValues: (0..<600).map {
+            ("旧标签\($0)", ReaderAnnotation.TagChange(date: note.updatedAt, removed: true))
+        })
+        XCTAssertFalse(note.isValidSyncRecord)
+        let outgoing = ReaderAnnotation.mergedSync([id: note], [:])
+        XCTAssertEqual(outgoing[id]?.quote, note.quote)
+        XCTAssertNil(outgoing[id]?.tagChanges)
+        XCTAssertEqual(ReaderAnnotation.merged([id: note], outgoing)[id], note)
+        note.deleted = true
+        XCTAssertEqual(ReaderAnnotation.mergedSync([id: note], [:])[id]?.deleted, true)
+    }
+
+    func testTagSyncPreservesConcurrentTextAndRemovalWinsTie() throws {
+        let a = annotation()
+        let key = a.id.uuidString
+        let original = [key: a]
+        let first = ReaderAnnotationStore(), second = ReaderAnnotationStore()
+        try first.applySynced(original)
+        try second.applySynced(original)
+        let time = Date(timeIntervalSince1970: 60)
+        try first.organize([a], adding: ["线索"], now: time)
+        try second.organize([a], adding: ["人物"], now: time)
+        try second.update(a.id, note: "另一台设备的编辑", now: Date(timeIntervalSince1970: 40))
+        let merged = ReaderAnnotation.mergedSync(first.records, second.records)
+        XCTAssertEqual(merged, ReaderAnnotation.mergedSync(second.records, first.records))
+        XCTAssertEqual(merged[key]?.note, "另一台设备的编辑")
+        let data = try JSONEncoder().encode(merged)
+        try first.applySynced(JSONDecoder().decode([String: ReaderAnnotation].self, from: data))
+        XCTAssertEqual(Set(try XCTUnwrap(first.annotation(id: a.id)).tags), ["人物", "线索"])
+        var deletedTag = try XCTUnwrap(merged[key])
+        deletedTag.tagChanges?["线索"] = .init(date: time, removed: true)
+        let removed = ReaderAnnotation.mergedSync([key: deletedTag], merged)
+        XCTAssertEqual(removed[key]?.tags, ["人物"])
+        XCTAssertEqual(removed, ReaderAnnotation.mergedSync(merged, [key: deletedTag]))
+        var oldClient = a
+        oldClient.updatedAt = Date(timeIntervalSince1970: 100)
+        oldClient.note = "新正文"
+        let restored = ReaderAnnotation.mergedSync(removed, [key: oldClient])
+        XCTAssertEqual(restored[key]?.tags, ["人物"])
+        XCTAssertEqual(restored[key]?.note, "新正文")
+        oldClient.deleted = true
+        XCTAssertTrue(ReaderAnnotation.mergedSync(first.records, [key: oldClient])[key]?.isDeleted == true)
+    }
+}

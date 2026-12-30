@@ -75,8 +75,17 @@ extension ReaderAnnotation {
     /// 按 ID 合并，较新的修改或删除墓碑胜出；超出总量时只保留最近更新的记录。
     static func mergedSync(_ local: [String: ReaderAnnotation],
                            _ remote: [String: ReaderAnnotation]) -> [String: ReaderAnnotation] {
-        var result = Self.merged(local, remote).filter {
-            $0.key == $0.value.id.uuidString && $0.value.isValidSyncRecord
+        var result = Self.merged(local, remote).compactMapValues { item -> ReaderAnnotation? in
+            if item.isValidSyncRecord { return item }
+            // 标签历史不能把原本可同步的笔记正文或删除标记挤出清单。
+            // 超限时保留远端已有标签版本；本地完整标签在回写合并时仍保留。
+            guard item.tagChanges != nil else { return nil }
+            var compact = item
+            let old = remote[item.id.uuidString]
+            compact.tagChanges = old?.bookKey == item.bookKey && old?.id == item.id ? old?.tagChanges : nil
+            if compact.isValidSyncRecord { return compact }
+            compact.tagChanges = nil
+            return compact.isValidSyncRecord ? compact : nil
         }
         if result.count > maxSyncedTotal {
             let kept = result.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maxSyncedTotal)

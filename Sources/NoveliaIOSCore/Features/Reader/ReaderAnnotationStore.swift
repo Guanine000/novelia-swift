@@ -210,10 +210,11 @@ final class ReaderAnnotationStore: ObservableObject {
         guard customHex == nil || hex != nil else { throw ReaderAnnotationError.invalidSelection }
         var candidate = draft.value
         if draft.editing {
-            // 本机草稿可能早于收藏操作。仅允许收藏字段和对应时间变化，正文等仍须完整匹配。
+            // 草稿可能早于收藏或标签整理，保留最新元数据，正文等仍须完整匹配。
             guard let current = annotation(id: candidate.id) else { throw ReaderAnnotationError.changed }
             // 收藏再取消时只有时间发生变化，不能因此阻止续写。
             candidate.favorite = current.favorite
+            candidate.tagChanges = current.tagChanges
             candidate.updatedAt = current.updatedAt
             guard current == candidate else { throw ReaderAnnotationError.changed }
             if candidate.color == color && candidate.customColorHex == hex && candidate.note == note && candidate.style == chosen { return candidate }
@@ -250,13 +251,55 @@ final class ReaderAnnotationStore: ObservableObject {
     }
 
     func toggleFavorite(_ original: ReaderAnnotation, now: Date = Date()) throws {
-        guard annotation(id: original.id) == original else { throw ReaderAnnotationError.changed }
+        try organize([original], favorite: !original.isFavorite, now: now)
+    }
+
+    /// 对选择时的记录快照做整批校验，避免同步或其他编辑后把过期状态写回去。
+    func organize(_ originals: [ReaderAnnotation], adding: Set<String> = [], removing: Set<String> = [],
+                  favorite: Bool? = nil, now: Date = Date()) throws {
+        let additions = try Set(adding.map { raw -> String in
+            guard let name = ReaderAnnotation.tagName(raw) else { throw NoteTagError.invalid }
+            return name
+        })
+        guard additions.isDisjoint(with: removing) else { throw NoteTagError.invalid }
         var next = records
-        var item = original
-        item.favorite = item.isFavorite ? nil : true
-        item.updatedAt = now
-        next[item.id.uuidString] = item
+        for original in originals {
+            guard annotation(id: original.id) == original else { throw ReaderAnnotationError.changed }
+            var item = original
+            if let favorite, favorite != item.isFavorite {
+                item.favorite = favorite ? true : nil
+                item.updatedAt = now
+            }
+            for name in additions.union(removing) {
+                let remove = removing.contains(name)
+                let prior = item.tagChanges?[name]
+                guard (prior?.removed ?? true) != remove else { continue }
+                // 本机明确的下一步操作应晚于已看到的版本，即使设备时钟稍有偏差。
+                let date = max(now, prior?.date.addingTimeInterval(0.001) ?? now)
+                if item.tagChanges == nil { item.tagChanges = [:] }
+                item.tagChanges?[name] = .init(date: date, removed: remove)
+            }
+            if item != original { next[item.id.uuidString] = item }
+        }
         try save(next)
+    }
+
+    /// 标签目录从仍然存在的笔记派生。改名、合并、删除都只更新关联，不删除笔记。
+    func renameTag(_ old: String, to raw: String?, expected: [ReaderAnnotation]? = nil, now: Date = Date()) throws {
+        let name = raw.flatMap(ReaderAnnotation.tagName)
+        if raw != nil && name == nil { throw NoteTagError.invalid }
+        if name == old { return }
+        let affected = records.values.filter { !$0.isDeleted && $0.tagChanges?[old]?.removed == false }
+        if let expected {
+            guard Set(expected.map(\.id)) == Set(affected.map(\.id)),
+                  expected.allSatisfy({ annotation(id: $0.id) == $0 }) else { throw ReaderAnnotationError.changed }
+        }
+        try organize(affected, adding: Set([name].compactMap { $0 }), removing: [old], now: now)
+    }
+
+    enum NoteTagError: LocalizedError {
+        case invalid
+        var errorDescription: String? { "请输入 1～24 个字符的标签名，不含换行或控制字符。" }
     }
 
     func removeUnchanged(_ original: ReaderAnnotation) throws {

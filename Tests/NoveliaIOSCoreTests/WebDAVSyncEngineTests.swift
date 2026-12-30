@@ -181,6 +181,10 @@ private final class FakeLocalState: WebDAVSyncLocalState {
     var fontRecords: [String: SyncedImportedFont] = [:]
     var fontFileURLs: [String: URL] = [:]
     var appliedFonts: (records: [String: SyncedImportedFont], files: [String: Data])?
+    var annotations: [String: ReaderAnnotation] = [:]
+    func applyAnnotations(_ records: [String: ReaderAnnotation]) throws {
+        annotations = ReaderAnnotation.merged(annotations, records)
+    }
     var bookmarks: [String: ReaderBookmark] = [:]
     var bookmarkSaveError: Error?
     var appliedBookmarks: [String: ReaderBookmark]?
@@ -632,6 +636,36 @@ final class WebDAVSyncEngineTests: XCTestCase {
         local.bookmarkSaveError = nil
         _ = try await run()
         XCTAssertNotNil(local.appliedBookmarks)
+    }
+
+    func testNoteTagsMergeOnlyForManifestBooksAndSurviveLegacyWrite() async throws {
+        addLocal(wenkuBook(at: 10), text: "local book")
+        _ = try await run()
+        let hash = try XCTUnwrap(remote.manifest?.wenkuBooks.first?.assets.first?.hash)
+        let notes = ReaderAnnotationStore()
+        let note = try notes.commit(notes.prepareNote(bookKey: "epub:\(hash)"), color: .yellow, note: "初稿", now: date(20))
+        let online = try notes.commit(notes.prepareNote(bookKey: "online:fixture"), color: .yellow, note: "在线", now: date(20))
+        try notes.organize([note, online], adding: ["伏笔"], now: date(30))
+        let key = note.id.uuidString
+        local.annotations = notes.records
+        _ = try await run()
+        XCTAssertEqual(remote.manifest?.annotations?[key]?.tags, ["伏笔"])
+        XCTAssertNil(remote.manifest?.annotations?[online.id.uuidString])
+        var legacy = note
+        legacy.note = "旧端新正文"
+        legacy.updatedAt = date(40)
+        remoteManifest { $0.annotations = [key: legacy] }
+        _ = try await run()
+        XCTAssertEqual(local.annotations[key]?.note, legacy.note)
+        XCTAssertEqual(remote.manifest?.annotations?[key]?.tags, ["伏笔"])
+        try notes.applySynced(local.annotations)
+        let stale = notes.records
+        try notes.renameTag("伏笔", to: "回顾", now: date(50))
+        local.annotations = notes.records
+        remoteManifest { $0.annotations = stale }
+        _ = try await run()
+        XCTAssertEqual(remote.manifest?.annotations?[key]?.tags, ["回顾"])
+        XCTAssertEqual(local.annotations[online.id.uuidString]?.tags, ["回顾"])
     }
 
     func testBookmarksMergeForBooksInManifestOnly() async throws {

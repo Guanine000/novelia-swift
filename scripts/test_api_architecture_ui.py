@@ -2647,6 +2647,116 @@ final class TapTests: XCTestCase {
   app.navigationBars["笔记详情"].buttons.element(boundBy:0).tap()
   XCTAssertTrue(tabs.buttons["收藏"].isSelected)
  }
+ func addCenterTag(_ app: XCUIApplication, _ name: String) {
+  let input = app.textFields["新标签"].firstMatch
+  XCTAssertTrue(input.waitForExistence(timeout:6))
+  input.tap(); input.typeText(name)
+  app.buttons["添加"].firstMatch.tap()
+ }
+ func testNoteTagsBatch() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let tabs = app.segmentedControls.firstMatch
+  let select = app.navigationBars["笔记中心"].buttons["选择"]
+  select.tap()
+  let rows = app.buttons.matching(identifier:"note-center-row")
+  rows.element(boundBy:0).tap()
+  rows.element(boundBy:1).tap()
+  XCTAssertTrue(app.staticTexts["已选 2 条"].waitForExistence(timeout:4))
+  toolbarShot(app,"tags-selection")
+  app.buttons["加标签"].firstMatch.tap()
+  addCenterTag(app,"伏笔")
+  addCenterTag(app,"人物")
+  toolbarShot(app,"tags-editor")
+  app.buttons["保存"].firstMatch.tap()
+  toolbarShot(app,"tags-list")
+  tabs.buttons["标签"].tap()
+  XCTAssertTrue(app.buttons["伏笔"].firstMatch.waitForExistence(timeout:6))
+  toolbarShot(app,"tags-groups")
+  app.buttons["伏笔"].firstMatch.tap()
+  XCTAssertEqual(rows.count,2)
+  select.tap()
+  app.buttons["全选"].firstMatch.tap()
+  app.buttons["移除标签"].firstMatch.tap()
+  app.buttons["伏笔"].firstMatch.tap()
+  app.buttons["保存"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["人物"].firstMatch.waitForExistence(timeout:6))
+  XCTAssertFalse(app.buttons["伏笔"].firstMatch.exists)
+  tabs.buttons["全部"].tap()
+  select.tap()
+  app.buttons["全选"].firstMatch.tap()
+  app.buttons["批量收藏菜单"].tap()
+  app.buttons["批量收藏"].firstMatch.tap()
+  tabs.buttons["收藏"].tap()
+  XCTAssertEqual(rows.count,5)
+ }
+ func testNoteTagsFilter() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let rows = app.buttons.matching(identifier:"note-center-row")
+  rows.firstMatch.tap()
+  app.buttons["编辑标签"].firstMatch.tap()
+  addCenterTag(app,"伏笔")
+  app.buttons["保存"].firstMatch.tap()
+  app.navigationBars["笔记详情"].buttons.element(boundBy:0).tap()
+  app.buttons["筛选笔记"].firstMatch.tap()
+  let picker = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "标签")).firstMatch
+  XCTAssertTrue(picker.waitForExistence(timeout:6)); picker.tap()
+  app.buttons["伏笔"].firstMatch.tap()
+  toolbarShot(app,"tags-filter")
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertEqual(rows.count,1)
+  app.navigationBars["笔记中心"].buttons["选择"].tap()
+  app.buttons["全选"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已选 1 条"].waitForExistence(timeout:4))
+  app.navigationBars["笔记中心"].buttons["取消"].tap()
+  XCTAssertEqual(rows.count,1)
+ }
+ func testNoteTagsManage() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  app.buttons["note-center-row"].firstMatch.tap()
+  app.buttons["编辑标签"].firstMatch.tap()
+  addCenterTag(app,"线索")
+  addCenterTag(app,"回顾")
+  app.buttons["保存"].firstMatch.tap()
+  toolbarShot(app,"tags-detail")
+  app.navigationBars["笔记详情"].buttons.element(boundBy:0).tap()
+  let tabs = app.segmentedControls.firstMatch
+  tabs.buttons["标签"].tap()
+  app.buttons["管理标签，线索"].tap()
+  let input = app.textFields["新名称"].firstMatch
+  input.tap(); input.typeText("伏笔")
+  app.buttons["保存名称"].tap()
+  XCTAssertTrue(app.buttons["管理标签，伏笔"].waitForExistence(timeout:6))
+  app.buttons["管理标签，伏笔"].tap()
+  toolbarShot(app,"tags-manage")
+  app.buttons["合并到其他标签"].firstMatch.tap()
+  let target = app.buttons["tag-target-回顾"].firstMatch
+  XCTAssertTrue(target.waitForExistence(timeout:5)); target.tap()
+  let confirm = app.buttons["确认合并"].firstMatch
+  XCTAssertTrue(confirm.waitForExistence(timeout:5))
+  toolbarShot(app,"tags-merge")
+  app.alerts.buttons["取消"].firstMatch.tap()
+  target.tap()
+  confirm.tap()
+  XCTAssertFalse(app.buttons["管理标签，伏笔"].exists)
+  // 合并后行位置变化，等旧面板退出再定位新的管理按钮。
+  let manager = app.navigationBars["管理标签"]
+  expectation(for: NSPredicate(format:"exists == false"), evaluatedWith:manager)
+  waitForExpectations(timeout:6)
+  let manage = app.buttons["管理标签，回顾"].firstMatch
+  XCTAssertTrue(manage.waitForExistence(timeout:5)); manage.tap()
+  XCTAssertTrue(manager.waitForExistence(timeout:5))
+  app.buttons["删除标签"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["确认删除"].firstMatch.waitForExistence(timeout:5))
+  toolbarShot(app,"tags-delete")
+  app.alerts.buttons["确认删除"].tap()
+  XCTAssertTrue(tabs.waitForExistence(timeout:5))
+  XCTAssertFalse(app.buttons["管理标签，回顾"].exists)
+  tabs.buttons["全部"].tap()
+  XCTAssertEqual(app.buttons.matching(identifier:"note-center-row").count,5)
+ }
  func testNoteCenterBrowse() {
   let app = centerApp("txt")
   defer { app.terminate() }

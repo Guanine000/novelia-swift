@@ -37,6 +37,7 @@ struct ReaderAnnotationsDrawerPane: View {
     var onlineNovel: Novel? = nil
     let onJump: (ReaderAnnotation) -> Void
     @State private var editor: ReaderAnnotationStore.Draft?
+    @State private var tagRequest: NoteTagRequest?
     @State private var pendingDelete: ReaderAnnotation?
     @State private var actionError: String?
     @State private var resumeDraft: AnnotationDraftLibrary.Entry?
@@ -81,6 +82,7 @@ struct ReaderAnnotationsDrawerPane: View {
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             if !Task.isCancelled { copied = nil }
         }
+        .compatSheet(item: $tagRequest) { NoteTagEditor(store: store, request: $0) }
         .compatSheet(item: $editor) { target in
             AnnotationEditorSheet(target: target, store: store)
         }
@@ -276,6 +278,7 @@ struct ReaderAnnotationsDrawerPane: View {
                 }.accessibilityLabel((item.isFavorite ? "取消收藏" : "收藏") + (item.noteScope == nil ? "摘录" : "笔记"))
                 Menu {
                     Button { editor = .init(editing: item) } label: { Label("编辑", systemImage: "pencil") }
+                    Button { tagRequest = NoteTagRequest(rows: [item]) } label: { Label("编辑标签", systemImage: "tag") }
                     if item.noteScope == nil {
                         Button { copy(item.quote, id: item.id) } label: { Label("复制摘录", systemImage: "doc.on.doc") }
                     }
@@ -301,6 +304,9 @@ struct ReaderAnnotationsDrawerPane: View {
                     }
                     if item.hasNote {
                         Text(verbatim: item.note).font(.subheadline).lineLimit(3)
+                    }
+                    if !item.tags.isEmpty {
+                        NoteTagText(item: item).lineLimit(2)
                     }
                     HStack {
                         Text(item.noteScope == .book ? "点击编辑" : (item.noteScope?.title ?? item.style.title))
@@ -443,6 +449,94 @@ struct NoteCenterView: View {
     @State private var selected: UUID?
     @State private var failure: String?
     @State private var picking = false
+    @State private var selecting = false
+    @State private var selection: [UUID: ReaderAnnotation] = [:]
+    @State private var tagRequest: NoteTagRequest?
+    @State private var managing: TagSelection?
+
+    private struct TagSelection: Identifiable {
+        let id: String
+        let rows: [ReaderAnnotation]
+    }
+    private var grouping: Bool {
+        (tab == "书籍" && query.bookKey == nil) || (tab == "标签" && query.tag == nil)
+    }
+
+    private func finishSelection() {
+        selecting = false
+        selection.removeAll()
+    }
+
+    private func choose(_ item: ReaderAnnotation) {
+        if selection.removeValue(forKey: item.id) == nil { selection[item.id] = item }
+    }
+
+    private func batchFavorite(_ value: Bool) {
+        do {
+            try store.organize(Array(selection.values), favorite: value)
+            finishSelection()
+        } catch { failure = error.localizedDescription }
+    }
+
+    private struct NoteBatchButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.foregroundStyle(NoveliaStyle.brandGreen).frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.55 : 1)
+        }
+    }
+
+    private var batchControls: some View {
+        HStack(spacing: 2) {
+            Button { tagRequest = NoteTagRequest(rows: Array(selection.values), batch: true) } label: {
+                Label("加标签", systemImage: "tag")
+            }
+            Divider().frame(height: 22)
+            Button { tagRequest = NoteTagRequest(rows: Array(selection.values), remove: true, batch: true) } label: {
+                Label("移除标签", systemImage: "tag.slash")
+            }.disabled(!selection.values.contains { !$0.tags.isEmpty })
+            Divider().frame(height: 22)
+            Menu {
+                Button("批量收藏") { batchFavorite(true) }
+                Button("取消收藏") { batchFavorite(false) }
+            } label: { Label("收藏", systemImage: "star") }
+            .accessibilityLabel("批量收藏菜单")
+        }
+        .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+        .buttonStyle(NoteBatchButtonStyle())
+        .tint(NoveliaStyle.brandGreen)
+        .disabled(selection.isEmpty).frame(maxWidth: .infinity, minHeight: 54)
+        .background(.regularMaterial)
+    }
+
+    private func tagGroups(_ rows: [ReaderAnnotation]) -> some View {
+        let counts = rows.flatMap(\.tags).reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        return Group {
+            if counts.isEmpty {
+                Text("暂无标签。打开笔记详情或选择多条笔记即可添加。")
+                    .font(.subheadline).foregroundStyle(.secondary).padding()
+            }
+            ForEach(counts.keys.sorted(), id: \.self) { label in
+                HStack(spacing: 8) {
+                    Button { query.tag = label } label: {
+                        HStack {
+                            Image(systemName: "number").foregroundStyle(NoveliaStyle.brandGreen)
+                            Text(label).font(.body.weight(.medium)).lineLimit(2)
+                            Spacer()
+                            Text("\(counts[label] ?? 0) 条").font(.subheadline).foregroundStyle(.secondary)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityLabel(label)
+                    Button {
+                        // 筛选只影响计数，管理标签始终作用于所有书籍。
+                        managing = TagSelection(id: label, rows: store.records.values.filter { !$0.isDeleted && $0.tags.contains(label) })
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("管理标签，" + label)
+                }.buttonStyle(.plain).padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 5)
+                    .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+
 
     private func sources(_ items: [ReaderAnnotation]) -> [String: NoteSource] {
         var map: [String: NoteSource] = [:]
@@ -477,7 +571,7 @@ struct NoteCenterView: View {
             HStack(spacing: 10) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索书名、章节、原文或笔记", text: $query.filter.keyword)
+                    TextField("搜索书名、章节、原文、笔记或标签", text: $query.filter.keyword)
                         .font(.subheadline).submitLabel(.search).compatAutocorrectionDisabled()
                     if !query.filter.keyword.isEmpty {
                         Button { query.filter.keyword = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -489,46 +583,68 @@ struct NoteCenterView: View {
                         .font(.title2).frame(width: 44, height: 44)
                 }.accessibilityLabel("筛选笔记")
             }.padding(.horizontal, 16)
+            .disabled(selecting)
             Picker("笔记分类", selection: $tab) {
-                ForEach(["全部", "书籍", "收藏"], id: \.self) { Text($0).tag($0) }
+                ForEach(["全部", "书籍", "标签", "收藏"], id: \.self) { Text($0).tag($0) }
             }.pickerStyle(.segmented).padding(.horizontal, 16)
+            .disabled(selecting)
             .onValueChange(of: tab) { _, value in
+                query.tag = nil
                 query.filter.favoritesOnly = value == "收藏"
                 query.bookKey = nil
             }
             HStack {
-                if let key = query.bookKey {
-                    Button { query.bookKey = nil } label: {
-                        Label(map[key]?.title ?? "全部书籍", systemImage: "chevron.left").lineLimit(1)
+                if selecting {
+                    Button(selection.count == rows.count ? "取消全选" : "全选") {
+                        selection = selection.count == rows.count ? [:] : Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+                    }
+                    Spacer()
+                    Text("已选 \(selection.count) 条")
+                } else {
+                    if let label = query.tag {
+                        Button { query.tag = nil } label: { Label(label, systemImage: "chevron.left").lineLimit(1) }
+                    }
+                    if let key = query.bookKey {
+                        Button { query.bookKey = nil } label: {
+                            Label(map[key]?.title ?? "全部书籍", systemImage: "chevron.left").lineLimit(1)
+                        }
+                    }
+                    if tab == "标签" && query.tag == nil {
+                        Text("\(Set(rows.flatMap(\.tags)).count) 个标签").foregroundStyle(.secondary)
+                    } else if tab == "书籍" && query.bookKey == nil {
+                        Text("\(Set(rows.map(\.bookKey)).count) 本 · \(rows.count) 条").foregroundStyle(.secondary)
+                    } else { Text("\(rows.count) 条").foregroundStyle(.secondary) }
+                    Spacer()
+                    if tab != "标签" || query.tag != nil {
+                        Menu {
+                            Picker("排序", selection: $query.order) {
+                                ForEach(NoteCenterQuery.Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                        } label: { Label(query.order.rawValue, systemImage: "arrow.up.arrow.down") }
                     }
                 }
-                if tab == "书籍" && query.bookKey == nil {
-                    Text("\(Set(rows.map(\.bookKey)).count) 本 · \(rows.count) 条").foregroundStyle(.secondary)
-                } else { Text("\(rows.count) 条").foregroundStyle(.secondary) }
-                Spacer()
-                Menu {
-                    Picker("排序", selection: $query.order) {
-                        ForEach(NoteCenterQuery.Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                } label: { Label(query.order.rawValue, systemImage: "arrow.up.arrow.down") }
             }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 32)
             if rows.isEmpty {
                 Spacer()
                 Image(systemName: "note.text").font(.largeTitle).foregroundStyle(.secondary)
                 Text(items.isEmpty ? "还没有摘录或笔记" : "没有匹配的笔记").font(.headline)
                 if items.isEmpty { Text("阅读时保存的摘录和笔记会显示在这里。").font(.footnote).foregroundStyle(.secondary) }
-                else { Button("查看全部") { tab = "全部"; query = NoteCenterQuery() } }
+                else { Button("查看全部") { finishSelection(); tab = "全部"; query = NoteCenterQuery() } }
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         if tab == "书籍" && query.bookKey == nil {
                             bookGroups(rows, map)
+                        } else if tab == "标签" && query.tag == nil {
+                            tagGroups(rows)
                         } else {
                             ForEach(rows) { row in
                                 if let source = map[row.bookKey] {
                                     NoteCenterCard(item: row, source: source, chapter: chapters[row.id] ?? "",
-                                        full: false, open: { selected = row.id }, star: { toggle(row) })
+                                        full: false, checked: selecting ? selection[row.id] != nil : nil,
+                                        open: { if selecting { choose(row) } else { selected = row.id } },
+                                        star: { if selecting { choose(row) } else { toggle(row) } })
                                 }
                             }
                         }
@@ -537,6 +653,22 @@ struct NoteCenterView: View {
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { batchControls } }
+        .toolbar {
+            ToolbarItem(placement: .compatTopBarTrailing) {
+                if selecting { Button("取消") { finishSelection() } }
+                else if !grouping && !rows.isEmpty { Button("选择") { selecting = true } }
+            }
+        }
+        .compatSheet(item: $tagRequest) { request in
+            NoteTagEditor(store: store, request: request) {
+                finishSelection()
+                if let tag = query.tag, !store.records.values.contains(where: { !$0.isDeleted && $0.tags.contains(tag) }) {
+                    query.tag = nil
+                }
+            }
+        }
+        .compatSheet(item: $managing) { NoteTagManager(store: store, label: $0.id, rows: $0.rows) }
         .navigationTitle("笔记中心").navigationBarTitleDisplayMode(.inline)
         .compatToolbar(.hidden, for: .tabBar)
         .compatNavigationDestination(item: $selected) { id in
@@ -545,7 +677,7 @@ struct NoteCenterView: View {
             } else { Text("这条笔记已删除") }
         }
         .compatSheet(isPresented: $picking) {
-            NoteCenterFilters(query: $query, colors: Set(items.filter { $0.noteScope == nil }.map(\.inkKey)).sorted())
+            NoteCenterFilters(query: $query, tags: Set(items.flatMap(\.tags)).sorted(), colors: Set(items.filter { $0.noteScope == nil }.map(\.inkKey)).sorted())
         }
         .task(id: "\(auth.offlineAccountScope)|\(web.isReady)|\(wenku.isReady)") {
             let scope = auth.offlineAccountScope
@@ -566,7 +698,14 @@ struct NoteCenterView: View {
             }
             account = scope; catalogs = novels
         }
-        .alert("收藏失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        .onValueChange(of: selecting ? rows.map(\.id) : []) { _, ids in
+            // 若同步改变当前结果，不对已消失的条目执行批量操作。
+            if selecting {
+                let visible = Set(ids)
+                selection = selection.filter { visible.contains($0.key) }
+            }
+        }
+        .alert("未能更新笔记", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好") { failure = nil }
         } message: { Text(failure ?? "") }
     }
@@ -574,7 +713,7 @@ struct NoteCenterView: View {
     private var filtered: Bool {
         var filter = query.filter
         filter.favoritesOnly = false
-        return filter.hasFilters
+        return query.tag != nil || filter.hasFilters
     }
 
     private func chapter(_ item: ReaderAnnotation, _ source: NoteSource?) -> String {
@@ -626,6 +765,7 @@ private struct NoteCenterCard: View {
     let source: NoteSource
     let chapter: String
     let full: Bool
+    var checked: Bool? = nil
     let open: () -> Void
     let star: () -> Void
 
@@ -649,10 +789,13 @@ private struct NoteCenterCard: View {
                 Text(item.note).font(.callout).lineSpacing(3).lineLimit(full ? nil : 3)
                     .foregroundStyle(item.noteScope == nil ? Color.secondary : Color.primary)
             }
+            if !item.tags.isEmpty {
+                NoteTagText(item: item).lineLimit(full ? nil : 2)
+            }
             HStack {
                 Text(item.noteScope == .book ? "笔记" : (item.noteScope?.title ?? (item.hasNote ? "摘录与笔记" : "摘录")))
                 Spacer()
-                Text(item.updatedAt, style: .date)
+                Text(item.organizedAt, style: .date)
             }.font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
@@ -664,10 +807,10 @@ private struct NoteCenterCard: View {
                 Button(action: open) { text }.buttonStyle(.plain).accessibilityIdentifier("note-center-row")
             }
             Button(action: star) {
-                Image(systemName: item.isFavorite ? "star.fill" : "star")
-                    .foregroundStyle(item.isFavorite ? Color.orange : Color.secondary)
+                Image(systemName: checked.map { $0 ? "checkmark.circle.fill" : "circle" } ?? (item.isFavorite ? "star.fill" : "star"))
+                    .foregroundStyle(checked.map { $0 ? NoveliaStyle.brandGreen : Color.secondary } ?? (item.isFavorite ? Color.orange : Color.secondary))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel(item.isFavorite ? "取消收藏" : "收藏")
+            }.buttonStyle(.plain).accessibilityLabel(checked.map { $0 ? "取消选择" : "选择笔记" } ?? (item.isFavorite ? "取消收藏" : "收藏"))
         }
         .padding(16).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 18))
     }
@@ -675,6 +818,7 @@ private struct NoteCenterCard: View {
 
 private struct NoteCenterDetail: View {
     @ObservedObject var store: ReaderAnnotationStore
+    @State private var tagRequest: NoteTagRequest?
     let id: UUID
     let source: NoteSource
     let chapter: String
@@ -687,6 +831,9 @@ private struct NoteCenterDetail: View {
                     NoteCenterCard(item: note, source: source, chapter: chapter, full: true, open: {}) {
                         do { try store.toggleFavorite(note) } catch { failure = error.localizedDescription }
                     }
+                    Button { tagRequest = NoteTagRequest(rows: [note]) } label: {
+                        Label("编辑标签", systemImage: "tag").frame(maxWidth: .infinity, minHeight: 44)
+                    }.background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
                     if let failure { Text(failure).foregroundStyle(.red) }
                     if let reason = source.reason(note) {
                         Label(reason, systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
@@ -702,6 +849,7 @@ private struct NoteCenterDetail: View {
             } else { Text("这条笔记已删除") }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
+        .compatSheet(item: $tagRequest) { NoteTagEditor(store: store, request: $0) }
         .navigationTitle("笔记详情").navigationBarTitleDisplayMode(.inline)
         .compatToolbar(.hidden, for: .tabBar)
     }
@@ -730,6 +878,7 @@ private struct NoteReadingDestination: View {
 
 private struct NoteCenterFilters: View {
     @Binding var query: NoteCenterQuery
+    let tags: [String]
     let colors: [String]
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -738,6 +887,12 @@ private struct NoteCenterFilters: View {
                 Section {
                     Picker("类型", selection: $query.filter.kind) {
                         ForEach(AnnotationQuery.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if !tags.isEmpty || query.tag != nil {
+                        Picker("标签", selection: $query.tag) {
+                            Text("全部标签").tag(nil as String?)
+                            ForEach(tags, id: \.self) { Text($0).tag(Optional($0)) }
+                        }
                     }
                     Picker("来源", selection: $query.source) {
                         Text("全部来源").tag(nil as String?)
@@ -764,12 +919,194 @@ private struct NoteCenterFilters: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("重置") {
+                        query.tag = nil
                         query.source = nil
                         query.filter = AnnotationQuery(keyword: query.filter.keyword, favoritesOnly: query.filter.favoritesOnly)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
+        }.compatPresentationDetents(.medium, .large)
+    }
+}
+
+// MARK: - 笔记标签
+
+private struct NoteTagText: View {
+    let item: ReaderAnnotation
+    var body: some View {
+        Text(verbatim: item.tags.map { "#" + $0 }.joined(separator: "　"))
+            .font(.footnote.weight(.medium)).foregroundStyle(NoveliaStyle.brandGreen)
+    }
+}
+
+private struct NoteTagRequest: Identifiable {
+    let id = UUID()
+    let rows: [ReaderAnnotation]
+    var remove = false
+    var batch = false
+}
+
+/// 同一面板用于单条编辑和批量增减。批量操作仅改变勾选的标签，不会覆盖各条原有的不同标签。
+private struct NoteTagEditor: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    let request: NoteTagRequest
+    var completed: () -> Void = {}
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var selected: Set<String>
+    @State private var created = Set<String>()
+    @State private var failure: String?
+
+    init(store: ReaderAnnotationStore, request: NoteTagRequest, completed: @escaping () -> Void = {}) {
+        self.store = store
+        self.request = request
+        self.completed = completed
+        _selected = State(initialValue: request.batch ? [] : Set(request.rows.first?.tags ?? []))
+    }
+
+    private var available: [String] {
+        let notes = request.remove ? request.rows : Array(store.records.values)
+        return Set(notes.filter { !$0.isDeleted }.flatMap(\.tags)).union(created).sorted()
+    }
+
+    private func add() {
+        guard let label = ReaderAnnotation.tagName(name) else {
+            failure = ReaderAnnotationStore.NoteTagError.invalid.localizedDescription
+            return
+        }
+        created.insert(label)
+        selected.insert(label)
+        name = ""
+    }
+
+    private func save() {
+        if !request.remove && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let label = ReaderAnnotation.tagName(name) else {
+                failure = ReaderAnnotationStore.NoteTagError.invalid.localizedDescription
+                return
+            }
+            selected.insert(label)
+        }
+        let previous = Set(request.rows.first?.tags ?? [])
+        let removing = request.batch ? (request.remove ? selected : []) : previous.subtracting(selected)
+        do {
+            try store.organize(request.rows, adding: request.remove ? [] : selected, removing: removing)
+            completed()
+            dismiss()
+        } catch { failure = error.localizedDescription }
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            List {
+                if !request.remove {
+                    Section {
+                        HStack {
+                            Image(systemName: "number").foregroundStyle(NoveliaStyle.brandGreen)
+                            TextField("新标签", text: $name).submitLabel(.done).onSubmit(add)
+                            Button("添加", action: add).buttonStyle(.borderless)
+                                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                Section(request.batch ? "已选 \(request.rows.count) 条笔记" : "选择标签") {
+                    if available.isEmpty {
+                        Text(request.remove ? "所选笔记没有标签" : "输入标签名称，保存后即可在其他笔记中使用。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(available, id: \.self) { label in
+                        Button {
+                            if !selected.insert(label).inserted { selected.remove(label) }
+                        } label: {
+                            HStack {
+                                Text("# " + label).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: selected.contains(label) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected.contains(label) ? NoveliaStyle.brandGreen : Color.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(label)
+                            .accessibilityAddTraits(selected.contains(label) ? .isSelected : [])
+                    }
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+            }
+            .navigationTitle(request.batch ? (request.remove ? "批量移除标签" : "批量添加标签") : "编辑标签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: save)
+                        .disabled(request.batch && selected.isEmpty && (request.remove || name.isEmpty))
+                }
+            }
+        }.compatPresentationDetents(.medium, .large)
+    }
+}
+
+private struct NoteTagManager: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    let label: String
+    let rows: [ReaderAnnotation]
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var deleting = false
+    @State private var choosingTarget = false
+    @State private var merging = false
+    @State private var failure: String?
+
+    private var target: String? { ReaderAnnotation.tagName(name) }
+    private var otherTags: [String] {
+        Set(store.records.values.filter { !$0.isDeleted }.flatMap(\.tags)).subtracting([label]).sorted()
+    }
+    private func apply(_ replacement: String?) {
+        do {
+            try store.renameTag(label, to: replacement, expected: rows)
+            dismiss()
+        } catch { failure = error.localizedDescription }
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            Form {
+                Section("重命名「\(label)」") {
+                    TextField("新名称", text: $name)
+                    Button("保存名称") {
+                        guard let target else { failure = ReaderAnnotationStore.NoteTagError.invalid.localizedDescription; return }
+                        if otherTags.contains(target) { merging = true } else { apply(target) }
+                    }.disabled(name.isEmpty || target == label)
+                }
+                if !otherTags.isEmpty {
+                    Button { choosingTarget.toggle() } label: {
+                        HStack {
+                            Label("合并到其他标签", systemImage: "arrow.triangle.merge")
+                            Spacer()
+                            Image(systemName: choosingTarget ? "chevron.up" : "chevron.down").font(.caption)
+                        }
+                    }.accessibilityLabel("合并到其他标签")
+                    if choosingTarget {
+                        ForEach(otherTags, id: \.self) { value in
+                            Button { name = value; merging = true } label: {
+                                Label(value, systemImage: "number").foregroundStyle(.primary)
+                            }.accessibilityIdentifier("tag-target-" + value)
+                        }
+                    }
+                }
+                Section {
+                    Button("删除标签", role: .destructive) { deleting = true }
+                } footer: { Text("涉及 \(rows.count) 条笔记。删除标签会保留摘录和笔记正文。") }
+                if let failure { Text(failure).foregroundStyle(.red) }
+            }
+            .navigationTitle("管理标签").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .alert("删除「\(label)」？", isPresented: $deleting) {
+                Button("取消", role: .cancel) {}
+                Button("确认删除", role: .destructive) { apply(nil) }
+            } message: { Text("从 \(rows.count) 条笔记中移除标签，笔记内容不会被删除。") }
+            .alert("合并到「\(target ?? "")」？", isPresented: $merging) {
+                Button("取消", role: .cancel) {}
+                Button("确认合并") { if let target { apply(target) } }
+            } message: { Text("将 \(rows.count) 条笔记的「\(label)」替换为目标标签，已有的相同标签只保留一个。") }
         }.compatPresentationDetents(.medium, .large)
     }
 }

@@ -67,6 +67,33 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
     var customColorHex: String? = nil
     /// 收藏归这条摘录所有，与本机的收藏色板互不影响。旧记录缺省为未收藏。
     var favorite: Bool? = nil
+    /// 标签独立合并，不能让一次整理操作覆盖另一台设备的正文编辑，或复活已删除的笔记。
+    struct TagChange: Codable, Equatable, Sendable {
+        let date: Date
+        let removed: Bool
+
+        func merged(with other: Self) -> Self {
+            if date == other.date { return removed ? self : other }
+            return date > other.date ? self : other
+        }
+    }
+    // 缺省表示旧记录未携带标签信息。移除时保留时间，防止旧清单把标签加回来。
+    var tagChanges: [String: TagChange]? = nil
+    // 整理时间参与列表排序，但不参与正文版本裁决。
+    var organizedAt: Date {
+        max(updatedAt, tagChanges?.values.map(\.date).max() ?? updatedAt)
+    }
+    var tags: [String] {
+        (tagChanges ?? [:]).compactMap { $0.value.removed ? nil : $0.key }.sorted()
+    }
+    static func tagName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#＃")).trimmingCharacters(in: .whitespaces)
+            .precomposedStringWithCanonicalMapping
+        guard !name.isEmpty, name.count <= 24, name.utf8.count <= 128,
+              name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return name
+    }
     // 旧记录没有范围字段，仍按正文选区处理。自由笔记不使用虚构引文或页内定位。
     enum NoteScope: String, Codable, Sendable {
         case book, chapter
@@ -98,7 +125,8 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
 
     // 新建草稿的输入独立保存，目标快照可以暂时没有正文。
     var isValidDraftTarget: Bool {
-        guard Self.isValidBookKey(bookKey), chapterIndex >= 0,
+        guard tagChanges?.allSatisfy({ Self.tagName($0.key) == $0.key && $0.value.date.timeIntervalSince1970.isFinite }) != false,
+              Self.isValidBookKey(bookKey), chapterIndex >= 0,
               customColorHex == nil || Self.normalizedHex(customColorHex) != nil,
               (chapterID?.count ?? 0) <= 1_000, (resourceHref?.utf8.count ?? 0) <= 2_048,
               (sectionTitle?.utf16.count ?? 0) <= 512,
@@ -135,7 +163,13 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
                        _ remote: [String: ReaderAnnotation]) -> [String: ReaderAnnotation] {
         var result = local.filter { $0.key == $0.value.id.uuidString && $0.value.isValid }
         for (key, value) in remote where key == value.id.uuidString && value.isValid {
-            if value.updatedAt > (result[key]?.updatedAt ?? .distantPast) { result[key] = value }
+            guard let previous = result[key] else { result[key] = value; continue }
+            var winner = value.updatedAt > previous.updatedAt ? value : previous
+            if previous.bookKey == value.bookKey, !winner.isDeleted {
+                let changes = (previous.tagChanges ?? [:]).merging(value.tagChanges ?? [:]) { $0.merged(with: $1) }
+                winner.tagChanges = changes.isEmpty ? nil : changes
+            }
+            result[key] = winner
         }
         return result
     }
@@ -391,6 +425,7 @@ struct AnnotationQuery: Equatable {
                   style == nil || (item.noteScope == nil && item.style == style),
                   notes == .all || item.hasNote == (notes == .withNote) else { return false }
             return term.isEmpty || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
+                || item.tags.contains { $0.localizedStandardContains(term) }
         }
         guard order != .chapter else { return matches }
         return matches.sorted { order == .newest ? $0.createdAt > $1.createdAt : $0.createdAt < $1.createdAt }
@@ -461,6 +496,7 @@ struct NoteCenterQuery: Equatable {
     var order = Order.updated
     var bookKey: String?
     var source: String?
+    var tag: String?
 
     func results(_ items: [ReaderAnnotation], titles: [String: String], chapters: [UUID: String],
                  sources: [String: String]) -> [ReaderAnnotation] {
@@ -469,14 +505,16 @@ struct NoteCenterQuery: Equatable {
         base.keyword = ""
         base.order = .chapter
         return base.results(in: items).filter { item in
-            guard bookKey == nil || bookKey == item.bookKey,
+            guard tag.map({ item.tagChanges?[$0]?.removed == false }) ?? true,
+                  bookKey == nil || bookKey == item.bookKey,
                   source == nil || source == sources[item.bookKey] else { return false }
             return term.isEmpty || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
                 || titles[item.bookKey]?.localizedStandardContains(term) == true
                 || chapters[item.id]?.localizedStandardContains(term) == true
+                || item.tags.contains { $0.localizedStandardContains(term) || ("#" + $0).localizedStandardContains(term) }
         }.sorted { a, b in
             switch order {
-            case .updated: if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            case .updated: if a.organizedAt != b.organizedAt { return a.organizedAt > b.organizedAt }
             case .newest: if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
             case .oldest: if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
             case .book:
