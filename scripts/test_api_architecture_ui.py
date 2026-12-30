@@ -2653,6 +2653,57 @@ final class TapTests: XCTestCase {
   input.tap(); input.typeText(name)
   app.buttons["添加"].firstMatch.tap()
  }
+ func testNoteCenterReview() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let random = app.buttons["随机回顾"].firstMatch
+  XCTAssertTrue(random.waitForExistence(timeout:8))
+  toolbarShot(app,"review-list")
+  random.tap()
+  let next = app.buttons["换一条"].firstMatch
+  XCTAssertTrue(next.waitForExistence(timeout:6))
+  let phrases = ["段落28号", "重读时", "终点和出发", "沿着旧路", "船靠岸时"]
+  var seen = Set<String>()
+  for i in 0..<5 {
+   let current = phrases.filter { phrase in
+    app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",phrase)).firstMatch.exists
+   }
+   XCTAssertEqual(current.count,1)
+   XCTAssertTrue(seen.insert(current[0]).inserted)
+   if current[0] == "船靠岸时" { toolbarShot(app,"review-card") }
+   if i < 4 { next.tap() }
+  }
+  app.navigationBars["随机回顾"].buttons.element(boundBy:0).tap()
+  app.segmentedControls.firstMatch.buttons["收藏"].tap()
+  XCTAssertTrue(random.waitForExistence(timeout:6)); random.tap()
+  XCTAssertTrue(app.buttons["没有其他匹配的笔记"].waitForExistence(timeout:6))
+  XCTAssertTrue(app.buttons["取消收藏"].firstMatch.exists)
+  app.buttons["note-center-read"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["reader-book-info"].firstMatch.waitForExistence(timeout:12))
+  zeroExternalRequests(app)
+ }
+ func testNoteCenterExport() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let select = app.navigationBars["笔记中心"].buttons["选择"]
+  XCTAssertTrue(select.waitForExistence(timeout:8)); select.tap()
+  app.buttons["全选"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["已选 5 条"].waitForExistence(timeout:5))
+  toolbarShot(app,"review-batch")
+  app.buttons["导出 Markdown"].firstMatch.tap()
+  let share = app.buttons["分享或存储文件"].firstMatch
+  XCTAssertTrue(share.waitForExistence(timeout:8))
+  XCTAssertTrue(app.staticTexts["3 本书 · 5 条记录"].firstMatch.exists)
+  toolbarShot(app,"review-md")
+  app.buttons["复制"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["已复制"].firstMatch.waitForExistence(timeout:5))
+  app.segmentedControls.buttons["分书打包 ZIP"].firstMatch.tap()
+  XCTAssertTrue(share.waitForExistence(timeout:8))
+  toolbarShot(app,"review-zip")
+  share.tap()
+  sleep(2)
+  toolbarShot(app,"review-share")
+ }
  func testNoteTagsBatch() {
   let app = centerApp("txt")
   defer { app.terminate() }

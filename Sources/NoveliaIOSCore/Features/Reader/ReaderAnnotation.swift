@@ -400,10 +400,10 @@ enum LibraryGlobalSearch {
 }
 
 /// 输入由单书 Store 按原文位置排序。列表与导出消费同一份结果，避免分享被筛掉的笔记。
-struct AnnotationQuery: Equatable {
-    enum NoteFilter: String, CaseIterable { case all = "不限笔记", withNote = "有笔记", withoutNote = "无笔记" }
-    enum Order: String, CaseIterable { case chapter = "章节顺序", newest = "最新创建", oldest = "最早创建" }
-    enum Kind: String, CaseIterable { case all = "全部类型", excerpt = "摘录", chapter = "章节笔记", book = "整书笔记" }
+struct AnnotationQuery: Equatable, Sendable {
+    enum NoteFilter: String, CaseIterable, Sendable { case all = "不限笔记", withNote = "有笔记", withoutNote = "无笔记" }
+    enum Order: String, CaseIterable, Sendable { case chapter = "章节顺序", newest = "最新创建", oldest = "最早创建" }
+    enum Kind: String, CaseIterable, Sendable { case all = "全部类型", excerpt = "摘录", chapter = "章节笔记", book = "整书笔记" }
     var kind = Kind.all
     var keyword = ""
     var notes = NoteFilter.all
@@ -490,8 +490,8 @@ struct ReaderPassage: Identifiable {
 }
 
 /// 跨书查询按存储身份聚合，标题只参与展示与搜索，不能用来合并同名书。
-struct NoteCenterQuery: Equatable {
-    enum Order: String, CaseIterable { case updated = "最近更新", newest = "最新创建", oldest = "最早创建", book = "书籍顺序" }
+struct NoteCenterQuery: Equatable, Sendable {
+    enum Order: String, CaseIterable, Sendable { case updated = "最近更新", newest = "最新创建", oldest = "最早创建", book = "书籍顺序" }
     var filter = AnnotationQuery()
     var order = Order.updated
     var bookKey: String?
@@ -504,23 +504,35 @@ struct NoteCenterQuery: Equatable {
         let term = base.trimmed
         base.keyword = ""
         base.order = .chapter
-        return base.results(in: items).filter { item in
+        // 每本书只匹配一次标题，避免在排序比较器里反复遍历标签历史和比较长书名。
+        let matchingBooks = term.isEmpty ? Set<String>() : Set(titles.compactMap { $0.value.localizedStandardContains(term) ? $0.key : nil })
+        let matches = base.results(in: items).filter { item in
             guard tag.map({ item.tagChanges?[$0]?.removed == false }) ?? true,
                   bookKey == nil || bookKey == item.bookKey,
                   source == nil || source == sources[item.bookKey] else { return false }
-            return term.isEmpty || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
-                || titles[item.bookKey]?.localizedStandardContains(term) == true
+            return term.isEmpty || matchingBooks.contains(item.bookKey) || item.quote.localizedStandardContains(term) || item.note.localizedStandardContains(term)
                 || chapters[item.id]?.localizedStandardContains(term) == true
                 || item.tags.contains { $0.localizedStandardContains(term) || ("#" + $0).localizedStandardContains(term) }
-        }.sorted { a, b in
+        }
+        var ranks: [String: Int] = [:]
+        if order == .book {
+            let keys = Set(matches.map(\.bookKey)).sorted { a, b in
+                let comparison = (titles[a] ?? "").localizedStandardCompare(titles[b] ?? "")
+                return comparison == .orderedSame ? a < b : comparison == .orderedAscending
+            }
+            for (index, key) in keys.enumerated() { ranks[key] = index }
+        }
+        let times = order == .updated ? Dictionary(matches.map { ($0.id, $0.organizedAt) }, uniquingKeysWith: max) : [:]
+        return matches.sorted { a, b in
             switch order {
-            case .updated: if a.organizedAt != b.organizedAt { return a.organizedAt > b.organizedAt }
+            case .updated:
+                let left = times[a.id] ?? a.updatedAt, right = times[b.id] ?? b.updatedAt
+                if left != right { return left > right }
             case .newest: if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
             case .oldest: if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
             case .book:
                 if a.bookKey != b.bookKey {
-                    let comparison = (titles[a.bookKey] ?? "").localizedStandardCompare(titles[b.bookKey] ?? "")
-                    return comparison == .orderedSame ? a.bookKey < b.bookKey : comparison == .orderedAscending
+                    return (ranks[a.bookKey] ?? 0) < (ranks[b.bookKey] ?? 0)
                 }
                 if a.chapterIndex != b.chapterIndex { return a.chapterIndex < b.chapterIndex }
                 if a.startUTF16 != b.startUTF16 { return a.startUTF16 < b.startUTF16 }
@@ -540,5 +552,77 @@ extension ReaderAnnotation {
             target.chapterIndex = index
         }
         return (0..<count).contains(target.chapterIndex) ? target : nil
+    }
+}
+
+/// 每轮只保存标识。切换下一条时重新校验可见范围，收藏、标签变化及同步删除即时生效。
+struct NoteReviewDeck {
+    private var seen = Set<UUID>()
+    private(set) var current: UUID?
+
+    mutating func next(in ids: [UUID]) -> UUID? {
+        guard !ids.isEmpty else { current = nil; seen.removeAll(); return nil }
+        var choices = ids.filter { !seen.contains($0) }
+        if choices.isEmpty {
+            seen.removeAll()
+            choices = ids.count > 1 ? ids.filter { $0 != current } : ids
+        }
+        current = choices.randomElement()
+        if let current { seen.insert(current) }
+        return current
+    }
+}
+
+/// 导出快照不携带文件路径、账号、书籍哈希或同步元数据。仅用存储键分组，不按书名合并。
+struct NoteMarkdownExport: Sendable {
+    struct Book: Sendable {
+        let filename: String
+        let text: String
+    }
+    let books: [Book]
+    let count: Int
+    var combined: String { books.map(\.text).joined(separator: "\n\n---\n\n") }
+
+    init(_ rows: [ReaderAnnotation], titles: [String: String], chapters: [UUID: String]) {
+        let active = rows.filter { !$0.isDeleted }
+        count = active.count
+        let groups = Dictionary(grouping: active, by: \.bookKey)
+        var seen = Set<String>()
+        let keys = active.map(\.bookKey).filter { seen.insert($0).inserted }
+        books = keys.enumerated().map { index, key in
+            let raw = (titles[key] ?? "").components(separatedBy: .newlines).joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            let title = raw.isEmpty ? "未找到原书" : raw
+            // 序号防止同名文件冲突。按 UTF-8 字节限制文件名，保留完整字符。
+            var stem = ""
+            for ch in title {
+                let part = String(ch)
+                guard stem.utf8.count + part.utf8.count <= 160 else { break }
+                stem += part.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)) == nil ? part : "_"
+            }
+            let name = String(format: "%02d ", index + 1) + (stem.isEmpty ? "笔记" : stem) + ".md"
+            let sorted = (groups[key] ?? []).sorted { a, b in
+                if (a.noteScope == .book) != (b.noteScope == .book) { return a.noteScope == .book }
+                if a.chapterIndex != b.chapterIndex { return a.chapterIndex < b.chapterIndex }
+                if a.startUTF16 != b.startUTF16 { return a.startUTF16 < b.startUTF16 }
+                return a.id.uuidString < b.id.uuidString
+            }
+            var lines = ["# " + title, ""]
+            var previous: String?
+            for item in sorted {
+                let chapter = chapters[item.id] ?? item.sectionTitle ?? "第 \(item.chapterIndex + 1) 章"
+                let heading = item.noteScope == .book ? "整书笔记" : chapter.components(separatedBy: .newlines).joined(separator: " ")
+                let section = item.noteScope == .book ? "book" : "\(item.chapterIndex)|\(heading)"
+                if previous != section { lines += ["## " + heading, ""]; previous = section }
+                else { lines += ["---", ""] }
+                if item.noteScope == nil {
+                    let text = item.quote.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                    lines += ["> " + text.replacingOccurrences(of: "\n", with: "\n> "), ""]
+                } else if item.noteScope == .chapter { lines += ["**章节笔记**", ""] }
+                if item.hasNote { lines += [item.note, ""] }
+                if !item.tags.isEmpty { lines += [item.tags.map { "#" + $0 }.joined(separator: "  "), ""] }
+            }
+            return Book(filename: name, text: lines.joined(separator: "\n"))
+        }
     }
 }

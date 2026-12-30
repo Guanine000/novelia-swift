@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 import UIKit
+import ReadiumZIPFoundation
 
 /// 独立页面与阅读抽屉共用同一份列表和筛选规则。
 struct ReaderAnnotationsSheet: View {
@@ -453,6 +454,69 @@ struct NoteCenterView: View {
     @State private var selection: [UUID: ReaderAnnotation] = [:]
     @State private var tagRequest: NoteTagRequest?
     @State private var managing: TagSelection?
+    @State private var review: NoteReviewDeck?
+    @State private var exporting: NoteExportRequest?
+    @State private var cachedRows: [ReaderAnnotation] = []
+    @State private var applied: SearchKey?
+    @State private var generation = 0
+    @State private var onlineKeys = Set<String>()
+    @State private var snapshot = CenterSnapshot()
+
+    // 选择和弹窗更新不应重读书库或重新排序。数据源变化时单独刷新只读快照。
+    private struct CenterSnapshot {
+        var items: [ReaderAnnotation] = []
+        var map: [String: NoteSource] = [:]
+        var chapters: [UUID: String] = [:]
+    }
+    private struct CatalogKey: Equatable {
+        let scope: String
+        let keys: Set<String>
+    }
+    private struct SearchKey: Equatable {
+        let query: NoteCenterQuery
+        let generation: Int
+    }
+    private func refreshSnapshot() {
+        let items = store.records.values.filter { !$0.isDeleted }
+        onlineKeys = Set(items.lazy.map(\.bookKey).filter { $0.hasPrefix("online:") })
+        let map = sources(items)
+        let chapters = Dictionary(uniqueKeysWithValues: items.map { ($0.id, chapter($0, map[$0.bookKey])) })
+        snapshot = CenterSnapshot(items: items, map: map, chapters: chapters)
+        generation &+= 1
+    }
+
+    private func search(_ key: SearchKey) async {
+        if applied == key { return }
+        let data = snapshot
+        if !key.query.filter.trimmed.isEmpty && data.items.count > 300 {
+            do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+        }
+        let items = data.items, titles = data.map.mapValues(\.title)
+        let chapters = data.chapters, kinds = data.map.mapValues(\.kind)
+        let work = Task.detached(priority: .userInitiated) {
+            key.query.results(items, titles: titles, chapters: chapters, sources: kinds)
+        }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled, key.generation == generation, key.query == query else { return }
+        cachedRows = result
+        applied = key
+    }
+
+    private func reviewNext(_ rows: [ReaderAnnotation]) {
+        var deck = review ?? NoteReviewDeck()
+        if deck.next(in: rows.map(\.id)) != nil { review = deck }
+    }
+
+    private func exportSelection() {
+        let rows = cachedRows.filter { selection[$0.id] != nil }
+        guard !rows.isEmpty, rows.count == selection.count,
+              rows.allSatisfy({ store.annotation(id: $0.id) == selection[$0.id] }) else {
+            failure = "部分笔记已变更，请重新选择后导出。"
+            return
+        }
+        exporting = NoteExportRequest(rows: rows, titles: snapshot.map.mapValues(\.title), chapters: snapshot.chapters)
+    }
+
 
     private struct TagSelection: Identifiable {
         let id: String
@@ -478,9 +542,18 @@ struct NoteCenterView: View {
         } catch { failure = error.localizedDescription }
     }
 
+    private struct NoteBatchLabelStyle: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            VStack(spacing: 4) {
+                configuration.icon.font(.body)
+                configuration.title.font(.caption)
+            }
+        }
+    }
+
     private struct NoteBatchButtonStyle: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View {
-            configuration.label.foregroundStyle(NoveliaStyle.brandGreen).frame(maxWidth: .infinity, minHeight: 44)
+            configuration.label.labelStyle(NoteBatchLabelStyle()).foregroundStyle(NoveliaStyle.brandGreen).frame(maxWidth: .infinity, minHeight: 48)
                 .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.55 : 1)
         }
     }
@@ -500,6 +573,9 @@ struct NoteCenterView: View {
                 Button("取消收藏") { batchFavorite(false) }
             } label: { Label("收藏", systemImage: "star") }
             .accessibilityLabel("批量收藏菜单")
+            Divider().frame(height: 22)
+            Button(action: exportSelection) { Label("导出", systemImage: "square.and.arrow.up") }
+                .accessibilityLabel("导出 Markdown")
         }
         .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
         .buttonStyle(NoteBatchButtonStyle())
@@ -555,18 +631,41 @@ struct NoteCenterView: View {
             let label = store.sourceLabels[item.id.uuidString]
             let resume = novel.map { settings.defaults.integer(forKey: ReadingProgressStore.chapterKey(novelID: $0.id)) } ?? 0
             map[item.bookKey] = NoteSource(novel: novel, resumeChapter: resume, title: novel?.title ?? label?.book ?? "未找到原书",
-                                          kind: novel != nil ? "在线" : "原书缺失")
+                                          kind: item.bookKey.hasPrefix("online:") ? "在线" : "原书缺失")
         }
         return map
     }
 
     var body: some View {
-        let items = store.records.values.filter { !$0.isDeleted }
-        let map = sources(items)
-        let chapters = Dictionary(uniqueKeysWithValues: items.map { item in
-            (item.id, chapter(item, map[item.bookKey]))
-        })
-        let rows = query.results(items, titles: map.mapValues(\.title), chapters: chapters, sources: map.mapValues(\.kind))
+        let key = SearchKey(query: query, generation: generation)
+        return centerContent
+            .onAppear { refreshSnapshot() }
+            .onReceive(store.$records.dropFirst()) { _ in
+                // @Published 在赋值前发送，下一次主线程调度才能读取新记录。
+                Task { @MainActor in refreshSnapshot() }
+            }
+            .onReceive(library.$hashByBook.dropFirst()) { _ in Task { @MainActor in refreshSnapshot() } }
+            .onReceive(web.$books.dropFirst()) { _ in Task { @MainActor in refreshSnapshot() } }
+            .onReceive(wenku.$books.dropFirst()) { _ in Task { @MainActor in refreshSnapshot() } }
+            .onReceive(cloud.objectWillChange) { _ in Task { @MainActor in refreshSnapshot() } }
+            .task(id: key) { await search(key) }
+            .compatSheet(item: $exporting) { NoteExportPreview(request: $0) }
+            .compatNavigationDestination(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
+                if let id = review?.current, let note = store.annotation(id: id), let source = snapshot.map[note.bookKey] {
+                    NoteCenterDetail(store: store, id: id, source: source, chapter: snapshot.chapters[id] ?? "",
+                        next: { reviewNext(cachedRows) },
+                        canAdvance: applied == key && cachedRows.contains { $0.id != id })
+                        .id(id)
+                } else { Text("这条笔记已删除") }
+            }
+    }
+
+    @ViewBuilder private var centerContent: some View {
+        let items = snapshot.items
+        let map = snapshot.map
+        let chapters = snapshot.chapters
+        let rows = cachedRows
+        let ready = applied == SearchKey(query: query, generation: generation)
         VStack(spacing: 8) {
             HStack(spacing: 10) {
                 HStack {
@@ -624,7 +723,11 @@ struct NoteCenterView: View {
                     }
                 }
             }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 32)
-            if rows.isEmpty {
+            if !ready && !selecting && (cachedRows.isEmpty || applied?.query != query) {
+                Spacer()
+                ProgressView()
+                Spacer()
+            } else if rows.isEmpty {
                 Spacer()
                 Image(systemName: "note.text").font(.largeTitle).foregroundStyle(.secondary)
                 Text(items.isEmpty ? "还没有摘录或笔记" : "没有匹配的笔记").font(.headline)
@@ -653,11 +756,18 @@ struct NoteCenterView: View {
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { batchControls } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { batchControls.disabled(!ready) } }
         .toolbar {
             ToolbarItem(placement: .compatTopBarTrailing) {
                 if selecting { Button("取消") { finishSelection() } }
-                else if !grouping && !rows.isEmpty { Button("选择") { selecting = true } }
+                else if !grouping && !rows.isEmpty && ready {
+                    HStack(spacing: 2) {
+                        Button { reviewNext(rows) } label: {
+                            Image(systemName: "shuffle").frame(minWidth: 36, minHeight: 44)
+                        }.accessibilityLabel("随机回顾")
+                        Button("选择") { selecting = true }
+                    }
+                }
             }
         }
         .compatSheet(item: $tagRequest) { request in
@@ -680,14 +790,19 @@ struct NoteCenterView: View {
             NoteCenterFilters(query: $query, tags: Set(items.flatMap(\.tags)).sorted(), colors: Set(items.filter { $0.noteScope == nil }.map(\.inkKey)).sorted())
         }
         .task(id: "\(auth.offlineAccountScope)|\(web.isReady)|\(wenku.isReady)") {
-            let scope = auth.offlineAccountScope
             // 从「我的」冷启动时书库标签可能尚未出现，此处只请求已有书库实例补齐身份。
             let books = library.books(web: web, wenku: wenku, cloud: cloud)
             if web.isReady && wenku.isReady && books.contains(where: { !$0.isCloudOnly && library.hashByBook[$0.key] == nil }) {
                 await library.refreshHashes(for: books)
             }
+            guard !Task.isCancelled else { return }
+            refreshSnapshot()
+        }
+        // 首次进入时列表快照可能还未建立。使用实际笔记身份集合驱动加载，避免捕获空列表。
+        .task(id: CatalogKey(scope: auth.offlineAccountScope, keys: onlineKeys)) {
+            let scope = auth.offlineAccountScope
             var novels = [String: Novel]()
-            for key in Set(items.map(\.bookKey)) where key.hasPrefix("online:") && novels[key] == nil {
+            for key in onlineKeys {
                 guard !Task.isCancelled else { return }
                 novels[key] = await settings.offlineChapters.cachedCatalog(bookID: String(key.dropFirst(7)), account: scope)
             }
@@ -697,6 +812,7 @@ struct NoteCenterView: View {
                 Dictionary(novel.chapters.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
             }
             account = scope; catalogs = novels
+            refreshSnapshot()
         }
         .onValueChange(of: selecting ? rows.map(\.id) : []) { _, ids in
             // 若同步改变当前结果，不对已消失的条目执行批量操作。
@@ -822,6 +938,8 @@ private struct NoteCenterDetail: View {
     let id: UUID
     let source: NoteSource
     let chapter: String
+    var next: (() -> Void)? = nil
+    var canAdvance = false
     @State private var failure: String?
 
     var body: some View {
@@ -834,6 +952,12 @@ private struct NoteCenterDetail: View {
                     Button { tagRequest = NoteTagRequest(rows: [note]) } label: {
                         Label("编辑标签", systemImage: "tag").frame(maxWidth: .infinity, minHeight: 44)
                     }.background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+                    if let next {
+                        Button(action: next) {
+                            Label(canAdvance ? "换一条" : "没有其他匹配的笔记", systemImage: "shuffle")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }.disabled(!canAdvance)
+                    }
                     if let failure { Text(failure).foregroundStyle(.red) }
                     if let reason = source.reason(note) {
                         Label(reason, systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
@@ -850,7 +974,7 @@ private struct NoteCenterDetail: View {
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .compatSheet(item: $tagRequest) { NoteTagEditor(store: store, request: $0) }
-        .navigationTitle("笔记详情").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(next == nil ? "笔记详情" : "随机回顾").navigationBarTitleDisplayMode(.inline)
         .compatToolbar(.hidden, for: .tabBar)
     }
 }
@@ -1108,5 +1232,137 @@ private struct NoteTagManager: View {
                 Button("确认合并") { if let target { apply(target) } }
             } message: { Text("将 \(rows.count) 条笔记的「\(label)」替换为目标标签，已有的相同标签只保留一个。") }
         }.compatPresentationDetents(.medium, .large)
+    }
+}
+
+// MARK: - 批量导出
+
+/// 只在用户点导出后生成快照，预览、复制和文件均取自同一批选择。
+private struct NoteExportRequest: Identifiable, Sendable {
+    let id = UUID()
+    let rows: [ReaderAnnotation]
+    let titles: [String: String]
+    let chapters: [UUID: String]
+}
+
+private struct NoteExportPreview: View {
+    let request: NoteExportRequest
+    @Environment(\.dismiss) private var dismiss
+    @State private var split = false
+    @State private var document: NoteMarkdownExport?
+    @State private var url: URL?
+    @State private var preview = ""
+    @State private var failure: String?
+    @State private var copied = false
+
+    var body: some View {
+        CompatNavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("文件格式", selection: $split) {
+                        Text("合并为 Markdown").tag(false)
+                        Text("分书打包 ZIP").tag(true)
+                    }.pickerStyle(.segmented)
+                    if let document {
+                        Text("\(document.books.count) 本书 · \(document.count) 条记录")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if split {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(document.books, id: \.filename) { book in
+                                    Label(book.filename, systemImage: "doc.text").lineLimit(2)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+                        } else {
+                            Text(verbatim: preview).font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled).lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(16).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                    else if url == nil { ProgressView("正在生成文件…").frame(maxWidth: .infinity) }
+                }.padding(16)
+            }
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .navigationTitle("导出笔记").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                if let url, url.pathExtension == (split ? "zip" : "md") {
+                    HStack(spacing: 14) {
+                        if !split {
+                            Button {
+                                Task {
+                                    do {
+                                        let text = try await Task.detached { try String(contentsOf: url, encoding: .utf8) }.value
+                                        guard self.url == url, !split else { return }
+                                        UIPasteboard.general.string = text
+                                        copied = true
+                                    } catch {
+                                        if self.url == url { failure = "复制失败：" + error.localizedDescription }
+                                    }
+                                }
+                            } label: { Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                        }
+                        CompatShareLink(item: url) {
+                            Label("分享或存储文件", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                        }.buttonStyle(.borderedProminent)
+                    }.padding(.horizontal, 18).padding(.vertical, 10).background(.regularMaterial)
+                }
+            }
+        }
+        .compatPresentationDetents(split ? .height(360) : .height(640), .large)
+        .task(id: split) { await prepare(split) }
+        .onDisappear { cleanup() }
+    }
+
+    private func cleanup() {
+        if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        url = nil
+    }
+
+    private func prepare(_ zip: Bool) async {
+        cleanup()
+        failure = nil
+        copied = false
+        let request = request
+        let prepared = document
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NoteExport-" + UUID().uuidString)
+        let task = Task.detached(priority: .userInitiated) { () throws -> (NoteMarkdownExport, String, URL) in
+            let export = prepared ?? NoteMarkdownExport(request.rows, titles: request.titles, chapters: request.chapters)
+            try Task.checkCancellation()
+            let file = directory.appendingPathComponent(zip ? "阅读笔记.zip" : "阅读笔记.md")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var excerpt = ""
+            if zip {
+                let archive = try await Archive(url: file, accessMode: .create)
+                for book in export.books {
+                    try Task.checkCancellation()
+                    let bytes = Data(book.text.utf8)
+                    try await archive.addEntry(with: book.filename, type: .file,
+                        uncompressedSize: Int64(bytes.count), compressionMethod: .deflate) { position, size in
+                        let start = Int(position)
+                        return bytes.subdata(in: start..<min(bytes.count, start + size))
+                    }
+                }
+            } else {
+                let text = export.combined
+                try text.write(to: file, atomically: true, encoding: .utf8)
+                // 限制界面排版量，复制和分享始终使用完整文件。
+                excerpt = String(text.prefix(4000))
+                if excerpt.utf8.count < text.utf8.count { excerpt += "\n\n… 仅预览前 4000 字，文件包含全部内容。" }
+            }
+            return (export, excerpt, file)
+        }
+        do {
+            let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            try Task.checkCancellation()
+            document = result.0
+            preview = result.1
+            url = result.2
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            if !Task.isCancelled { failure = "生成文件失败：" + error.localizedDescription }
+        }
     }
 }

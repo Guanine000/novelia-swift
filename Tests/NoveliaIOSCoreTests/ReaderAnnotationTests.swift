@@ -695,3 +695,75 @@ extension ReaderAnnotationTests {
         XCTAssertTrue(ReaderAnnotation.mergedSync(first.records, [key: oldClient])[key]?.isDeleted == true)
     }
 }
+
+extension ReaderAnnotationTests {
+    func testReviewDeckExhaustsScopeBeforeRepeating() throws {
+        var deck = NoteReviewDeck()
+        XCTAssertNil(deck.next(in: []))
+        let ids = (0..<20).map { _ in UUID() }
+        let first = try (0..<ids.count).map { _ in try XCTUnwrap(deck.next(in: ids)) }
+        XCTAssertEqual(Set(first), Set(ids))
+        XCTAssertNotEqual(deck.next(in: ids), first.last)
+        XCTAssertEqual(deck.next(in: [ids[0]]), ids[0])
+        XCTAssertNil(deck.next(in: []))
+        XCTAssertNil(deck.current)
+    }
+
+    func testBatchMarkdownKeepsBookIdentityAndChapterOrder() throws {
+        var excerpt = annotation("epub:a", quote: "潮汐\r\n来信")
+        excerpt.chapterIndex = 4
+        excerpt.tagChanges = ["伏笔": .init(date: Date(), removed: false)]
+        var missing = annotation("txt:missing", quote: "原书已移除")
+        missing.note = "保留的感想"
+        let store = ReaderAnnotationStore()
+        let book = try store.commit(store.prepareNote(bookKey: "epub:a"), color: .yellow, note: "读后感")
+        let chapter = try store.commit(store.prepareNote(bookKey: "epub:a", chapter: 1, title: "第二章"), color: .blue, note: "章节笔记正文")
+        let name = "../同名:书"
+        let result = NoteMarkdownExport([excerpt, missing, chapter, book, annotation(quote: "已删除", deleted: true)],
+            titles: [excerpt.bookKey: name, missing.bookKey: name], chapters: [excerpt.id: "第五章"])
+        XCTAssertEqual(result.books.count, 2)
+        XCTAssertEqual(result.count, 4)
+        XCTAssertEqual(Set(result.books.map(\.filename)).count, 2)
+        XCTAssertTrue(result.books.allSatisfy { !$0.filename.contains("/") && !$0.filename.contains(":") && $0.filename.hasSuffix(".md") })
+        let md = result.books[0].text
+        XCTAssertTrue(md.contains("## 整书笔记\n\n读后感"))
+        XCTAssertTrue(md.contains("> 潮汐\n> 来信"))
+        XCTAssertTrue(md.contains("#伏笔"))
+        XCTAssertLessThan(try XCTUnwrap(md.range(of: "第二章")).lowerBound, try XCTUnwrap(md.range(of: "第五章")).lowerBound)
+        XCTAssertTrue(result.combined.contains("保留的感想"))
+        XCTAssertFalse(result.combined.contains("已删除"))
+        XCTAssertFalse(result.combined.contains("epub:a"))
+    }
+
+    func testLargeNoteCenterQueryAndExport() {
+        var rows: [ReaderAnnotation] = []
+        var titles: [String: String] = [:]
+        for i in 0..<10_000 {
+            let key = "epub:book\(i % 100)"
+            titles[key] = "作品 \(i % 100)"
+            var note = annotation(key, quote: "海边的灯塔和一封信 \(i)", updated: Double(i))
+            note.chapterIndex = i / 100
+            note.favorite = i.isMultiple(of: 2)
+            note.tagChanges = ["回顾": .init(date: note.createdAt, removed: false)]
+            rows.append(note)
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        var query = NoteCenterQuery()
+        let all = query.results(rows, titles: titles, chapters: [:], sources: [:])
+        let sorted = ProcessInfo.processInfo.systemUptime
+        query.filter.favoritesOnly = true
+        query.tag = "回顾"
+        query.filter.keyword = "灯塔"
+        let filtered = query.results(rows, titles: titles, chapters: [:], sources: [:])
+        let found = ProcessInfo.processInfo.systemUptime
+        let export = NoteMarkdownExport(all, titles: titles, chapters: [:])
+        let bytes = export.combined.utf8.count
+        let end = ProcessInfo.processInfo.systemUptime
+        print("NOTE_CENTER_10K sort_ms=\(Int((sorted-start)*1000)) filter_ms=\(Int((found-sorted)*1000)) markdown_ms=\(Int((end-found)*1000)) bytes=\(bytes)")
+        XCTAssertEqual(all.first?.id, rows.last?.id)
+        XCTAssertEqual(filtered.count, 5_000)
+        XCTAssertEqual(export.count, 10_000)
+        XCTAssertEqual(export.books.count, 100)
+        XCTAssertGreaterThan(bytes, 0)
+    }
+}
