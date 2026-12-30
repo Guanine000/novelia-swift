@@ -475,6 +475,19 @@ struct LocalBackupView: View {
     @State private var exportedShare: LibraryArchiveShare?
     @State private var showsImporter = false
 
+    private static var backupImportContentTypes: [UTType] {
+        var types: [UTType] = []
+        for candidate in [
+            UTType(filenameExtension: "zip"),
+            .zip,
+            .archive,
+            .data
+        ].compactMap({ $0 }) where !types.contains(candidate) {
+            types.append(candidate)
+        }
+        return types
+    }
+
     var body: some View {
         Form {
             Section {
@@ -535,13 +548,16 @@ struct LocalBackupView: View {
         }) { share in
             LibraryArchiveShareSheet(url: share.url)
         }
-        .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.zip]) { result in
-            switch result {
-            case .success(let url):
-                startRestore(from: url)
-            case .failure(let error):
-                errorMessage = error.localizedDescription
+        // 改用 EPUBFilePicker（asCopy: true + 独立 fullScreenCover），避免与分享 sheet 冲突，
+        // 以及 iOS 文件提供者中 .zip 因 UTI 差异置灰或 iCloud 占位文件无法直接读取的问题。
+        .fullScreenCover(isPresented: $showsImporter) {
+            EPUBFilePicker(contentTypes: Self.backupImportContentTypes, allowsMultipleSelection: false) { urls in
+                showsImporter = false
+                if let first = urls.first {
+                    startRestore(from: first)
+                }
             }
+            .ignoresSafeArea()
         }
     }
 
@@ -577,7 +593,14 @@ struct LocalBackupView: View {
         summaryMessage = nil
         statusText = "正在打开备份文件…"
         Task { @MainActor in
-            defer { isBusy = false }
+            defer {
+                isBusy = false
+                let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                let candidatePath = url.standardizedFileURL.path
+                if candidatePath.hasPrefix(tempRoot + "/") {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             do {
