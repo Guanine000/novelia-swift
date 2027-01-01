@@ -61,6 +61,16 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Date
     var updatedAt: Date
     var deleted: Bool?
+    /// 只有删除和显式恢复才推进代次。离线正文编辑即使设备时间超前，也不能复活旧版本。
+    var recoveryGeneration: UInt64? = nil
+    var generation: UInt64 { recoveryGeneration ?? 0 }
+
+    mutating func transition(deleting: Bool, after previous: Self, at now: Date) throws {
+        guard previous.generation < UInt64.max - 1 else { throw ReaderAnnotationError.changed }
+        recoveryGeneration = previous.generation + 1
+        deleted = deleting ? true : nil
+        updatedAt = max(now, previous.updatedAt.addingTimeInterval(0.001))
+    }
     /// 旧索引、草稿和 WebDAV 记录没有样式字段，继续按原有底色高亮展示。
     var markStyle: MarkStyle? = nil
     // 保留原有五色枚举作为旧客户端的回退值，精确 RGB 独立随标注同步。
@@ -125,7 +135,7 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
 
     // 新建草稿的输入独立保存，目标快照可以暂时没有正文。
     var isValidDraftTarget: Bool {
-        guard tagChanges?.allSatisfy({ Self.tagName($0.key) == $0.key && $0.value.date.timeIntervalSince1970.isFinite }) != false,
+        guard generation < UInt64.max, tagChanges?.allSatisfy({ Self.tagName($0.key) == $0.key && $0.value.date.timeIntervalSince1970.isFinite }) != false,
               Self.isValidBookKey(bookKey), chapterIndex >= 0,
               customColorHex == nil || Self.normalizedHex(customColorHex) != nil,
               (chapterID?.count ?? 0) <= 1_000, (resourceHref?.utf8.count ?? 0) <= 2_048,
@@ -158,14 +168,30 @@ struct ReaderAnnotation: Codable, Equatable, Identifiable, Sendable {
         return lhs.startUTF16 < rhs.endUTF16 && rhs.startUTF16 < lhs.endUTF16
     }
 
-    /// 按 ID 合并，较新的修改或删除墓碑胜出；时间相同时保留本机。
+    /// 旧记录视为第 0 代。同代先比较编辑时间，完全同时的删除优先。
+    /// 两端同时恢复或编辑时用稳定编码打破平局，避免互换合并顺序后反复覆盖。
+    private func wins(over other: Self) -> Bool {
+        if generation != other.generation { return generation > other.generation }
+        if updatedAt != other.updatedAt { return updatedAt > other.updatedAt }
+        if isDeleted != other.isDeleted { return isDeleted }
+        if self == other { return false }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var a = self, b = other
+        a.tagChanges = nil
+        b.tagChanges = nil
+        guard let left = try? encoder.encode(a), let right = try? encoder.encode(b) else { return false }
+        return right.lexicographicallyPrecedes(left)
+    }
+
     static func merged(_ local: [String: ReaderAnnotation],
                        _ remote: [String: ReaderAnnotation]) -> [String: ReaderAnnotation] {
         var result = local.filter { $0.key == $0.value.id.uuidString && $0.value.isValid }
         for (key, value) in remote where key == value.id.uuidString && value.isValid {
             guard let previous = result[key] else { result[key] = value; continue }
-            var winner = value.updatedAt > previous.updatedAt ? value : previous
-            if previous.bookKey == value.bookKey, !winner.isDeleted {
+            guard previous.bookKey == value.bookKey else { continue }
+            var winner = value.wins(over: previous) ? value : previous
+            if !winner.isDeleted {
                 let changes = (previous.tagChanges ?? [:]).merging(value.tagChanges ?? [:]) { $0.merged(with: $1) }
                 winner.tagChanges = changes.isEmpty ? nil : changes
             }

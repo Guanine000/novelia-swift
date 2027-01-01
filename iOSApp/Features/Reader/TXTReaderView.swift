@@ -196,7 +196,7 @@ struct DownloadedWebNovelTXTReader: View {
                 .alert("无法精确定位摘录", isPresented: $noteLocationWarning) {
                     Button("好") {}
                 } message: { Text("原文或分章已变化，请核对当前位置。原摘录仍保留在笔记中心。") }
-                .modifier(NoteSourceCapture(store: settings.annotations, key: chapters == nil ? nil : preferenceID, title: title) { item in
+                .modifier(NoteSourceCapture(store: settings.annotations, drawerOpen: isShowingContents, key: chapters == nil ? nil : preferenceID, title: title) { item in
                     guard let index = unitStarts.lastIndex(where: { $0 <= item.chapterIndex }),
                           let chapters, chapters.indices.contains(index) else { return nil }
                     return chapters[index].title

@@ -2602,10 +2602,11 @@ final class TapTests: XCTestCase {
  func testNoteCenterTXT() { checkCenterReader("txt") }
  func testNoteCenterNative() { checkCenterReader("native") }
  func testNoteCenterReadium() { checkCenterReader("readium") }
- func centerApp(_ engine: String, library: Bool = false) -> XCUIApplication {
+ func centerApp(_ engine: String, library: Bool = false, recycle: Bool = false) -> XCUIApplication {
   continueAfterFailure = false
   let app = XCUIApplication(bundleIdentifier: bundle)
   app.launchArguments = ["-architectureValidation","-resetArchitectureValidation","-architectureTXT","-architectureNotesCenter","-architectureToolbarPreview"]
+  if recycle { app.launchArguments.append("-architectureRecoveryBatch") }
   if engine == "native" { app.launchArguments.append("-architectureNativeOnline") }
   if engine == "readium" { app.launchArguments.append("-architectureReadium") }
   app.launch()
@@ -2653,6 +2654,243 @@ final class TapTests: XCTestCase {
   input.tap(); input.typeText(name)
   app.buttons["添加"].firstMatch.tap()
  }
+ func moveFromCenter(_ app: XCUIApplication, keyword: String) {
+  let search = app.textFields.firstMatch
+  XCTAssertTrue(search.waitForExistence(timeout:6)); search.tap(); search.typeText(keyword)
+  let rows = app.buttons.matching(identifier:"note-center-row")
+  let one = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in rows.count == 1 },object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[one],timeout:6),.completed)
+  rows.firstMatch.tap()
+  let remove = app.buttons["note-center-remove"].firstMatch
+  XCTAssertTrue(remove.waitForExistence(timeout:6)); remove.tap()
+  let confirm = app.alerts.buttons["移到回收站"].firstMatch
+  XCTAssertTrue(confirm.waitForExistence(timeout:5)); confirm.tap()
+ }
+ func openRecovery(_ app: XCUIApplication) {
+  let menu = app.buttons["笔记中心菜单"].firstMatch
+  XCTAssertTrue(menu.waitForExistence(timeout:6)); menu.tap()
+  let recovery = app.buttons["note-recovery-open"].firstMatch
+  XCTAssertTrue(recovery.waitForExistence(timeout:6)); recovery.tap()
+  XCTAssertTrue(app.navigationBars["回收站"].waitForExistence(timeout:6))
+ }
+ func testNoteRecoveryDrawer() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  app.segmentedControls.firstMatch.buttons["收藏"].tap()
+  let row = app.buttons["note-center-row"].firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout:6)); row.tap()
+  let open = app.buttons["note-center-read"].firstMatch
+  XCTAssertTrue(open.waitForExistence(timeout:6)); open.tap()
+  XCTAssertTrue(app.buttons["阅读菜单"].firstMatch.waitForExistence(timeout:15))
+  readerAction(app, "摘录与笔记").tap()
+  let menu = app.buttons["摘录操作"].firstMatch
+  XCTAssertTrue(menu.waitForExistence(timeout:8)); menu.tap()
+  app.buttons["删除"].firstMatch.tap()
+  let move = app.buttons["移到回收站"].firstMatch
+  XCTAssertTrue(move.waitForExistence(timeout:6)); move.tap()
+  let undo = app.buttons["撤销删除"].firstMatch
+  XCTAssertTrue(undo.waitForExistence(timeout:3))
+  toolbarShot(app,"recovery-drawer")
+  undo.tap()
+  XCTAssertTrue(menu.waitForExistence(timeout:6))
+ }
+ func testRecycleFilteredPurge() {
+  let app = centerApp("txt", recycle: true)
+  defer { app.terminate() }
+  openRecovery(app)
+  let rows = app.buttons.matching(identifier:"recovery-row")
+  app.buttons["筛选回收站"].tap()
+  app.buttons["即将到期"].firstMatch.tap()
+  XCTAssertEqual(rows.count,1)
+  app.buttons["选择"].firstMatch.tap()
+  app.buttons["全选"].firstMatch.tap()
+  app.buttons["彻底删除"].firstMatch.tap()
+  let confirm = app.buttons["确认彻底删除"].firstMatch
+  XCTAssertTrue(confirm.waitForExistence(timeout:6))
+  app.buttons["取消清理"].firstMatch.tap()
+  XCTAssertEqual(rows.count,1)
+  app.buttons["彻底删除"].firstMatch.tap()
+  confirm.tap()
+  let reset = app.buttons["清除筛选"].firstMatch
+  XCTAssertTrue(reset.waitForExistence(timeout:6)); reset.tap()
+  XCTAssertEqual(rows.count,2)
+ }
+ func testRecoveryZipRoundTrip() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  defer { app.terminate() }
+  // 每次启动都使用同一个隔离容器。清空验证库后从归档重建，不读取生产书库或真实 WebDAV。
+  func launch(_ operation: String, _ flags: [String] = []) {
+   app.launchArguments = ["-architectureValidation","-architectureToolbarPreview","-recoveryFixture",operation] + flags
+   app.launch()
+   XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout:20))
+   XCTAssertTrue(app.staticTexts["recovery-finished"].waitForExistence(timeout:30))
+   XCTAssertEqual(app.staticTexts["recovery-finished"].label,operation)
+  }
+  launch("seed",["-resetArchitectureValidation","-architectureTXT"])
+  launch("delete")
+  launch("export")
+  launch("import",["-resetArchitectureValidation"])
+  app.buttons["书库"].firstMatch.tap()
+  app.buttons["书库菜单"].firstMatch.tap()
+  app.buttons["笔记中心"].firstMatch.tap()
+  openRecovery(app)
+  let entry = app.buttons["recovery-row"].firstMatch
+  XCTAssertTrue(entry.waitForExistence(timeout:8))
+  toolbarShot(app,"backup-recovery-list")
+  entry.tap()
+  toolbarShot(app,"backup-recovery-detail")
+  app.buttons["恢复笔记"].firstMatch.tap()
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:8))
+  app.navigationBars["回收站"].buttons.element(boundBy:0).tap()
+  app.segmentedControls.firstMatch.buttons["收藏"].tap()
+  let row = app.buttons["note-center-row"].firstMatch
+  XCTAssertTrue(row.waitForExistence(timeout:8))
+  XCTAssertTrue(row.label.contains("灯塔来信"))
+  XCTAssertTrue(row.label.contains("伏笔"))
+  toolbarShot(app,"backup-recovered")
+  zeroExternalRequests(app)
+ }
+ func testRecycleBatchUndo() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  let rows = app.buttons.matching(identifier:"note-center-row")
+  let select = app.buttons["note-center-select"].firstMatch
+  XCTAssertTrue(select.waitForExistence(timeout:8)); select.tap()
+  rows.element(boundBy:0).tap()
+  rows.element(boundBy:1).tap()
+  app.buttons["批量更多"].tap()
+  app.buttons["移到回收站"].firstMatch.tap()
+  XCTAssertTrue(app.alerts.buttons["移到回收站"].waitForExistence(timeout:5))
+  toolbarShot(app,"recycle-batch-delete")
+  app.alerts.buttons["移到回收站"].tap()
+  let undo = app.buttons["撤销删除"].firstMatch
+  XCTAssertTrue(undo.waitForExistence(timeout:3))
+  toolbarShot(app,"recycle-undo")
+  undo.tap()
+  let all = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in rows.count == 5 },object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[all],timeout:6),.completed)
+  openRecovery(app)
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:5))
+ }
+ func testRecycleMixed() {
+  let app = centerApp("txt", recycle: true)
+  defer { app.terminate() }
+  openRecovery(app)
+  let rows = app.buttons.matching(identifier:"recovery-row")
+  XCTAssertEqual(rows.count,3)
+  toolbarShot(app,"recycle-list")
+  app.buttons["选择"].firstMatch.tap()
+  app.buttons["全选"].firstMatch.tap()
+  toolbarShot(app,"recycle-selected")
+  app.buttons["恢复所选"].tap()
+  let apply = app.buttons["恢复 2 条"].firstMatch
+  XCTAssertTrue(apply.waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-preview")
+  apply.tap()
+  let compare = app.buttons["比较并恢复"].firstMatch
+  XCTAssertTrue(compare.waitForExistence(timeout:6))
+  XCTAssertEqual(rows.count,1)
+  compare.tap()
+  let convert = app.buttons["另存为章节笔记"].firstMatch
+  XCTAssertTrue(convert.waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-conflict")
+  convert.tap()
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:6))
+  app.navigationBars["回收站"].buttons.element(boundBy:0).tap()
+  let search = app.textFields.firstMatch
+  search.tap(); search.typeText("从第二章继续阅读")
+  let centerRows = app.buttons.matching(identifier:"note-center-row")
+  let one = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in centerRows.count == 1 },object:nil)
+  XCTAssertEqual(XCTWaiter.wait(for:[one],timeout:8),.completed)
+  centerRows.firstMatch.tap()
+  XCTAssertTrue(app.buttons["打开章节"].waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-converted")
+ }
+ func testRecycleRetention() {
+  let app = centerApp("txt", recycle: true)
+  defer { app.terminate() }
+  openRecovery(app)
+  let menu = app.buttons["回收站菜单"].firstMatch
+  menu.tap(); app.buttons["保留时间"].firstMatch.tap()
+  let short = app.buttons["recovery-days-7"].firstMatch
+  XCTAssertTrue(short.waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-settings")
+  short.tap()
+  XCTAssertTrue(app.alerts.buttons["确认更改并清理"].waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-retention")
+  app.alerts.buttons["取消"].tap()
+  app.buttons["完成"].firstMatch.tap()
+  let rows = app.buttons.matching(identifier:"recovery-row")
+  XCTAssertEqual(rows.count,3)
+  menu.tap(); app.buttons["保留时间"].firstMatch.tap()
+  short.tap()
+  app.alerts.buttons["确认更改并清理"].tap()
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertEqual(rows.count,2)
+  menu.tap(); app.buttons["清空本机回收站"].firstMatch.tap()
+  let clear = app.buttons["确认彻底删除"].firstMatch
+  XCTAssertTrue(clear.waitForExistence(timeout:6))
+  toolbarShot(app,"recycle-clear")
+  clear.tap()
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:6))
+  app.navigationBars["回收站"].buttons.element(boundBy:0).tap()
+  XCTAssertEqual(app.buttons.matching(identifier:"note-center-row").count,4)
+ }
+ func testNoteRecoveryUndo() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  moveFromCenter(app,keyword:"重读时")
+  let undo = app.buttons["撤销删除"].firstMatch
+  XCTAssertTrue(undo.waitForExistence(timeout:3))
+  toolbarShot(app,"recovery-undo")
+  undo.tap()
+  XCTAssertTrue(app.buttons["note-center-row"].firstMatch.waitForExistence(timeout:6))
+  openRecovery(app)
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:5))
+ }
+ func testNoteRecoveryRelaunch() {
+  let app = centerApp("txt")
+  defer { app.terminate() }
+  moveFromCenter(app,keyword:"船靠岸")
+  XCTAssertTrue(app.buttons["撤销删除"].firstMatch.waitForExistence(timeout:3))
+  app.terminate()
+  app.launchArguments = ["-architectureValidation","-architectureToolbarPreview"]
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout:20))
+  app.buttons["书库"].firstMatch.tap()
+  app.buttons["书库菜单"].firstMatch.tap()
+  app.buttons["笔记中心"].firstMatch.tap()
+  XCTAssertFalse(app.buttons["撤销删除"].firstMatch.exists)
+  moveFromCenter(app,keyword:"旧城")
+  sleep(6)
+  XCTAssertFalse(app.buttons["撤销删除"].firstMatch.exists)
+  openRecovery(app)
+  let rows = app.buttons.matching(identifier:"recovery-row")
+  XCTAssertEqual(rows.count,2)
+  toolbarShot(app,"recovery-list")
+  let filter = app.textFields["搜索书名、原文或笔记"].firstMatch
+  filter.tap(); filter.typeText("灯塔")
+  XCTAssertEqual(rows.count,1)
+  app.buttons["清空搜索"].firstMatch.tap()
+  XCTAssertEqual(rows.count,2)
+  rows.element(boundBy:1).tap()
+  toolbarShot(app,"recovery-detail")
+  app.buttons["恢复笔记"].firstMatch.tap()
+  XCTAssertTrue(app.navigationBars["回收站"].waitForExistence(timeout:6))
+  XCTAssertEqual(rows.count,1)
+  app.buttons["恢复"].firstMatch.tap()
+  XCTAssertTrue(app.alerts.buttons["恢复到笔记中心"].waitForExistence(timeout:5))
+  toolbarShot(app,"recovery-missing")
+  app.alerts.buttons["恢复到笔记中心"].tap()
+  XCTAssertTrue(app.staticTexts["回收站是空的"].waitForExistence(timeout:6))
+  app.navigationBars["回收站"].buttons.element(boundBy:0).tap()
+  XCTAssertTrue(app.buttons["note-center-row"].firstMatch.waitForExistence(timeout:5))
+  app.buttons["清空搜索"].firstMatch.tap()
+  app.segmentedControls.firstMatch.buttons["收藏"].tap()
+  XCTAssertTrue(app.buttons["note-center-row"].firstMatch.waitForExistence(timeout:6))
+  toolbarShot(app,"recovery-return")
+ }
  func testNoteCenterReview() {
   let app = centerApp("txt")
   defer { app.terminate() }
@@ -2685,11 +2923,12 @@ final class TapTests: XCTestCase {
  func testNoteCenterExport() {
   let app = centerApp("txt")
   defer { app.terminate() }
-  let select = app.navigationBars["笔记中心"].buttons["选择"]
+  let select = app.buttons["note-center-select"].firstMatch
   XCTAssertTrue(select.waitForExistence(timeout:8)); select.tap()
   app.buttons["全选"].firstMatch.tap()
   XCTAssertTrue(app.staticTexts["已选 5 条"].waitForExistence(timeout:5))
   toolbarShot(app,"review-batch")
+  app.buttons["批量更多"].firstMatch.tap()
   app.buttons["导出 Markdown"].firstMatch.tap()
   let share = app.buttons["分享或存储文件"].firstMatch
   XCTAssertTrue(share.waitForExistence(timeout:8))
@@ -2708,7 +2947,7 @@ final class TapTests: XCTestCase {
   let app = centerApp("txt")
   defer { app.terminate() }
   let tabs = app.segmentedControls.firstMatch
-  let select = app.navigationBars["笔记中心"].buttons["选择"]
+  let select = app.buttons["note-center-select"].firstMatch
   select.tap()
   let rows = app.buttons.matching(identifier:"note-center-row")
   rows.element(boundBy:0).tap()
@@ -2757,7 +2996,7 @@ final class TapTests: XCTestCase {
   toolbarShot(app,"tags-filter")
   app.buttons["完成"].firstMatch.tap()
   XCTAssertEqual(rows.count,1)
-  app.navigationBars["笔记中心"].buttons["选择"].tap()
+  app.buttons["note-center-select"].firstMatch.tap()
   app.buttons["全选"].firstMatch.tap()
   XCTAssertTrue(app.staticTexts["已选 1 条"].waitForExistence(timeout:4))
   app.navigationBars["笔记中心"].buttons["取消"].tap()

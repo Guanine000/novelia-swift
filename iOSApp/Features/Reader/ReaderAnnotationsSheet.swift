@@ -69,6 +69,7 @@ struct ReaderAnnotationsDrawerPane: View {
             .compatScrollContentBackgroundHidden()
         }
         .background(palette.paper)
+        .safeAreaInset(edge: .bottom) { NoteUndoBar(store: store, book: bookKey) }
         .tint(palette.brandGreen)
         .onValueChange(of: bookKey) { _, _ in query = AnnotationQuery() }
         .onValueChange(of: editor) { old, new in
@@ -90,15 +91,12 @@ struct ReaderAnnotationsDrawerPane: View {
         .compatSheet(item: $resumeDraft) { entry in
             AnnotationEditorSheet(target: entry.target, store: store)
         }
-        .confirmationDialog("删除这条记录？", isPresented: Binding(
+        .confirmationDialog("移到回收站？", isPresented: Binding(
             get: { pendingDelete != nil },
-            set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let annotation = pendingDelete {
-                    do { try store.removeUnchanged(annotation) }
-                    catch { actionError = error.localizedDescription }
-                }
-                pendingDelete = nil
+            set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { annotation in
+            Button("移到回收站", role: .destructive) {
+                do { try store.removeUnchanged(annotation, source: .init(book: bookTitle, chapter: chapterLabel(annotation))) }
+                catch { actionError = error.localizedDescription }
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
         }
@@ -388,13 +386,17 @@ extension EnvironmentValues {
 /// 在阅读器已有章节信息时记录显示名，列表滚动时无需反复打开 EPUB 或解析 TXT。
 struct NoteSourceCapture: ViewModifier {
     let store: ReaderAnnotationStore
+    let drawerOpen: Bool
     let key: String?
     var legacy: String? = nil
     let title: String
     let chapter: (ReaderAnnotation) -> String?
 
     func body(content: Content) -> some View {
-        content.background {
+        content.overlay(alignment: .bottom) {
+            // 抽屉内已有撤销条，避免在半透明遮罩下重复显示。
+            if !drawerOpen, let key { NoteUndoBar(store: store, book: key, legacy: legacy).padding(.bottom, 70) }
+        }.background {
             if let key {
                 Color.clear.frame(width: 0, height: 0)
                     .onReceive(store.$records) { records in
@@ -450,6 +452,8 @@ struct NoteCenterView: View {
     @State private var selected: UUID?
     @State private var failure: String?
     @State private var picking = false
+    @State private var showingRecovery = false
+    @State private var pendingRemoval: [ReaderAnnotation] = []
     @State private var selecting = false
     @State private var selection: [UUID: ReaderAnnotation] = [:]
     @State private var tagRequest: NoteTagRequest?
@@ -478,8 +482,9 @@ struct NoteCenterView: View {
     }
     private func refreshSnapshot() {
         let items = store.records.values.filter { !$0.isDeleted }
-        onlineKeys = Set(items.lazy.map(\.bookKey).filter { $0.hasPrefix("online:") })
-        let map = sources(items)
+        let deleted = store.recoveries.values.map(\.item)
+        onlineKeys = Set((items + deleted).lazy.map(\.bookKey).filter { $0.hasPrefix("online:") })
+        let map = sources(items + deleted)
         let chapters = Dictionary(uniqueKeysWithValues: items.map { ($0.id, chapter($0, map[$0.bookKey])) })
         snapshot = CenterSnapshot(items: items, map: map, chapters: chapters)
         generation &+= 1
@@ -535,6 +540,19 @@ struct NoteCenterView: View {
         if selection.removeValue(forKey: item.id) == nil { selection[item.id] = item }
     }
 
+    private func removeBatch(_ batch: [ReaderAnnotation]) {
+        var labels: [UUID: ReaderAnnotationStore.SourceLabel] = [:]
+        for row in batch {
+            if let source = snapshot.map[row.bookKey] {
+                labels[row.id] = .init(book: source.title, chapter: snapshot.chapters[row.id])
+            }
+        }
+        do {
+            try store.removeSelection(batch, labels: labels)
+            finishSelection()
+        } catch { failure = error.localizedDescription }
+    }
+
     private func batchFavorite(_ value: Bool) {
         do {
             try store.organize(Array(selection.values), favorite: value)
@@ -574,8 +592,13 @@ struct NoteCenterView: View {
             } label: { Label("收藏", systemImage: "star") }
             .accessibilityLabel("批量收藏菜单")
             Divider().frame(height: 22)
-            Button(action: exportSelection) { Label("导出", systemImage: "square.and.arrow.up") }
-                .accessibilityLabel("导出 Markdown")
+            Menu {
+                Button(action: exportSelection) { Label("导出 Markdown", systemImage: "square.and.arrow.up") }
+                Button(role: .destructive) { pendingRemoval = Array(selection.values) } label: {
+                    Label("移到回收站", systemImage: "trash")
+                }
+            } label: { Label("更多", systemImage: "ellipsis.circle") }
+            .accessibilityLabel("批量更多")
         }
         .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
         .buttonStyle(NoteBatchButtonStyle())
@@ -721,8 +744,11 @@ struct NoteCenterView: View {
                             }
                         } label: { Label(query.order.rawValue, systemImage: "arrow.up.arrow.down") }
                     }
+                    if !grouping && !rows.isEmpty && ready {
+                        Button("选择") { selecting = true }.accessibilityIdentifier("note-center-select")
+                    }
                 }
-            }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 32)
+            }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 36)
             if !ready && !selecting && (cachedRows.isEmpty || applied?.query != query) {
                 Spacer()
                 ProgressView()
@@ -756,16 +782,40 @@ struct NoteCenterView: View {
             }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { batchControls.disabled(!ready) } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if selecting { batchControls.disabled(!ready) }
+            else { NoteUndoBar(store: store) }
+        }
+        .alert("将 \(pendingRemoval.count) 条记录移到回收站？", isPresented: Binding(
+            get: { !pendingRemoval.isEmpty }, set: { if !$0 { pendingRemoval = [] } }), presenting: pendingRemoval) { batch in
+            Button("移到回收站", role: .destructive) { removeBatch(batch) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("可在本机回收站恢复。已纳入书籍同步的记录会同步删除。")
+        }
+        .compatNavigationDestination(isPresented: $showingRecovery) {
+            NoteRecoveryList(store: store, sources: map)
+        }
         .toolbar {
             ToolbarItem(placement: .compatTopBarTrailing) {
                 if selecting { Button("取消") { finishSelection() } }
-                else if !grouping && !rows.isEmpty && ready {
-                    HStack(spacing: 2) {
-                        Button { reviewNext(rows) } label: {
-                            Image(systemName: "shuffle").frame(minWidth: 36, minHeight: 44)
-                        }.accessibilityLabel("随机回顾")
-                        Button("选择") { selecting = true }
+                else {
+                    HStack(spacing: 4) {
+                        if !grouping && !rows.isEmpty && ready {
+                            Button { reviewNext(rows) } label: {
+                                Image(systemName: "shuffle").frame(minWidth: 36, minHeight: 44)
+                            }.accessibilityLabel("随机回顾")
+                        }
+                        Menu {
+                            Button { showingRecovery = true } label: {
+                                Label("回收站（\(store.recoveries.count)）", systemImage: "trash")
+                            }.accessibilityIdentifier("note-recovery-open")
+                            if !grouping && !rows.isEmpty && ready {
+                                Button { selecting = true } label: { Label("选择笔记", systemImage: "checklist") }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis").frame(minWidth: 36, minHeight: 44)
+                        }.accessibilityLabel("笔记中心菜单")
                     }
                 }
             }
@@ -940,6 +990,8 @@ private struct NoteCenterDetail: View {
     let chapter: String
     var next: (() -> Void)? = nil
     var canAdvance = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var deleting: ReaderAnnotation?
     @State private var failure: String?
 
     var body: some View {
@@ -969,11 +1021,23 @@ private struct NoteCenterDetail: View {
                                   systemImage: "book").font(.headline).frame(maxWidth: .infinity, minHeight: 46)
                         }.buttonStyle(.borderedProminent).accessibilityIdentifier("note-center-read")
                     }
+                    Button("移到回收站", role: .destructive) { deleting = note }
+                        .frame(minHeight: 44).accessibilityIdentifier("note-center-remove")
                 }.padding(16)
             } else { Text("这条笔记已删除") }
         }
         .background(NoveliaStyle.paper.ignoresSafeArea())
         .compatSheet(item: $tagRequest) { NoteTagEditor(store: store, request: $0) }
+        .alert("将这条记录移到回收站？", isPresented: Binding(get: { deleting != nil },
+            set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+            Button("移到回收站", role: .destructive) {
+                do {
+                    try store.removeUnchanged(item, source: .init(book: source.title, chapter: chapter))
+                    dismiss()
+                } catch { failure = error.localizedDescription }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("可在本机回收站恢复。已纳入书籍同步的记录会同步删除。") }
         .navigationTitle(next == nil ? "笔记详情" : "随机回顾").navigationBarTitleDisplayMode(.inline)
         .compatToolbar(.hidden, for: .tabBar)
     }
@@ -1363,6 +1427,489 @@ private struct NoteExportPreview: View {
         } catch {
             try? FileManager.default.removeItem(at: directory)
             if !Task.isCancelled { failure = "生成文件失败：" + error.localizedDescription }
+        }
+    }
+}
+
+
+// MARK: - 最近删除
+
+/// 撤销时限由 Store 持有，切换页面不会重新计时。过期后仍可从回收站恢复。
+private struct NoteUndoBar: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    var book: String? = nil
+    var legacy: String? = nil
+    @State private var error: String?
+
+    var body: some View {
+        let entries = store.undoEntries
+        if !entries.isEmpty && (book == nil || (entries.count == 1 && (entries.first?.item.bookKey == book || entries.first?.item.bookKey == legacy))) {
+            HStack {
+                Image(systemName: "trash")
+                Text(entries.count == 1 ? "已移到回收站" : "已移到回收站 · \(entries.count) 条").font(.subheadline)
+                Spacer()
+                Button {
+                    do { try store.restoreSelection(entries) } catch { self.error = error.localizedDescription }
+                } label: { Label("撤销", systemImage: "arrow.uturn.backward").font(.subheadline.bold()).frame(minHeight: 44) }
+                .buttonStyle(.plain).accessibilityLabel("撤销删除")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 3)
+            .foregroundStyle(Color(.systemBackground))
+            .background(Color.primary, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .alert("无法撤销", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好") { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+}
+
+private struct NoteRecoveryList: View {
+    typealias Entry = ReaderAnnotationStore.Recovery
+    @ObservedObject var store: ReaderAnnotationStore
+    let sources: [String: NoteSource]
+    @State private var keyword = ""
+    @State private var selected: Entry?
+    @State private var missing: Entry?
+    @State private var failure: String?
+    @State private var restored: UUID?
+    @State private var selecting = false
+    @State private var picked = Set<Entry>()
+    @State private var action: RecoverySheet?
+    @State private var detailAction: RecoverySheet?
+    @State private var filter = "全部"
+    @State private var retention = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    struct RecoverySheet: Identifiable {
+        let id = UUID()
+        enum Kind {
+            case preview(ReaderAnnotationStore.RestorePlan)
+            case purge(Set<Entry>)
+            case compare(Entry, [ReaderAnnotation])
+        }
+        let kind: Kind
+    }
+
+    private func closeSelection() {
+        picked.removeAll()
+        selecting = false
+    }
+
+    private func preview(_ entries: [Entry]) {
+        do { action = RecoverySheet(kind: .preview(try store.plan(entries))) }
+        catch { failure = error.localizedDescription }
+    }
+
+    private func clean() {
+        do { try store.cleanExpired() } catch { failure = error.localizedDescription }
+    }
+
+    private func panel(_ sheet: RecoverySheet) -> some View {
+        RecoveryActionPanel(kind: sheet.kind, missingCount: { entries in entries.filter(unavailable).count },
+                            store: store) { didRestore in
+            action = nil
+            detailAction = nil
+            selected = nil
+            closeSelection()
+            restored = didRestore ? UUID() : nil
+        }
+    }
+
+
+    private func title(_ entry: Entry) -> String {
+        entry.source?.book ?? sources[entry.item.bookKey]?.title ?? "未找到原书"
+    }
+    private func section(_ entry: Entry) -> String {
+        if entry.item.noteScope == .book { return "整书笔记" }
+        return entry.source?.chapter ?? entry.item.sectionTitle ?? "第 \(entry.item.chapterIndex + 1) 章"
+    }
+    private func reason(_ entry: Entry) -> String {
+        switch entry.reason {
+        case .manual: return "手动删除"
+        case .batch: return "批量删除"
+        case .replaced: return "标注被替换"
+        case .synced: return "同步删除"
+        case .backup: return "备份合并"
+        }
+    }
+    private func unavailable(_ entry: Entry) -> Bool {
+        guard let source = sources[entry.item.bookKey] else { return true }
+        return source.reason(entry.item) != nil
+    }
+    private var rows: [Entry] {
+        let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.recoveries.values.filter { entry in
+            if filter == "即将到期" && (store.remainingDays(entry) ?? Int.max) > 3 { return false }
+            if filter == "需处理" && !unavailable(entry) && !store.hasConflict(entry) { return false }
+            if filter == "同步删除" && entry.reason != .synced { return false }
+            return term.isEmpty || [title(entry), section(entry), entry.item.quote, entry.item.note]
+                .contains { $0.localizedStandardContains(term) }
+        }.sorted { $0.deletedAt > $1.deletedAt }
+    }
+    private func recover(_ entry: Entry, confirmed: Bool = false) {
+        restored = nil
+        let conflicts = store.conflictingNotes(entry)
+        if !conflicts.isEmpty {
+            let sheet = RecoverySheet(kind: .compare(entry, conflicts))
+            if selected == nil { action = sheet } else { detailAction = sheet }
+            return
+        }
+        if !confirmed && unavailable(entry) { missing = entry; return }
+        do {
+            try store.restore(entry)
+            selected = nil
+            restored = entry.id
+        } catch { failure = error.localizedDescription }
+    }
+
+    @ViewBuilder private var recoveryMenu: some View {
+        if selecting {
+            Button("取消") { closeSelection() }
+        } else {
+            Menu {
+                Button { retention = true } label: { Label("保留时间", systemImage: "clock") }
+                Button { preview(rows) } label: {
+                    Label(keyword.isEmpty && filter == "全部" ? "恢复全部" : "恢复当前结果", systemImage: "arrow.uturn.backward")
+                }.disabled(rows.isEmpty)
+                Button(role: .destructive) {
+                    action = RecoverySheet(kind: .purge(Set(store.recoveries.values)))
+                } label: { Label("清空本机回收站", systemImage: "trash") }
+                .disabled(store.recoveries.isEmpty)
+            } label: { Image(systemName: "ellipsis") }
+            .accessibilityLabel("回收站菜单")
+        }
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 16) {
+            Button("彻底删除", role: .destructive) { action = RecoverySheet(kind: .purge(picked)) }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            Button { preview(rows.filter { picked.contains($0) }) } label: {
+                Text("恢复所选").frame(maxWidth: .infinity, minHeight: 34)
+            }.buttonStyle(.borderedProminent)
+        }.disabled(picked.isEmpty).padding(.horizontal, 16).padding(.vertical, 6).background(.regularMaterial)
+    }
+
+    private func cell(_ entry: Entry) -> some View {
+        let conflicts = store.hasConflict(entry)
+        return VStack(spacing: 8) {
+            Button {
+                if !selecting { selected = entry }
+                else if !picked.insert(entry).inserted { picked.remove(entry) }
+            } label: {
+                HStack {
+                    if selecting {
+                        Image(systemName: picked.contains(entry) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(picked.contains(entry) ? NoveliaStyle.brandGreen : Color.secondary)
+                    }
+                    snapshot(entry, full: false)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("recovery-row")
+            Divider()
+            HStack {
+                if let days = store.remainingDays(entry) {
+                    Label("还剩 \(days) 天", systemImage: "clock")
+                        .foregroundStyle(days <= 3 ? Color.red : Color.secondary)
+                } else { Label("永久保留", systemImage: "clock").foregroundStyle(.secondary) }
+                if conflicts { Text("标注冲突").foregroundStyle(.orange) }
+                Spacer()
+                if !selecting {
+                    Button { recover(entry) } label: {
+                        Label(conflicts ? "比较" : "恢复", systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }.accessibilityLabel(conflicts ? "比较并恢复" : "恢复")
+                }
+            }.font(.caption).frame(minHeight: 32)
+        }.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 3)
+            .background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    var body: some View {
+        let matches = rows
+        VStack(spacing: 10) {
+            HStack {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索书名、原文或笔记", text: $keyword).font(.subheadline)
+                        .compatAutocorrectionDisabled().submitLabel(.search)
+                    if !keyword.isEmpty {
+                        Button { keyword = "" } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("清空搜索")
+                    }
+                }.padding(.horizontal, 12).frame(minHeight: 40).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 12))
+                Menu {
+                    Picker("筛选", selection: $filter) {
+                        ForEach(["全部", "即将到期", "需处理", "同步删除"], id: \.self) { Text($0).tag($0) }
+                    }
+                } label: {
+                    Image(systemName: filter == "全部" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                        .font(.title2).frame(width: 44, height: 44)
+                }.accessibilityLabel("筛选回收站")
+            }.padding(.horizontal, 16).disabled(selecting)
+            HStack {
+                if selecting {
+                    Button(picked.count == matches.count ? "取消全选" : "全选") {
+                        picked = picked.count == matches.count ? [] : Set(matches)
+                    }
+                    Spacer()
+                    Text("已选 \(picked.count) 条")
+                } else {
+                    let period = store.retentionDays == 0 ? "永久保留" : "本机保留 \(store.retentionDays) 天"
+                    Text("\(filter == "全部" ? period : filter) · \(matches.count) 条")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if restored != nil { Label("已恢复", systemImage: "checkmark.circle").foregroundStyle(NoveliaStyle.brandGreen) }
+                    if !matches.isEmpty { Button("选择") { selecting = true } }
+                }
+            }.font(.subheadline).padding(.horizontal, 18).frame(minHeight: 32)
+            if store.recoveryReadFailed {
+                Text("无法读取本机回收站，已有快照未被覆盖。").padding()
+                Spacer()
+            } else if matches.isEmpty {
+                Spacer()
+                Image(systemName: "trash").font(.largeTitle).foregroundStyle(.secondary)
+                if keyword.isEmpty && filter == "全部" {
+                    Text("回收站是空的").font(.headline)
+                    Text("删除的笔记和摘录会保存在这里。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text("没有匹配的笔记").font(.headline)
+                    Button("清除筛选") { keyword = ""; filter = "全部"; closeSelection() }
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(matches) { entry in cell(entry) }
+                    }.padding(.horizontal, 16).padding(.bottom, 16)
+                }
+            }
+        }
+        .background(NoveliaStyle.paper.ignoresSafeArea())
+        .navigationTitle("回收站").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .compatTopBarTrailing) { recoveryMenu } }
+        .safeAreaInset(edge: .bottom) { if selecting { selectionBar } }
+        .compatSheet(item: $action) { panel($0) }
+        .compatSheet(isPresented: $retention) { NoteRetentionView(store: store) }
+        .onAppear { clean() }
+        .onValueChange(of: scenePhase) { _, phase in if phase == .active { clean() } }
+        .onValueChange(of: store.recoveries) { _, value in
+            picked = picked.filter { value[$0.id.uuidString] == $0 }
+            if value.isEmpty || rows.isEmpty { closeSelection() }
+            if let selected, value[selected.id.uuidString] != selected { self.selected = nil }
+        }
+        .task(id: restored) {
+            guard restored != nil else { return }
+            do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+            restored = nil
+        }
+        .compatToolbar(.hidden, for: .tabBar)
+        .compatNavigationDestination(item: $selected) { entry in
+            ScrollView {
+                VStack(spacing: 16) {
+                    snapshot(entry, full: true).textSelection(.enabled)
+                        .padding(16).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 16))
+                    HStack {
+                        Text("删除时间")
+                        Spacer()
+                        Text(entry.deletedAt.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
+                    }.font(.subheadline)
+                    if unavailable(entry) {
+                        Label("原书或章节暂不可用，仍可恢复摘录和笔记快照。", systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button { recover(entry, confirmed: true) } label: {
+                        Label(store.hasConflict(entry) ? "比较并恢复" : "恢复笔记", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent)
+                }.padding(16)
+            }
+            .background(NoveliaStyle.paper.ignoresSafeArea())
+            .navigationTitle("已删除的笔记").navigationBarTitleDisplayMode(.inline)
+            .compatSheet(item: $detailAction) { panel($0) }
+            .toolbar {
+                ToolbarItem(placement: .compatTopBarTrailing) {
+                    Button(role: .destructive) { detailAction = RecoverySheet(kind: .purge([entry])) } label: {
+                        Image(systemName: "trash")
+                    }.accessibilityLabel("彻底删除")
+                }
+            }
+            .alert("无法恢复", isPresented: errorBinding) { Button("好") { failure = nil } } message: { Text(failure ?? "") }
+        }
+        .alert("原书或章节暂不可用", isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } }), presenting: missing) { entry in
+            Button("恢复到笔记中心") { recover(entry, confirmed: true) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("仍可查看摘录、笔记和标签，找到原书前无法跳转原文。") }
+        .alert("无法恢复", isPresented: errorBinding) { Button("好") { failure = nil } } message: { Text(failure ?? "") }
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+    }
+
+    private func snapshot(_ entry: Entry, full: Bool) -> some View {
+        let item = entry.item
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                if let source = sources[item.bookKey] { NoteSourceCover(source: source) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title(entry)).font(.subheadline.weight(.semibold)).lineLimit(full ? nil : 1)
+                    let missingSource = sources[item.bookKey]?.kind == "原书缺失"
+                    Text((missingSource ? "原书缺失 · " : "") + section(entry))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(full ? nil : 1)
+                }
+                Spacer()
+                if item.isFavorite { Image(systemName: "star.fill").foregroundStyle(.orange).font(.caption) }
+                Text(reason(entry)).font(.caption2)
+                    .foregroundStyle(NoveliaStyle.brandGreen)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(NoveliaStyle.brandGreen.opacity(0.1), in: Capsule())
+            }
+            if !item.quote.isEmpty {
+                Text(verbatim: item.quote).lineSpacing(3).lineLimit(full ? nil : 3)
+                    .padding(.leading, 10).overlay(alignment: .leading) { Capsule().fill(item.markTint).frame(width: 3) }
+            }
+            if item.hasNote { Text(verbatim: item.note).font(.callout).lineLimit(full ? nil : 3) }
+            if !item.tags.isEmpty { NoteTagText(item: item).lineLimit(full ? nil : 1) }
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+private struct RecoveryActionPanel: View {
+    typealias Entry = ReaderAnnotationStore.Recovery
+    let kind: NoteRecoveryList.RecoverySheet.Kind
+    let missingCount: ([Entry]) -> Int
+    let store: ReaderAnnotationStore
+    let completed: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var failure: String?
+
+    private func run(restoring: Bool, action: () throws -> Void) {
+        do { try action(); completed(restoring) }
+        catch { failure = error.localizedDescription }
+    }
+
+    private func row(_ title: String, _ count: Int) -> some View {
+        HStack { Text(title); Spacer(); Text("\(count) 条").fontWeight(.medium) }
+            .font(.subheadline).padding(.vertical, 6)
+    }
+
+    private func compare(_ title: String, item: ReaderAnnotation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: item.quote).padding(.leading, 10)
+                .overlay(alignment: .leading) { Capsule().fill(item.markTint).frame(width: 3) }
+            if item.hasNote { Text(verbatim: item.note).font(.callout) }
+            if !item.tags.isEmpty { NoteTagText(item: item) }
+        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            .padding(14).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                switch kind {
+                case .preview(let plan):
+                    let missing = missingCount(plan.ready)
+                    Text("恢复预览").font(.headline)
+                    VStack(spacing: 6) {
+                        row("恢复到原书", plan.ready.count - missing)
+                        Divider()
+                        row("原书或章节缺失，恢复快照", missing)
+                        Divider()
+                        row("标注冲突，留在回收站", plan.conflicts.count)
+                        if !plan.limited.isEmpty { Divider(); row("书内数量已达上限", plan.limited.count) }
+                    }.padding(14).background(NoveliaStyle.card, in: RoundedRectangle(cornerRadius: 14))
+                    Button {
+                        run(restoring: true) { try store.restoreSelection(plan.ready) }
+                    } label: { Text("恢复 \(plan.ready.count) 条").frame(maxWidth: .infinity, minHeight: 36) }
+                        .buttonStyle(.borderedProminent).disabled(plan.ready.isEmpty)
+                case .purge(let entries):
+                    Image(systemName: "trash").font(.largeTitle).foregroundStyle(.red)
+                    Text("彻底删除 \(entries.count) 条本机快照？").font(.headline)
+                    Text("删除后无法从本机回收站恢复。此操作不会清除其他设备的快照、同步删除标记或已有备份。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button(role: .destructive) {
+                        run(restoring: false) { try store.purge(entries) }
+                    } label: { Text("确认彻底删除").frame(maxWidth: .infinity, minHeight: 36) }
+                        .buttonStyle(.borderedProminent).tint(.red)
+                case .compare(let entry, let current):
+                    Text("原位置已有新标注").font(.headline)
+                    ForEach(current) { item in compare("当前标注 · 保留", item: item) }
+                    compare("待恢复的摘录", item: entry.item)
+                    Text("将旧引文和笔记一起保存，不覆盖现有标注，也不会重复划线。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button {
+                        run(restoring: true) { try store.restoreAsChapter(entry, comparing: current) }
+                    } label: { Text("另存为章节笔记").frame(maxWidth: .infinity, minHeight: 36) }
+                        .buttonStyle(.borderedProminent)
+                }
+                if let failure { Text(failure).font(.subheadline).foregroundStyle(.red) }
+                Button("取消") { dismiss() }.frame(minHeight: 44)
+                    .accessibilityIdentifier(cancelIdentifier)
+            }.padding(20)
+        }.background(NoveliaStyle.paper.ignoresSafeArea())
+            .compatPresentationDetents(.height(height), .large)
+    }
+    private var cancelIdentifier: String {
+        if case .purge = kind { return "取消清理" }
+        return "取消"
+    }
+    private var height: CGFloat {
+        switch kind { case .preview: 365; case .purge: 295; case .compare: 490 }
+    }
+}
+
+struct NoteRetentionView: View {
+    @ObservedObject var store: ReaderAnnotationStore
+    var embedded = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var pending: Change?
+    @State private var failure: String?
+    private struct Change: Identifiable {
+        let days: Int
+        let expired: Set<ReaderAnnotationStore.Recovery>
+        var id: Int { days }
+    }
+
+    private func apply(_ change: Change) {
+        do { try store.setRetention(change.days, confirming: change.expired) }
+        catch { failure = error.localizedDescription }
+    }
+    var body: some View {
+        if embedded { settings }
+        else {
+            CompatNavigationStack {
+                settings.toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            }.compatPresentationDetents(.height(520), .large)
+        }
+    }
+    private var settings: some View {
+        Form {
+            Section {
+                ForEach(ReaderAnnotationStore.retentionOptions, id: \.self) { days in
+                    Button {
+                        guard days != store.retentionDays else { return }
+                        let change = Change(days: days, expired: store.expired(days: days))
+                        if change.expired.isEmpty { apply(change) } else { pending = change }
+                    } label: {
+                        HStack {
+                            Text(ReaderAnnotationStore.durationTitle(days)).foregroundStyle(.primary)
+                            Spacer()
+                            if days == store.retentionDays { Image(systemName: "checkmark").foregroundStyle(NoveliaStyle.brandGreen) }
+                        }.contentShape(Rectangle())
+                    }.accessibilityIdentifier("recovery-days-\(days)")
+                }
+            } footer: {
+                Text("仅影响本机。自删除起计算，在启动应用或打开回收站时清理到期快照。清理不会移除同步删除标记。")
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+        }
+        .navigationTitle("回收站保留时间").navigationBarTitleDisplayMode(.inline)
+        .alert(item: $pending) { change in
+            Alert(title: Text("立即清理 \(change.expired.count) 条快照？"),
+                  message: Text("改为保留 \(change.days) 天后，这些快照将无法从本机回收站恢复。"),
+                  primaryButton: .destructive(Text("确认更改并清理")) { apply(change) },
+                  secondaryButton: .cancel(Text("取消")))
         }
     }
 }

@@ -37,6 +37,7 @@ final class SettingsKeysTests: XCTestCase {
         XCTAssertEqual(SettingsKey.readerAppearance, "readerAppearance")
         XCTAssertEqual(SettingsKey.autoReadSpeed, "reader.autoRead.speed")
         XCTAssertEqual(SettingsKey.autoReadInterval, "reader.autoRead.interval")
+        XCTAssertEqual(SettingsKey.noteRecoveryDays, "reader.noteRecoveryDays.v1")
         XCTAssertEqual(SettingsKey.autoReadMinutes, "reader.autoRead.minutes")
         XCTAssertEqual(SettingsKey.readerMode, "readerMode")
         XCTAssertEqual(SettingsKey.readerTranslationSource, "readerTranslationSource")

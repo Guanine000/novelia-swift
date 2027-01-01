@@ -22,6 +22,7 @@ struct LocalBackupSummary: Equatable {
     var mergedPositions = 0
     var mergedBookmarks = 0
     var mergedAnnotations = 0
+    var restoredRecoveries = 0
     var mergedTXTAdjustments = 0
 }
 
@@ -48,9 +49,15 @@ enum LocalBackupError: LocalizedError {
     }
 }
 
+/// 恢复快照只进入用户主动导出的归档，WebDAV 接口不暴露快照或保留期。
+@MainActor
+protocol NoteBackupAccess {
+    var annotationStore: ReaderAnnotationStore { get }
+}
+
 /// 本地整库备份与恢复服务：复用现有同步模型与合并规则，将全部本机书籍、进度、书签、摘录、
 /// TXT 手工分章、单书文字处理、系列、标签、背景、字体、人物卡与阅读统计打包为单一 zip，
-/// 恢复时按时间戳非破坏性合并。不包含账号凭据、WebDAV 密码与 AI API 密钥。
+/// 恢复时按记录类型合并，笔记优先比较删除与恢复代次。不包含账号凭据、WebDAV 密码与 AI API 密钥。
 @MainActor
 enum LocalLibraryBackupService {
     private static let maxJSONBytes = 32 * 1024 * 1024
@@ -92,6 +99,9 @@ enum LocalLibraryBackupService {
         manifest.bookmarks = local.bookmarks
         manifest.textProjections = local.textProjections
         manifest.annotations = local.annotations
+        let notes = (local as? any NoteBackupAccess)?.annotationStore
+        if notes?.recoveryReadFailed == true { throw ReaderAnnotationStore.RecoveryError.unreadable }
+        let snapshots = notes?.recoveries.filter { notes?.remainingDays($0.value) != 0 } ?? [:]
         manifest.txtChapterAdjustments = local.txtChapterAdjustments
         manifest.blockedTags = local.blockedTags
 
@@ -153,6 +163,9 @@ enum LocalLibraryBackupService {
             let archive = try await Archive(url: archiveURL, accessMode: .create)
             try await addJSON(meta, named: "backup-meta.json", to: archive, encoder: encoder)
             try await addJSON(manifest, named: "manifest.json", to: archive, encoder: encoder)
+            if !snapshots.isEmpty {
+                try await addJSON(snapshots, named: "note-recovery.json", to: archive, encoder: encoder)
+            }
             if !statsSnapshot.devices.isEmpty {
                 try await addJSON(statsSnapshot, named: "statistics.json", to: archive, encoder: encoder)
             }
@@ -221,6 +234,15 @@ enum LocalLibraryBackupService {
         }
         guard manifest.version == 1 else { throw LocalBackupError.unsupportedVersion }
 
+        let snapshots: [String: ReaderAnnotationStore.Recovery] = try await readOptionalJSON(
+            named: "note-recovery.json", from: archive) ?? [:]
+        // 在恢复任何书籍之前验证快照和删除记录的绑定，避免损坏的备份留下半份恢复数据。
+        for (key, entry) in snapshots {
+            guard let marker = manifest.annotations?[key], marker.id.uuidString == key,
+                  marker.isValid, marker.isDeleted, entry.id == marker.id, entry.item.isValid,
+                  !entry.item.isDeleted, entry.item.bookKey == marker.bookKey,
+                  entry.deletedAt.timeIntervalSince1970.isFinite else { throw LocalBackupError.invalidArchive }
+        }
         let statsSnapshot: ReadingStatisticsSync? = try await readOptionalJSON(named: "statistics.json", from: archive)
         let webEPUBMaps: [String: WebNovelEPUBMap]? = try await readOptionalJSON(named: "web-epub-maps.json", from: archive)
         let characters: CharacterSyncState? = try await readOptionalJSON(named: "characters.json", from: archive)
@@ -341,7 +363,14 @@ enum LocalLibraryBackupService {
             local.applyTextProjections(ReaderTextProjectionRecord.merged(local.textProjections, projections))
         }
         if let annotations = manifest.annotations, !annotations.isEmpty {
-            try local.applyAnnotations(ReaderAnnotation.mergedSync(local.annotations, annotations))
+            // ZIP 是本机全量备份，不裁剪到 WebDAV 的单条 16 KiB 和总量上限。
+            if let notes = (local as? any NoteBackupAccess)?.annotationStore {
+                let previous = Set(notes.recoveries.keys)
+                try notes.applyBackup(annotations, snapshots: snapshots)
+                summary.restoredRecoveries = Set(notes.recoveries.keys).subtracting(previous).count
+            } else {
+                try local.applyAnnotations(ReaderAnnotation.merged(local.annotations, annotations))
+            }
             summary.mergedAnnotations = annotations.count
         }
         if let txtAdjustments = manifest.txtChapterAdjustments, !txtAdjustments.isEmpty {
@@ -427,21 +456,32 @@ enum LocalLibraryBackupService {
 
     private static func addJSON<Value: Encodable>(_ value: Value, named name: String, to archive: Archive, encoder: JSONEncoder) async throws {
         let data = try encoder.encode(value)
+        guard data.count <= maxJSONBytes else { throw LocalBackupError.writeFailed("数据文件超过 32 MiB，无法生成可恢复的备份。") }
         try await archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { position, size in
             let start = Int(position)
             return data.subdata(in: start..<(start + size))
         }
     }
 
+    // ZIP 解压回调允许跨隔离域调用，逐块限制实际输出，避免并发修改同一个 Data。
+    private actor EntryBuffer {
+        private(set) var data = Data()
+        func append(_ chunk: Data, limit: Int) throws {
+            guard chunk.count <= limit - data.count else { throw LocalBackupError.invalidArchive }
+            data.append(chunk)
+        }
+    }
+
     private static func readEntry(named name: String, from archive: Archive) async throws -> Data {
         guard let entry = try? await archive.get(name) else { throw LocalBackupError.invalidArchive }
         guard entry.uncompressedSize <= maxJSONBytes else { throw LocalBackupError.invalidArchive }
-        var buffer = Data()
-        _ = try await archive.extract(entry) { chunk in
-            guard buffer.count + chunk.count <= maxJSONBytes else { throw LocalBackupError.invalidArchive }
-            buffer.append(chunk)
+        let buffer = EntryBuffer(), limit = maxJSONBytes
+        let checksum = try await archive.extract(entry) { chunk in
+            try await buffer.append(chunk, limit: limit)
         }
-        return buffer
+        let data = await buffer.data
+        guard data.count == entry.uncompressedSize, checksum == entry.checksum else { throw LocalBackupError.invalidArchive }
+        return data
     }
 
     private static func readOptionalJSON<Value: Decodable>(named name: String, from archive: Archive) async throws -> Value? {
@@ -507,7 +547,7 @@ struct LocalBackupView: View {
             } header: {
                 Text("操作")
             } footer: {
-                Text("备份包含本机书籍文件、阅读进度、书签、摘录与笔记、TXT 手工分章、单书文字处理、系列、标签屏蔽、阅读背景、导入字体、人物卡与阅读统计；不包含账号凭据、WebDAV 密码和 AI 密钥。")
+                Text("备份包含本机书籍文件、阅读进度、书签、摘录与笔记、本机回收站快照、TXT 手工分章、单书文字处理、系列、标签屏蔽、阅读背景、导入字体、人物卡与阅读统计；不包含账号凭据、WebDAV 密码和 AI 密钥。")
             }
 
             if isBusy {
@@ -535,7 +575,7 @@ struct LocalBackupView: View {
             }
 
             Section {
-                Text("恢复采用非破坏性合并：缺失的书籍会被恢复到书库，已存在的书籍不会覆盖；进度、书签、摘录、分章和系列按较新的修改时间合并，阅读统计按设备取最大值。")
+                Text("恢复采用非破坏性合并：缺失的书籍会被恢复到书库，已存在的书籍不会覆盖；笔记按删除与恢复顺序合并，重新导入不会找回本机已清空的快照。备份内的删除记录可能仍含原文，请妥善保管。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } header: {
@@ -620,6 +660,7 @@ struct LocalBackupView: View {
                 if summary.mergedPositions > 0 { parts.append("合并进度 \(summary.mergedPositions) 项") }
                 if summary.mergedBookmarks > 0 { parts.append("合并书签 \(summary.mergedBookmarks) 条") }
                 if summary.mergedAnnotations > 0 { parts.append("合并摘录 \(summary.mergedAnnotations) 条") }
+                if summary.restoredRecoveries > 0 { parts.append("恢复本机快照 \(summary.restoredRecoveries) 条") }
                 if summary.mergedTXTAdjustments > 0 { parts.append("合并 TXT 分章 \(summary.mergedTXTAdjustments) 本") }
                 summaryMessage = "恢复完成：" + parts.joined(separator: "，") + "。"
             } catch {

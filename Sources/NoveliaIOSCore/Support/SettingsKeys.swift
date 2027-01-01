@@ -79,6 +79,7 @@ enum SettingsKey {
 
     /// 阅读期间阻止自动锁屏（屏幕常亮）；默认关闭，仅阅读器前台生效。
     static let readerKeepScreenOn = "readerKeepScreenOn"
+    static let noteRecoveryDays = "reader.noteRecoveryDays.v1"
     static let readerShortcuts = "reader.shortcuts.v1"
     static let autoReadSpeed = "reader.autoRead.speed"
     static let autoReadInterval = "reader.autoRead.interval"

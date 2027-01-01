@@ -205,7 +205,7 @@ private struct ReadiumEPUBReaderViewContent: View {
 
     var body: some View {
         readingSurface
-        .modifier(NoteSourceCapture(store: settings.annotations, key: model.status == .ready ? model.bookmarkKey : nil,
+        .modifier(NoteSourceCapture(store: settings.annotations, drawerOpen: isShowingTOC, key: model.status == .ready ? model.bookmarkKey : nil,
                                     legacy: model.legacyBookmarkKey, title: model.bookTitle) { item in
             guard item.chapterIndex < model.chapterCount else { return nil }
             return model.chapterTitle(item.chapterIndex)

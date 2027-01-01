@@ -308,6 +308,11 @@ struct SettingsView: View {
 
     private var readingSection: some View {
         MeCardSection(title: "阅读偏好") {
+            NavigationLink { NoteRetentionView(store: readerSettings.annotations, embedded: true) } label: {
+                MeNavigationRow(title: "回收站保留时间", systemImage: "trash", iconTint: NoveliaStyle.brandGreen)
+            }.buttonStyle(.plain)
+            MeRowDivider()
+
             NavigationLink {
                 SpeechSettingsView()
             } label: {

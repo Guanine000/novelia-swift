@@ -605,6 +605,9 @@ struct RootView: View {
                                          annotations: services.local.annotations,
                                          readerSettings: services.local.readerSettings,
                                          characters: services.local.readerSettings.characters))
+        #if DEBUG
+        .task { await RecoveryFixture.run(services.local, web: webNovelDownloads, wenku: wenkuDownloads) }
+        #endif
         .task { if services.performsUpdateChecks { await updates.check() } }
         .task(id: auth.sessionIdentity) {
             services.local.readerSettings.offlineChapterBatch.accountDidChange(to: auth.offlineAccountScope)

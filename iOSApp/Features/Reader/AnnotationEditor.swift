@@ -108,12 +108,13 @@ struct AnnotationEditorSheet: View {
             switch action {
             case .replace:
                 return Alert(title: Text("替换 \(target.conflicts.count) 条标注？"),
-                             message: Text("原标注和附带的笔记将被删除。"),
+                             message: Text("原标注和附带的笔记将移到本机回收站。"),
                              primaryButton: .destructive(Text("确认替换")) { persist(replace: true) },
                              secondaryButton: .cancel(Text("继续编辑")))
             case .delete:
                 return Alert(title: Text(target.value.noteScope == nil ? "删除标注和笔记？" : "删除这条笔记？"),
-                             primaryButton: .destructive(Text("删除")) { persist(delete: true) },
+                             message: Text("可在笔记中心的本机回收站恢复。"),
+                             primaryButton: .destructive(Text("移到回收站")) { persist(delete: true) },
                              secondaryButton: .cancel(Text("取消")))
             case .discard:
                 return Alert(title: Text("放弃本次修改？"),
@@ -162,7 +163,7 @@ struct AnnotationEditorSheet: View {
                 } header: {
                     Text("与 \(target.conflicts.count) 条标注重叠")
                 } footer: {
-                    Text("替换会删除以上整条标注和笔记。可先复制要保留的笔记，或取消并保留原标注。")
+                    Text("替换会将以上标注和笔记移到本机回收站。可先复制要保留的笔记，或取消并保留原标注。")
                 }
             }
             if target.value.noteScope == nil { Section { palette } }

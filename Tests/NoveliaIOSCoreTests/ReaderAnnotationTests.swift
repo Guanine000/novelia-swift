@@ -767,3 +767,295 @@ extension ReaderAnnotationTests {
         XCTAssertGreaterThan(bytes, 0)
     }
 }
+
+extension ReaderAnnotationTests {
+    func testRecoveryRelaunchPreservesIdentityLabelsAndMetadata() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        var note = annotation()
+        note.note = "看完最后一章再来读"
+        note.favorite = true
+        note.markStyle = .wavy
+        note.customColorHex = "559975"
+        note.tagChanges = ["伏笔": .init(date: note.createdAt, removed: false)]
+        let key = note.id.uuidString
+        try store.applySynced([key: note])
+        store.rememberSources([note], title: "远山") { _ in "开篇" }
+        try store.removeUnchanged(note)
+        XCTAssertEqual(store.undoEntry?.item, note)
+        XCTAssertNil(store.annotation(id: note.id))
+        let marker = try XCTUnwrap(store.records[key])
+        XCTAssertTrue(marker.isDeleted)
+        let next = ReaderAnnotationStore(directory: directory)
+        XCTAssertNil(next.undoEntry)
+        let entry = try XCTUnwrap(next.recoveries[key])
+        XCTAssertEqual(entry.source?.book, "远山")
+        XCTAssertEqual(entry.source?.chapter, "开篇")
+        try next.restore(entry, now: Date(timeIntervalSince1970: 1))
+        XCTAssertTrue(next.recoveries.isEmpty)
+        XCTAssertThrowsError(try next.restore(entry))
+        try next.applySynced([key: marker])
+        let reopened = ReaderAnnotationStore(directory: directory)
+        let result = try XCTUnwrap(reopened.annotation(id: note.id))
+        XCTAssertGreaterThan(result.updatedAt, marker.updatedAt)
+        note.updatedAt = result.updatedAt
+        XCTAssertEqual(result.generation, 2)
+        note.recoveryGeneration = 2
+        XCTAssertEqual(result, note)
+        XCTAssertEqual(reopened.sourceLabels[key]?.book, "远山")
+        XCTAssertTrue(reopened.recoveries.isEmpty)
+    }
+
+    func testRecoveryDoesNotImportHistoricalOrRemoteOnlyDeletion() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        var deleted = annotation()
+        deleted.deleted = true
+        try store.applySynced([deleted.id.uuidString: deleted])
+        XCTAssertTrue(store.recoveries.isEmpty)
+        XCTAssertTrue(ReaderAnnotationStore(directory: directory).recoveries.isEmpty)
+        let free = try store.commit(store.prepareNote(bookKey: "txt:old"), color: .yellow, note: "感想")
+        var remote = free
+        remote.deleted = true
+        remote.updatedAt = free.updatedAt.addingTimeInterval(10)
+        let key = free.id.uuidString
+        try store.applySynced([key: remote])
+        XCTAssertEqual(store.recoveries[key]?.reason, .synced)
+        XCTAssertNil(store.undoEntry)
+        remote.deleted = nil
+        remote.updatedAt = remote.updatedAt.addingTimeInterval(10)
+        try store.applySynced([key: remote])
+        XCTAssertTrue(store.recoveries.isEmpty)
+        XCTAssertEqual(store.annotation(id: free.id), remote)
+    }
+
+    func testRecoveryConflictAndStaleUndoNeverOverwriteNewerNote() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let original = annotation()
+        let key = original.id.uuidString
+        try store.applySynced([key: original])
+        let draft = try store.prepare(bookKey: original.bookKey, chapterIndex: 0,
+            range: NSRange(location: 1, length: 2), quote: "一段", projectionIdentity: "")
+        let replacement = try store.commit(draft, color: .blue, note: "新版", replace: true)
+        let entry = try XCTUnwrap(store.recoveries[key])
+        XCTAssertEqual(entry.reason, .replaced)
+        XCTAssertThrowsError(try store.restore(entry))
+        XCTAssertEqual(store.annotation(id: replacement.id), replacement)
+        XCTAssertEqual(store.recoveries[key], entry)
+        try store.removeUnchanged(replacement)
+        try store.restore(entry)
+        try store.remove(original.id)
+        XCTAssertThrowsError(try store.restore(entry))
+        XCTAssertTrue(store.records[key]?.isDeleted == true)
+    }
+
+    func testRecoveryFailedWritesLeaveOneAuthoritativeState() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let row = try store.commit(store.prepareNote(bookKey: "txt:a", chapter: 1), color: .yellow, note: "原文")
+        let key = row.id.uuidString
+        let fm = FileManager.default
+        let recovery = directory.appendingPathComponent("recovery.json")
+        try fm.createDirectory(at: recovery, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try store.removeUnchanged(row))
+        XCTAssertEqual(store.annotation(id: row.id), row)
+        XCTAssertTrue(store.recoveries.isEmpty)
+        try fm.removeItem(at: recovery)
+        let file = directory.appendingPathComponent("annotations.json")
+        let backup = directory.appendingPathComponent("old.json")
+        func failWrite(_ action: () throws -> Void) throws {
+            try fm.moveItem(at: file, to: backup)
+            try fm.createDirectory(at: file, withIntermediateDirectories: true)
+            XCTAssertThrowsError(try action())
+            try fm.removeItem(at: file)
+            try fm.moveItem(at: backup, to: file)
+        }
+        try failWrite { try store.removeUnchanged(row) }
+        let after = ReaderAnnotationStore(directory: directory)
+        XCTAssertTrue(after.recoveries.isEmpty)
+        XCTAssertEqual(after.annotation(id: row.id), row)
+        try after.removeUnchanged(row)
+        let entry = try XCTUnwrap(after.recoveries[key])
+        try failWrite { try after.restore(entry) }
+        XCTAssertEqual(ReaderAnnotationStore(directory: directory).recoveries[key], entry)
+        XCTAssertNil(after.annotation(id: row.id))
+        try after.restore(entry)
+        XCTAssertNil(after.undoEntry)
+    }
+}
+
+extension ReaderAnnotationTests {
+    func testBatchUndoAndPurgeKeepSyncMarkersAndRejectChangedNotes() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        let a = annotation(), b = annotation("txt:b")
+        try store.applySynced([a.id.uuidString: a, b.id.uuidString: b])
+        var stale = b
+        stale.note = "已过时"
+        XCTAssertThrowsError(try store.removeSelection([a, stale], labels: [:]))
+        XCTAssertEqual(store.annotation(id: a.id), a)
+        try store.removeSelection([a, b], labels: [a.id: .init(book: "远山", chapter: "第一章")])
+        XCTAssertEqual(store.undoEntries.count, 2)
+        let first = store.undoEntries
+        XCTAssertTrue(first.allSatisfy { $0.reason == .batch })
+        try store.restoreSelection(first)
+        XCTAssertTrue(store.recoveries.isEmpty)
+        XCTAssertEqual(store.sourceLabels[a.id.uuidString]?.book, "远山")
+        let active = Array(store.records.values)
+        try store.removeSelection(active, labels: [:])
+        XCTAssertThrowsError(try store.purge(Set(first)))
+        XCTAssertEqual(store.recoveries.count, 2)
+        let markers = store.records
+        try store.purge(Set(store.recoveries.values))
+        XCTAssertTrue(store.undoEntries.isEmpty)
+        XCTAssertEqual(store.records, markers)
+        let reopened = ReaderAnnotationStore(directory: directory)
+        XCTAssertTrue(reopened.recoveries.isEmpty)
+        try reopened.applySynced([a.id.uuidString: a, b.id.uuidString: b])
+        XCTAssertEqual(reopened.records, markers)
+    }
+
+    func testMixedPlanProtectsOverlapAndRestoresChapterWithoutOverwriting() throws {
+        let store = ReaderAnnotationStore(directory: directory)
+        var a = annotation()
+        a.note = "旧想法"
+        a.favorite = true
+        a.tagChanges = ["伏笔": .init(date: a.createdAt, removed: false)]
+        let b = annotation("txt:b")
+        try store.applySynced([a.id.uuidString: a, b.id.uuidString: b])
+        try store.removeSelection([a, b], labels: [:])
+        let newer = try store.add(bookKey: a.bookKey, chapterIndex: 0, range: NSRange(location: 1, length: 2),
+                                  quote: "一段", projectionIdentity: "", note: "新笔记")
+        let plan = try store.plan(Array(store.recoveries.values))
+        XCTAssertEqual(plan.ready.map(\.id), [b.id])
+        XCTAssertEqual(plan.conflicts.map(\.id), [a.id])
+        try store.restoreSelection(plan.ready)
+        let entry = try XCTUnwrap(plan.conflicts.first)
+        XCTAssertThrowsError(try store.restoreAsChapter(entry, comparing: []))
+        try store.restoreAsChapter(entry, comparing: [newer])
+        let reopened = ReaderAnnotationStore(directory: directory)
+        let converted = try XCTUnwrap(reopened.annotation(id: a.id))
+        XCTAssertEqual(converted.noteScope, .chapter)
+        XCTAssertEqual(converted.note, "「第一段」\n\n旧想法")
+        XCTAssertEqual(converted.tags, ["伏笔"])
+        XCTAssertTrue(converted.isFavorite && converted.isValid)
+        XCTAssertEqual(reopened.annotation(id: newer.id), newer)
+        XCTAssertTrue(reopened.recoveries.isEmpty)
+        XCTAssertThrowsError(try reopened.restoreAsChapter(entry, comparing: [newer]))
+    }
+
+    func testMutualOverlapIsNotResolvedBySelectionOrder() throws {
+        let store = ReaderAnnotationStore()
+        let a = annotation(), b = annotation(start: 1)
+        for row in [a, b] {
+            try store.applySynced([row.id.uuidString: row])
+            try store.remove(row.id)
+        }
+        let entries = Array(store.recoveries.values)
+        XCTAssertEqual(try store.plan(entries).conflicts.count, 2)
+        XCTAssertThrowsError(try store.restoreSelection(entries.reversed()))
+        XCTAssertEqual(store.recoveries.count, 2)
+    }
+
+    func testRetentionChangeChecksPreviewAndDoesNotExpirePermanentSnapshots() throws {
+        let suite = "NoteRetention-\(UUID().uuidString)"
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let store = ReaderAnnotationStore(directory: directory, preferences: prefs)
+        let a = annotation(), b = annotation("txt:b")
+        let now = Date()
+        try store.applySynced([a.id.uuidString: a, b.id.uuidString: b])
+        try store.remove(a.id, now: now.addingTimeInterval(-28 * 86_400))
+        try store.remove(b.id, now: now)
+        let aged = try XCTUnwrap(store.recoveries[a.id.uuidString])
+        XCTAssertEqual(store.remainingDays(aged, now: now), 2)
+        XCTAssertThrowsError(try store.setRetention(7, confirming: [], now: now))
+        XCTAssertEqual(store.retentionDays, 30)
+        XCTAssertEqual(store.recoveries.count, 2)
+        try store.setRetention(7, confirming: [aged], now: now)
+        let next = ReaderAnnotationStore(directory: directory, preferences: prefs)
+        XCTAssertEqual(next.retentionDays, 7)
+        XCTAssertEqual(next.recoveries.count, 1)
+        try next.setRetention(0, confirming: [])
+        try next.cleanExpired(now: now.addingTimeInterval(1000 * 86_400))
+        XCTAssertEqual(next.recoveries.count, 1)
+        XCTAssertNil(next.remainingDays(aged))
+        try next.setRetention(30, confirming: [])
+        try next.cleanExpired(now: now.addingTimeInterval(30 * 86_400))
+        XCTAssertTrue(next.recoveries.isEmpty)
+        XCTAssertEqual(next.records.count, 2)
+    }
+}
+
+extension ReaderAnnotationTests {
+    func testRecoveryGenerationWinsOverClockSkewAndTiesConverge() throws {
+        let original = annotation()
+        let id = original.id.uuidString
+        var deleted = original
+        try deleted.transition(deleting: true, after: original, at: Date(timeIntervalSince1970: 20))
+        var edited = original
+        edited.updatedAt = Date(timeIntervalSince1970: 8000)
+        edited.note = "慢速设备尚未收到的修改"
+        let first = ReaderAnnotation.mergedSync([id: deleted], [id: edited])
+        XCTAssertEqual(first, ReaderAnnotation.mergedSync([id: edited], [id: deleted]))
+        XCTAssertEqual(first[id], deleted)
+        var restored = original
+        try restored.transition(deleting: false, after: deleted, at: Date(timeIntervalSince1970: 5))
+        var tombstone = deleted
+        tombstone.updatedAt = Date(timeIntervalSince1970: 9000)
+        XCTAssertEqual(ReaderAnnotation.mergedSync([id: restored], [id: tombstone])[id], restored)
+        var other = restored
+        other.note = "另一台设备同时恢复"
+        let left = ReaderAnnotation.mergedSync([id: restored], [id: other])
+        let right = ReaderAnnotation.mergedSync([id: other], [id: restored])
+        XCTAssertEqual(left, right)
+        XCTAssertEqual(ReaderAnnotation.mergedSync(left, right), left)
+        var old = original
+        old.deleted = true
+        XCTAssertTrue(ReaderAnnotation.merged([id: original], [id: old])[id]?.isDeleted == true)
+        XCTAssertTrue(ReaderAnnotation.merged([id: old], [id: original])[id]?.isDeleted == true)
+    }
+
+    func testRecoveryBackupProtectsClearedAndRestoredSnapshots() throws {
+        let a = ReaderAnnotationStore()
+        let note = annotation()
+        let id = note.id.uuidString
+        try a.applySynced([id: note])
+        try a.remove(note.id)
+        let deleted = a.records
+        let entries = a.recoveries
+        let b = ReaderAnnotationStore(directory: directory)
+        try b.applyBackup(deleted, snapshots: entries)
+        let copied = ReaderAnnotationStore(directory: directory)
+        XCTAssertEqual(copied.recoveries, entries)
+        try copied.purge(Set(entries.values))
+        try copied.applyBackup(deleted, snapshots: entries)
+        try copied.applyBackup([id: note], snapshots: [:])
+        XCTAssertTrue(copied.recoveries.isEmpty)
+        XCTAssertNil(copied.annotation(id: note.id))
+        let restored = try XCTUnwrap(entries[id])
+        try a.restore(restored)
+        try copied.applySynced(a.records)
+        try copied.applyBackup(deleted, snapshots: entries)
+        XCTAssertEqual(copied.annotation(id: note.id)?.generation, 2)
+        XCTAssertTrue(copied.recoveries.isEmpty)
+        let expired = ReaderAnnotationStore()
+        try expired.applyBackup(deleted, snapshots: entries, now: restored.deletedAt.addingTimeInterval(31 * 86400))
+        XCTAssertTrue(expired.recoveries.isEmpty)
+        XCTAssertEqual(expired.records, deleted)
+    }
+
+    func testBackupDeletionProtectsCurrentLocalTextAndNoOldBackfill() throws {
+        let store = ReaderAnnotationStore()
+        let original = annotation()
+        let key = original.id.uuidString
+        var newer = original
+        newer.note = "本机修改"
+        newer.updatedAt = Date().addingTimeInterval(7200)
+        try store.applySynced([key: newer])
+        var marker = original
+        try marker.transition(deleting: true, after: original, at: Date())
+        try store.applyBackup([key: marker], snapshots: [:])
+        XCTAssertEqual(store.recoveries[key]?.reason, .backup)
+        XCTAssertEqual(store.recoveries[key]?.item, newer)
+        let blank = ReaderAnnotationStore()
+        try blank.applyBackup([key: marker], snapshots: [:])
+        XCTAssertTrue(blank.recoveries.isEmpty)
+    }
+}

@@ -407,6 +407,15 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 ### 摘录与笔记
 
+笔记的可选 `recoveryGeneration` 缺省为 0。删除和显式恢复在已知代次上加一，普通编辑继承代次。相同书籍、相同 UUID 先比较代次，再比较修改时间。同代同时间优先删除，正文平局通过稳定编码确定唯一版本，标签独立合并。旧客户端可能丢弃代次字段，所有设备需同步升级。已删除内容的本机快照不会通过 WebDAV 传播。
+
+整库 ZIP 使用可选 `note-recovery.json`，归档前后按同一份快照与主索引配对。导入时先校验 JSON 大小、校验和、UUID 和书籍身份；仅当本地从未见过该条目且快照未到期时才导入独立快照。已知删除与恢复沿用代次规则。整库备份不套用 WebDAV 单条与总量过滤。独立验证包可用 `python3 scripts/test_note_recovery_devices.py --app <验证包> --devices <模拟器A> <模拟器B>`，仅用于两台专用模拟器，会重置验证包数据。通过本机文件模拟远端，运行实际同步引擎及整库 ZIP 服务，不使用生产凭据。
+
+ReaderAnnotationStore 只在本机有效记录转为删除时创建恢复快照，不扫描旧删除标记生成历史记录。快照单独保存到 Annotations/recovery.json，不参与 WebDAV 清单合并。删除先原子写入快照，再原子提交 annotations.json，启动时以主索引为准过滤未提交或已经恢复的副本。恢复沿用原 UUID，先核对当前删除状态、书籍身份、重叠与数量限制，版本时间晚于已知删除标记，提交后才清理快照。回收站无法读取时禁止用空文件覆盖它。即时撤销覆盖最近一次手动删除的整批记录，5 秒计时由同一 Store 持有。
+
+批量删除比对选择快照，恢复预览将当前标注冲突、同批相互冲突和超过单书上限的记录留在回收站。提交前再次验证，整批一次保存。冲突另存为章节笔记时复用原 ID，清除选区和分页位置并保留引文、笔记、收藏和标签，超长拒绝截断。回收站保留天数由本机 reader.noteRecoveryDays.v1 保存，默认 30，0 表示永久。按删除时间计算，其他设备删除以本机接收时间为起点。缩短期限须验证确认过的到期集合，先写快照再改设置，清理不改主索引或同步标记。
+
+
 NoteCenterView 按笔记、书库和当前账号目录变化刷新查询快照。NoteCenterQuery 在后台筛选排序，按查询及快照代次丢弃过期结果。NoteReviewDeck 仅记录本轮已展示的笔记 ID，沿用详情页和原文跳转路径。导出前校验选择快照，NoteMarkdownExport 以存储键区分同名书，按章节归类。NoteExportPreview 在临时目录生成合并 Markdown 或通过现有 ReadiumZIPFoundation 生成分书 ZIP。切换格式和关闭面板时清理本次导出目录，不修改书籍或笔记。
 
 
@@ -436,7 +445,7 @@ Mac Catalyst 的 Readium 分页由主导航器的 ReadiumMouseSelection 区分�
 
 编辑器用同一份输入状态切换普通编辑、全屏与行内 Markdown 预览。ReaderAnnotationStore 持有独立通知的 AnnotationDraftLibrary，按标注 UUID 原子写入 Annotations/Drafts 下的单条 JSON。输入停顿 300 毫秒、退后台或主动保留时保存。恢复时沿用开始编辑时的原记录与冲突快照；新选区核对书键、章节、资源路径、UTF-16 范围、引文和投影。正式提交、删除或明确放弃时取消待写任务并清理草稿。草稿只存本机，不写入 annotations.json、WebDAV、整库导出或 Markdown。旧版本没有草稿目录时按空列表处理。
 
-同步在清单 `annotations` 中保存 `[标注 ID: 标注]`，含删除墓碑。`ReaderAnnotation.mergedSync` 先按 ID 与 `updatedAt` 合并，再校验键与 ID 一致、范围与文本有效、单条编码不超过 16 KiB，总量超过 20000 条时只保留最近更新；`WebDAVSyncPlanner.annotationsToSync` 只保留清单中仍有 EPUB/TXT 文件的书籍。清单写成功后才经 `WebDAVSyncLocalState.applyAnnotations` 套用到本机 Store。自动同步指纹包含标注记录，`ReaderAnnotationStore.$records` 变化经 `WebDAVAutoSyncTriggers` 转入延迟推送。
+同步在清单 `annotations` 中保存 `[标注 ID: 标注]`，含删除墓碑。`ReaderAnnotation.mergedSync` 先按 ID、`recoveryGeneration` 和 `updatedAt` 合并，再校验键与 ID 一致、范围与文本有效、单条编码不超过 16 KiB，总量超过 20000 条时只保留最近更新；`WebDAVSyncPlanner.annotationsToSync` 只保留清单中仍有 EPUB/TXT 文件的书籍。清单写成功后才经 `WebDAVSyncLocalState.applyAnnotations` 套用到本机 Store。自动同步指纹包含标注记录，`ReaderAnnotationStore.$records` 变化经 `WebDAVAutoSyncTriggers` 转入延迟推送。
 
 跨段选区与装饰刷新补充：`BookTextSearch.segmentContexts(in:)` 按段落边界为切片生成前后文，避免跨段装饰错配；`ReaderAnnotationResolver.locateSelection(quote:in:near:)` 通过 `strippedUTF16Offset` 映射跨段缩进与 emoji 选区的精确起止偏移。Readium 维护 `annotationDecorationRevision` 并纳入 `curlAppearanceKey` 失效判断，影子导航器刷新时轮换装饰组名以避免删除后残影；原生引擎维护 `annotationRevision`，并在 `book.onPagesChanged` 回调中调用刷新以保证跨段高亮与删除后状态一致。
 
@@ -786,8 +795,8 @@ WebDAV 请求使用 `reloadIgnoringLocalCacheData` 与 `Cache-Control: no-cache,
 - 同步由用户手动触发，或在开启自动同步后由前台、背景、本机改动和网络恢复触发；两者走同一执行路径，同一时间只跑一个。是否自动执行只由 `WebDAVAutoSyncPolicy` 判断，指纹只读已有本地接口，不读文件内容；书签变化与书库／标签一样接入延迟推送。成功后只在执行前后指纹一致时确认已覆盖；在途编辑或远端合并导致状态变化时清空成功指纹，保守保留待同步状态，下次触发可补跑。统计同样使用上传前快照与合并后的本机状态比较，不能把新累计时长误记已上传。本地删除不传播到云端。
 - 自动同步状态（`webdav.autoSync.state.v1`）分清单内容与阅读时长两部分，各自记录指纹、成功时间与失败退避，成功后记录时间，但指纹仅按上述确认规则更新；内容失败时不再同步统计，统计失败不影响已完成的内容同步；进入背景时用后台时间完成，到期取消，依赖“清单最后写入”保证中断安全。
 - 执行失败或取消时，已传输文件不自动回滚。
-- 清单在流程末尾写入；标签、系列、书签、摘录与笔记、TXT 手工分章、背景和字体在清单写成功后才应用。单书简繁与文字替换以 `textProjections` 随书籍同步，按书键取较新的 `updatedAt`，只同步清单中本机 EPUB/TXT 的记录；单条记录超过编码体积上限时留在本机。摘录与笔记以 `annotations` 随书籍同步，按标注 ID 与 `updatedAt` 合并，远端记录先校验体积与范围，超出总量上限时保留最近更新。TXT 手工分章以 `txtChapterAdjustments` 随书籍同步，按文件 SHA-256 与 `updatedAt` 合并。应用远端记录后调用 `ReaderSettings.applyTextProjectionRecords`／`applySyncedTXTAdjustments` 并推进对应修订号，打开的阅读器按既有重排路径更新正文；标注经 `ReaderAnnotationStore.applySynced` 写回同一实例。书签套用必须持久化成功，失败时向调用方抛错，保留待重试状态；远端已提交的清单不回滚。
-- 本地整库备份与恢复位于 `iOSApp/Features/Sync/LocalLibraryBackup.swift`（设置页“同步 → 本地备份与恢复”）：复用 `LocalAppServices.syncLocalState`、`SyncBookLibrary`、`ReadingStatisticsSyncing` 与 `WebDAVManifest`，将全部本机书籍文件、进度、书签、摘录、TXT 手工分章、文字处理、系列、标签、背景、字体、网络小说映射、人物卡及阅读统计打包为单份 `.zip`（`backup-meta.json`、`manifest.json`、可选附加 JSON 与去重的 `blobs/<sha256>`）；恢复时先核对版本、计数、书籍 ID、主文件、文件名与全部归档 blob SHA-256，通过后复用暂存文件执行非破坏性时间戳合并。写入按书提交，中断后可重试，不提供整个书库的原子回滚。备份不包含账号凭据、WebDAV 密码和 AI 密钥。
+- 清单在流程末尾写入；标签、系列、书签、摘录与笔记、TXT 手工分章、背景和字体在清单写成功后才应用。单书简繁与文字替换以 `textProjections` 随书籍同步，按书键取较新的 `updatedAt`，只同步清单中本机 EPUB/TXT 的记录；单条记录超过编码体积上限时留在本机。摘录与笔记以 `annotations` 随书籍同步，按标注 ID、删除恢复代次和修改时间合并，远端记录先校验体积与范围，超出总量上限时保留最近更新。TXT 手工分章以 `txtChapterAdjustments` 随书籍同步，按文件 SHA-256 与 `updatedAt` 合并。应用远端记录后调用 `ReaderSettings.applyTextProjectionRecords`／`applySyncedTXTAdjustments` 并推进对应修订号，打开的阅读器按既有重排路径更新正文；标注经 `ReaderAnnotationStore.applySynced` 写回同一实例。书签套用必须持久化成功，失败时向调用方抛错，保留待重试状态；远端已提交的清单不回滚。
+- 本地整库备份与恢复位于 `iOSApp/Features/Sync/LocalLibraryBackup.swift`（设置页“同步 → 本地备份与恢复”）：复用 `LocalAppServices.syncLocalState`、`SyncBookLibrary`、`ReadingStatisticsSyncing` 与 `WebDAVManifest`，将全部本机书籍文件、进度、书签、摘录、TXT 手工分章、文字处理、系列、标签、背景、字体、网络小说映射、人物卡及阅读统计打包为单份 `.zip`（`backup-meta.json`、`manifest.json`、可选附加 JSON 与去重的 `blobs/<sha256>`）；恢复时先核对版本、计数、书籍 ID、主文件、文件名与全部归档 blob SHA-256，通过后复用暂存文件按记录类型合并。写入按书提交，中断后可重试，不提供整个书库的原子回滚。备份不包含账号凭据、WebDAV 密码和 AI 密钥。
 - 自动同步不逐个检查远端 blob；手动同步列目录并在本机仍有文件时补传缺失 blob，列目录不受支持时不补传。
 
 ## 网络、缓存与诊断约定

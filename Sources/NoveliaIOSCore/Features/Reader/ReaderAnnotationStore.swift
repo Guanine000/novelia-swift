@@ -34,6 +34,205 @@ final class ReaderAnnotationStore: ObservableObject {
         try? JSONEncoder().encode(sourceLabels).write(to: labelsURL, options: .atomic)
     }
 
+    /// 仅保存本机从有效记录变为删除状态时的快照。已有同步删除标记不会被反向导入。
+    struct Recovery: Codable, Identifiable, Hashable {
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+        enum Reason: String, Codable { case manual, batch, replaced, synced, backup }
+        let item: ReaderAnnotation
+        let source: SourceLabel?
+        let deletedAt: Date
+        let reason: Reason
+        var id: UUID { item.id }
+    }
+
+    enum RecoveryError: LocalizedError {
+        case conflict, unreadable, stale, longNote
+        var errorDescription: String? {
+            switch self {
+            case .longNote: "引文和笔记合并后超出长度限制。已保留快照，请复制后另行整理。"
+            case .conflict: "原位置已有其他标注。未覆盖现有内容，这条记录仍在回收站中。"
+            case .unreadable: "暂时无法读取本机回收站，为保护已有记录，本次操作未写入。"
+            case .stale: "这条记录已发生变化，请重新查看回收站。"
+            }
+        }
+    }
+
+    private var recoveryURL: URL? { fileURL?.deletingLastPathComponent().appendingPathComponent("recovery.json") }
+    private(set) var recoveryReadFailed = false
+    @Published private(set) var recoveries: [String: Recovery] = [:]
+    @Published private(set) var undoEntries: [Recovery] = []
+    var undoEntry: Recovery? { undoEntries.first }
+    private var undoTimer: Task<Void, Never>?
+
+    private func readRecoveries() {
+        guard let recoveryURL, FileManager.default.fileExists(atPath: recoveryURL.path) else { return }
+        do {
+            let saved = try JSONDecoder().decode([String: Recovery].self, from: Data(contentsOf: recoveryURL))
+            var valid = [String: Recovery]()
+            for (key, entry) in saved {
+                guard key == entry.item.id.uuidString, entry.item.isValid, !entry.item.isDeleted,
+                      entry.deletedAt.timeIntervalSince1970.isFinite else { throw RecoveryError.unreadable }
+                guard let record = records[key], record.bookKey == entry.item.bookKey else { continue }
+                // 主索引为准。写删除前或恢复后强退留下的多余快照不能再次出现。
+                if record.isDeleted { valid[key] = entry }
+                else if sourceLabels[key] == nil { sourceLabels[key] = entry.source }
+            }
+            recoveries = valid
+        } catch { recoveryReadFailed = true }
+    }
+
+    private func writeRecoveries(_ entries: [String: Recovery]) throws {
+        guard !recoveryReadFailed else { throw RecoveryError.unreadable }
+        if let recoveryURL {
+            try JSONEncoder().encode(entries).write(to: recoveryURL, options: .atomic)
+        }
+    }
+
+    static let retentionOptions = [7, 15, 30, 60, 90, 0]
+    @Published private(set) var retentionDays = 30
+    static func durationTitle(_ days: Int) -> String { days == 0 ? "永久保留" : "\(days) 天" }
+
+    func remainingDays(_ entry: Recovery, now: Date = Date(), days: Int? = nil) -> Int? {
+        let duration = days ?? retentionDays
+        guard duration > 0 else { return nil }
+        let elapsed = min(Double(duration), max(0, now.timeIntervalSince(entry.deletedAt) / 86_400))
+        return duration - Int(elapsed)
+    }
+
+    func expired(days: Int, now: Date = Date()) -> Set<Recovery> {
+        Set(recoveries.values.filter { remainingDays($0, now: now, days: days) == 0 })
+    }
+
+    // 必须先核对预览，再落盘清理，最后才改变偏好。确认期间有新增到期项时要求重新确认。
+    func setRetention(_ days: Int, confirming expected: Set<Recovery>, now: Date = Date()) throws {
+        guard Self.retentionOptions.contains(days), !recoveryReadFailed else { throw RecoveryError.unreadable }
+        guard expired(days: days, now: now) == expected else { throw RecoveryError.stale }
+        try purge(expected)
+        retentionDays = days
+        preferences?.set(days, forKey: SettingsKey.noteRecoveryDays)
+    }
+
+    func cleanExpired(now: Date = Date()) throws {
+        try purge(expired(days: retentionDays, now: now))
+    }
+
+    /// 只清理本机恢复文件。清空不能移除同步墓碑，否则离线设备可能把删除过的正文带回来。
+    func purge(_ entries: Set<Recovery>) throws {
+        guard !entries.isEmpty else { return }
+        var remaining = recoveries
+        for entry in entries {
+            guard remaining.removeValue(forKey: entry.id.uuidString) == entry else { throw RecoveryError.stale }
+        }
+        try writeRecoveries(remaining)
+        recoveries = remaining
+        if undoEntries.contains(where: { entries.contains($0) }) { cancelUndo() }
+    }
+
+    private func cancelUndo() {
+        undoTimer?.cancel()
+        undoEntries = []
+    }
+
+    private func offerUndo(_ entries: [Recovery]) {
+        undoTimer?.cancel()
+        undoEntries = entries
+        undoTimer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            self?.undoEntries = []
+        }
+    }
+
+    func removeSelection(_ rows: [ReaderAnnotation], labels: [UUID: SourceLabel], now: Date = Date()) throws {
+        guard !rows.isEmpty, rows.allSatisfy({ annotation(id: $0.id) == $0 }) else { throw RecoveryError.stale }
+        var next = records
+        for var item in rows {
+            try item.transition(deleting: true, after: item, at: now)
+            next[item.id.uuidString] = item
+        }
+        try save(next, reason: rows.count > 1 ? .batch : .manual, labels: labels)
+    }
+
+    struct RestorePlan {
+        let ready: [Recovery]
+        let conflicts: [Recovery]
+        let limited: [Recovery]
+    }
+
+    func conflictingNotes(_ entry: Recovery) -> [ReaderAnnotation] {
+        guard entry.item.noteScope == nil else { return [] }
+        return conflicts(for: entry.item)
+    }
+
+    /// 一批旧快照之间也可能互相重叠。双方都留在回收站，避免按数组顺序擅自决定保留哪个版本。
+    func plan(_ entries: [Recovery]) throws -> RestorePlan {
+        guard Set(entries.map(\.id)).count == entries.count else { throw RecoveryError.stale }
+        let live = Dictionary(grouping: records.values.filter { !$0.isDeleted }, by: \.bookKey)
+        let grouped = Dictionary(grouping: entries, by: { $0.item.bookKey })
+        var blocked = Set<UUID>()
+        for entry in entries {
+            let key = entry.id.uuidString
+            guard recoveries[key] == entry, let marker = records[key], marker.isDeleted,
+                  marker.bookKey == entry.item.bookKey else { throw RecoveryError.stale }
+            let item = entry.item
+            guard item.noteScope == nil else { continue }
+            if live[item.bookKey]?.contains(where: { ReaderAnnotation.overlaps(item, $0) }) == true ||
+                grouped[item.bookKey]?.contains(where: { $0.id != item.id && ReaderAnnotation.overlaps(item, $0.item) }) == true {
+                blocked.insert(entry.id)
+            }
+        }
+        var counts = live.mapValues(\.count)
+        var ready = [Recovery](), limited = [Recovery]()
+        for entry in entries where !blocked.contains(entry.id) {
+            let book = entry.item.bookKey
+            if counts[book, default: 0] >= Self.maxPerBook { limited.append(entry); continue }
+            counts[book, default: 0] += 1
+            ready.append(entry)
+        }
+        return RestorePlan(ready: ready, conflicts: entries.filter { blocked.contains($0.id) }, limited: limited)
+    }
+
+    func restore(_ entry: Recovery, now: Date = Date()) throws {
+        try restoreSelection([entry], now: now)
+    }
+
+    func restoreSelection(_ entries: [Recovery], now: Date = Date()) throws {
+        let checked = try plan(entries)
+        guard checked.conflicts.isEmpty else { throw RecoveryError.conflict }
+        guard checked.limited.isEmpty else { throw ReaderAnnotationError.tooMany }
+        var next = records
+        for entry in checked.ready {
+            var restored = entry.item
+            let key = entry.id.uuidString
+            guard let marker = next[key] else { throw RecoveryError.stale }
+            try restored.transition(deleting: false, after: marker, at: now)
+            next[key] = restored
+        }
+        try save(next)
+    }
+
+    /// 用原 UUID 将快照恢复成无范围的章节笔记。一次提交完成，重试不会生成重复记录。
+    func restoreAsChapter(_ entry: Recovery, comparing expected: [ReaderAnnotation], now: Date = Date()) throws {
+        let key = entry.id.uuidString
+        guard recoveries[key] == entry, let marker = records[key], marker.isDeleted,
+              marker.bookKey == entry.item.bookKey, entry.item.noteScope == nil,
+              !expected.isEmpty, conflictingNotes(entry) == expected else { throw RecoveryError.stale }
+        var note = entry.item
+        guard annotations(for: note.bookKey).count < Self.maxPerBook else { throw ReaderAnnotationError.tooMany }
+        let combined = "「\(note.quote)」" + (note.hasNote ? "\n\n" + note.note : "")
+        guard combined.utf16.count <= ReaderAnnotation.maxNoteLength else { throw RecoveryError.longNote }
+        note.note = combined
+        note.noteScope = .chapter
+        note.sectionTitle = entry.source?.chapter.map { String($0.prefix(256)) } ?? note.sectionTitle
+        note.quote = ""; note.prefix = ""; note.suffix = ""
+        note.startUTF16 = 0; note.endUTF16 = 0
+        note.resourceHref = nil; note.progression = nil; note.markStyle = .noteOnly
+        try note.transition(deleting: false, after: marker, at: now)
+        guard note.isValid else { throw RecoveryError.longNote }
+        var next = records
+        next[key] = note
+        try save(next)
+    }
+
     private let fileURL: URL?
     // 草稿单独通知列表，输入时不触发标注渲染或 WebDAV 自动同步。
     let drafts: AnnotationDraftLibrary
@@ -75,6 +274,11 @@ final class ReaderAnnotationStore: ObservableObject {
                 sourceLabels = saved.filter { records[$0.key]?.isDeleted == false }
             }
         }
+        readRecoveries()
+        if let days = preferences?.object(forKey: SettingsKey.noteRecoveryDays) as? Int,
+           Self.retentionOptions.contains(days) { retentionDays = days }
+        // 启动时清理失败保留快照，进入回收站时再尝试并显示错误。
+        try? cleanExpired()
     }
 
     /// 一本书未删除的标注，按章节与章内起点排序。
@@ -178,6 +382,11 @@ final class ReaderAnnotationStore: ObservableObject {
         return Draft(new: value, conflicts: [])
     }
 
+    func hasConflict(_ entry: Recovery) -> Bool {
+        guard entry.item.noteScope == nil else { return false }
+        return records.values.contains { ReaderAnnotation.overlaps(entry.item, $0) }
+    }
+
     private func conflicts(for candidate: ReaderAnnotation) -> [ReaderAnnotation] {
         annotations(for: candidate.bookKey, chapter: candidate.chapterIndex, chapterID: candidate.chapterID)
             .filter { ReaderAnnotation.overlaps(candidate, $0) }
@@ -230,17 +439,16 @@ final class ReaderAnnotationStore: ObservableObject {
         // 删除墓碑与新标注一次原子写入，写入失败时内存仍是原记录。
         var next = records
         for var item in draft.conflicts {
-            item.deleted = true
-            item.updatedAt = now
+            try item.transition(deleting: true, after: item, at: now)
             next[item.id.uuidString] = item
         }
         candidate.color = color
         candidate.customColorHex = hex
         candidate.markStyle = chosen == .highlight ? nil : chosen
         candidate.note = note
-        candidate.updatedAt = now
+        candidate.updatedAt = draft.editing ? max(now, candidate.updatedAt.addingTimeInterval(0.001)) : now
         next[candidate.id.uuidString] = candidate
-        try save(next)
+        try save(next, reason: .replaced)
         // 只有成功创建或主动调整样式时才记忆，单纯修改旧笔记不影响下一次选择。
         if candidate.noteScope == nil, !draft.editing || color != draft.value.color || hex != draft.value.customColorHex || chosen != draft.value.style {
             if let hex { preferences?.set(hex, forKey: SettingsKey.annotationCustomColorHex) }
@@ -268,7 +476,7 @@ final class ReaderAnnotationStore: ObservableObject {
             var item = original
             if let favorite, favorite != item.isFavorite {
                 item.favorite = favorite ? true : nil
-                item.updatedAt = now
+                item.updatedAt = max(now, item.updatedAt.addingTimeInterval(0.001))
             }
             for name in additions.union(removing) {
                 let remove = removing.contains(name)
@@ -302,9 +510,9 @@ final class ReaderAnnotationStore: ObservableObject {
         var errorDescription: String? { "请输入 1～24 个字符的标签名，不含换行或控制字符。" }
     }
 
-    func removeUnchanged(_ original: ReaderAnnotation) throws {
+    func removeUnchanged(_ original: ReaderAnnotation, source: SourceLabel? = nil) throws {
         guard annotation(id: original.id) == original else { throw ReaderAnnotationError.changed }
-        try remove(original.id)
+        try remove([original.id], source: source)
     }
 
     func update(_ id: UUID, color: ReaderAnnotation.Color? = nil, note: String? = nil,
@@ -317,31 +525,68 @@ final class ReaderAnnotationStore: ObservableObject {
         try remove([id], now: now)
     }
 
-    func remove(_ ids: [UUID], now: Date = Date()) throws {
+    func remove(_ ids: [UUID], now: Date = Date(), source: SourceLabel? = nil) throws {
         var next = records
         for id in ids {
             guard var annotation = next[id.uuidString], !annotation.isDeleted else { continue }
-            annotation.deleted = true
-            annotation.updatedAt = now
+            try annotation.transition(deleting: true, after: annotation, at: now)
             next[id.uuidString] = annotation
         }
-        try save(next)
+        try save(next, source: source)
     }
 
     func applySynced(_ remote: [String: ReaderAnnotation]) throws {
-        try save(ReaderAnnotation.merged(records, remote))
+        try save(ReaderAnnotation.merged(records, remote), reason: .synced)
     }
 
-    private func save(_ next: [String: ReaderAnnotation]) throws {
+    /// 整库备份的额外文件只随用户导出的 ZIP 携带，绝不加入 WebDAV 清单。
+    /// 仅恢复从未见过的删除记录。已清空的本机快照、已有快照或已恢复的记录均不被旧备份覆盖。
+    func applyBackup(_ imported: [String: ReaderAnnotation], snapshots: [String: Recovery],
+                     now: Date = Date()) throws {
+        let next = ReaderAnnotation.merged(records, imported)
+        var fresh = [String: Recovery]()
+        for (key, entry) in snapshots {
+            guard records[key] == nil, let marker = next[key], marker.isDeleted,
+                  marker.id == entry.id, marker.bookKey == entry.item.bookKey, entry.item.isValid,
+                  !entry.item.isDeleted, entry.item.generation < marker.generation,
+                  entry.deletedAt.timeIntervalSince1970.isFinite,
+                  remainingDays(entry, now: now) != 0 else { continue }
+            fresh[key] = entry
+        }
+        try save(next, reason: .backup, importedSnapshots: fresh)
+    }
+
+    private func save(_ next: [String: ReaderAnnotation], reason: Recovery.Reason = .manual,
+                      source: SourceLabel? = nil, labels: [UUID: SourceLabel] = [:],
+                      importedSnapshots: [String: Recovery] = [:]) throws {
         guard next != records else { return }
+        var staged = recoveries.merging(importedSnapshots) { current, _ in current }
+        var added = [Recovery]()
+        for (key, old) in records where !old.isDeleted {
+            guard let marker = next[key], marker.isDeleted, marker.bookKey == old.bookKey else { continue }
+            let entry = Recovery(item: old, source: labels[old.id] ?? source ?? sourceLabels[key], deletedAt: reason == .synced || reason == .backup ? Date() : marker.updatedAt, reason: reason)
+            staged[key] = entry
+            added.append(entry)
+        }
         if let fileURL {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // 先保护内容，后提交删除。任一步失败均不发布内存变更；重启按主索引排除未提交的快照。
+            if !added.isEmpty || !importedSnapshots.isEmpty { try writeRecoveries(staged) }
             try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
         }
-        let oldCount = sourceLabels.count
+        let oldLabels = sourceLabels
         sourceLabels = sourceLabels.filter { next[$0.key]?.isDeleted == false }
-        if sourceLabels.count != oldCount { persistLabels() }
+        for (key, entry) in staged where next[key]?.isDeleted == false && next[key]?.bookKey == entry.item.bookKey {
+            sourceLabels[key] = entry.source
+        }
+        if sourceLabels != oldLabels { persistLabels() }
+        let retained = staged.filter { next[$0.key]?.isDeleted == true && next[$0.key]?.bookKey == $0.value.item.bookKey }
+        // 恢复已提交后才能清理副本。清理失败不会回滚已经恢复的笔记。
+        if retained.count != staged.count { try? writeRecoveries(retained) }
+        if retained != recoveries { recoveries = retained }
         records = next
+        if undoEntries.contains(where: { retained[$0.id.uuidString] != $0 }) { cancelUndo() }
+        if (reason == .manual || reason == .batch) && !added.isEmpty { offerUndo(added) }
     }
 }
 

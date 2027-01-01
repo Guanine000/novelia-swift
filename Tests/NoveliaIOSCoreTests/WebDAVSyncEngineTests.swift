@@ -638,6 +638,58 @@ final class WebDAVSyncEngineTests: XCTestCase {
         XCTAssertNotNil(local.appliedBookmarks)
     }
 
+    func testNoteRecoveryReReadsWinningRestoreAfterETagConflict() async throws {
+        addLocal(wenkuBook(at: 10), text: "book")
+        _ = try await run()
+        let hash = try XCTUnwrap(remote.manifest?.wenkuBooks.first?.assets.first?.hash)
+        let notes = ReaderAnnotationStore(directory: directory.appendingPathComponent("device"))
+        let note = try notes.commit(notes.prepareNote(bookKey: "epub:" + hash), color: .green, note: "原文")
+        let key = note.id.uuidString
+        local.annotations = notes.records
+        _ = try await run()
+        try notes.remove(note.id)
+        local.annotations = notes.records
+        let marker = try XCTUnwrap(local.annotations[key])
+        let entry = try XCTUnwrap(notes.recoveries[key])
+        try notes.restore(entry)
+        let restored = notes.records
+        // 第一次尝试推送本地删除时，另一台设备已经先恢复，重试必须读取新清单。
+        var reads = 0
+        remote.onFetch = { [self] in
+            reads += 1
+            if reads == 2 { remoteManifest { $0.annotations = restored } }
+        }
+        defer { remote.onFetch = nil }
+        remote.putErrors = [.concurrentChange]
+        _ = try await runRetrying()
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(local.annotations[key]?.generation, 2)
+        XCTAssertFalse(try XCTUnwrap(remote.manifest?.annotations?[key]).isDeleted)
+        XCTAssertTrue(marker.isDeleted)
+    }
+
+    func testUncommittedRemoteDeletionNeverMutatesLocalNotes() async throws {
+        addLocal(wenkuBook(at: 10), text: "book")
+        _ = try await run()
+        let hash = try XCTUnwrap(remote.manifest?.wenkuBooks.first?.assets.first?.hash)
+        let notes = ReaderAnnotationStore()
+        let note = try notes.commit(notes.prepareNote(bookKey: "epub:" + hash), color: .blue, note: "正文")
+        local.annotations = notes.records
+        try notes.remove(note.id)
+        remoteManifest { $0.annotations = notes.records }
+        // 另一条本地笔记使本轮必须条件写入，三次失败后不提前套用远端删除。
+        let second = try notes.commit(notes.prepareNote(bookKey: note.bookKey), color: .blue, note: "第二条")
+        local.annotations[second.id.uuidString] = second
+        remote.putError = .concurrentChange
+        do { _ = try await runRetrying(); XCTFail("预期同步冲突") }
+        catch WebDAVSyncError.concurrentChange {}
+        XCTAssertEqual(local.annotations[note.id.uuidString], note)
+        remote.putError = nil
+        _ = try await runRetrying()
+        XCTAssertEqual(local.annotations[note.id.uuidString]?.isDeleted, true)
+        XCTAssertEqual(local.annotations[second.id.uuidString], second)
+    }
+
     func testNoteTagsMergeOnlyForManifestBooksAndSurviveLegacyWrite() async throws {
         addLocal(wenkuBook(at: 10), text: "local book")
         _ = try await run()

@@ -239,7 +239,7 @@ struct ReaderView: View {
                 .alert("无法精确定位摘录", isPresented: $noteLocationWarning) {
                     Button("好") {}
                 } message: { Text("原文或分章已变化，请核对当前位置。原摘录仍保留在笔记中心。") }
-                .modifier(NoteSourceCapture(store: settings.annotations, key: novel.passageKey, title: novel.title) { item in
+                .modifier(NoteSourceCapture(store: settings.annotations, drawerOpen: isShowingChapterDirectory, key: novel.passageKey, title: novel.title) { item in
                     novel.chapters.first { $0.id == item.chapterID }?.title
                 })
                 .onAppear {

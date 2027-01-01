@@ -151,6 +151,17 @@ extension AppServices {
                 range: NSRange(location: 0, length: 9), quote: "沿着旧路走回了海边", projectionIdentity: "",
                 color: .blue, note: "海边这一段也许是故事的转折点。")
             notes.rememberSources([old], title: "旧城手记") { _ in "第四章 回廊" }
+            if ProcessInfo.processInfo.arguments.contains("-architectureRecoveryBatch") {
+                // 只在独立测试库中构造即将到期、缺书和重叠三种恢复条件。
+                let past = Date().addingTimeInterval(-28 * 86_400)
+                let aged = try! notes.add(bookKey: item.bookKey, chapterIndex: 0, range: NSRange(location: 0, length: 4),
+                    quote: "本地验证", projectionIdentity: "", note: "首章摘录", now: past)
+                try! notes.remove(aged.id, now: past)
+                try! notes.remove(old.id)
+                let replaced = try! notes.prepare(bookKey: item.bookKey, chapterIndex: 1,
+                    range: NSRange(location: 5, length: 2), quote: "灯塔", projectionIdentity: "")
+                _ = try! notes.commit(replaced, color: .blue, note: "第二次标注，保留这一条。", replace: true)
+            }
             let chapterDraft = try! notes.prepareNote(bookKey: "txt:" + hash, chapter: 2, title: "第三章 终点")
             _ = try! notes.commit(chapterDraft, color: .yellow, note: "终点和出发时的风景形成了呼应。")
             let draft = try! notes.prepareNote(bookKey: "txt:" + hash)
@@ -357,9 +368,14 @@ private struct ArchitectureSpeechAudio: CloudSpeechSynthesizing {
 }
 
 /// 显示验证进程的外部请求计数，供自动化读取；不参与业务交互且不进入 Release。
+@MainActor
 struct ArchitectureValidationIndicator: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let finished = RecoveryFixture.finished {
+                Text(finished).font(.caption2).opacity(0.01).allowsHitTesting(false)
+                    .accessibilityIdentifier("recovery-finished")
+            }
             Text("验证环境 · 外部请求 \(ArchitectureNetworkTrap.count) · 正文请求 \(ArchitectureNetworkTrap.chapterCount) · 本机正文 \(ArchitectureNetworkTrap.localDocumentCount) · 批次 \(ArchitectureNetworkTrap.batchCount) · EPUB请求 \(ArchitectureNetworkTrap.downloadCount) · Readium起播 \(ReadiumSpeechEngine.validationStartCount)")
                 .font(.caption2).padding(4).background(.regularMaterial).allowsHitTesting(false)
                 .accessibilityIdentifier("architecture-validation-status")
@@ -484,6 +500,111 @@ struct ArchitectureBrowseViewport: ViewModifier {
                     }
             }
         } else { content }
+    }
+}
+#endif
+
+#if DEBUG
+/// 仅独立验证包启用。对端在两台模拟器的专用容器间传递测试清单，生产同步引擎负责合并和条件写入。
+private actor RecoveryFixtureRemote: WebDAVRemote {
+    let directory: URL
+    var retryOnce: Bool
+    private(set) var reads = 0
+    init(_ directory: URL, retry: Bool) { self.directory = directory; retryOnce = retry }
+    private var index: URL { directory.appendingPathComponent("index.json") }
+    func verifyConnection() async throws {}
+    func prepareFolders() async throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+    func fetchManifest() async throws -> (WebDAVManifest, String?, Bool) {
+        reads += 1
+        guard FileManager.default.fileExists(atPath: index.path) else { return (WebDAVManifest(), nil, false) }
+        let data = try Data(contentsOf: index)
+        return (try JSONDecoder().decode(WebDAVManifest.self, from: data), FileContentHash.sha256(data), true)
+    }
+    func putManifest(_ manifest: WebDAVManifest, etag: String?, existed: Bool) async throws {
+        if retryOnce { retryOnce = false; throw WebDAVSyncError.concurrentChange }
+        let current = try? Data(contentsOf: index)
+        guard existed == (current != nil), current.map({ FileContentHash.sha256($0) }) == etag else {
+            throw WebDAVSyncError.concurrentChange
+        }
+        try JSONEncoder().encode(manifest).write(to: index, options: .atomic)
+    }
+    func uploadBlob(_ file: URL, hash: String) async throws {
+        try Data(contentsOf: file).write(to: directory.appendingPathComponent(hash), options: .atomic)
+    }
+    func downloadBlob(_ hash: String) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: directory.appendingPathComponent(hash), to: url)
+        return url
+    }
+    func deleteBlob(_ hash: String) async throws { try FileManager.default.removeItem(at: directory.appendingPathComponent(hash)) }
+}
+
+@MainActor
+enum RecoveryFixture {
+    static var finished: String?
+    static func run(_ local: LocalAppServices, web: WebNovelDownloadStore, wenku: WenkuLocalLibraryStore) async {
+        let args = ProcessInfo.processInfo.arguments
+        guard Bundle.main.bundleIdentifier == "cc.novelia.ios.architecture-validation",
+              args.contains("-architectureValidation"), let pos = args.firstIndex(of: "-recoveryFixture"),
+              args.indices.contains(pos + 1) else { return }
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let result = root.appendingPathComponent("result.json")
+        let zip = root.appendingPathComponent("test.zip")
+        let store = local.annotations
+        var report = [String: String]()
+        do {
+            let operation = args[pos + 1]
+            try await wenku.prepareForSync()
+            switch operation {
+            case "seed":
+                let file = try require(wenku.books.first)
+                let hash = try FileContentHash.sha256(wenku.fileURL(for: file))
+                let draft = try store.prepareNote(bookKey: "txt:" + hash, chapter: 1, title: "第二章 续听")
+                let note = try store.commit(draft, color: .green, note: "灯塔来信")
+                try store.organize([note], adding: ["伏笔"], favorite: true)
+                store.rememberSources([note], title: file.title) { _ in "第二章 续听" }
+            case "sync", "retry":
+                let remote = RecoveryFixtureRemote(root.appendingPathComponent("remote"), retry: operation == "retry")
+                _ = try await WebDAVSyncEngine.runRetryingConcurrentChange {
+                    WebDAVSyncEngine(remote: remote, local: local.syncLocalState, web: web, wenku: wenku,
+                        options: .init(books: true, tags: false, backgrounds: false, fonts: false, characters: false),
+                        defaults: .standard) { _ in }
+                }
+                report["reads"] = String(await remote.reads)
+            case "delete": try store.removeUnchanged(require(store.records.values.first { !$0.isDeleted }))
+            case "edit":
+                let note = try require(store.records.values.first { !$0.isDeleted })
+                try store.update(note.id, note: "离线编辑保留", now: Date().addingTimeInterval(7200))
+            case "restore": try store.restore(require(store.recoveries.values.first))
+            case "purge": try store.purge(Set(store.recoveries.values))
+            case "export":
+                let url = try await LocalLibraryBackupService.exportBackup(web: web, wenku: wenku, local: local.syncLocalState, statistics: local.statistics)
+                try Data(contentsOf: url).write(to: zip, options: .atomic)
+            case "import":
+                let summary = try await LocalLibraryBackupService.restoreBackup(from: zip, web: web, wenku: wenku, local: local.syncLocalState, statistics: local.statistics)
+                report["imported"] = String(summary.restoredRecoveries)
+            default: throw CocoaError(.fileReadUnknown)
+            }
+            report["operation"] = operation
+        } catch { report["error"] = String(describing: error) }
+        report["active"] = String(store.records.values.filter { !$0.isDeleted }.count)
+        report["snapshots"] = String(store.recoveries.count)
+        report["books"] = String(wenku.books.count)
+        report["snapshotText"] = store.recoveries.values.first?.item.note
+        if let item = store.records.values.first {
+            report["generation"] = String(item.generation)
+            report["id"] = item.id.uuidString
+            report["text"] = item.note
+            report["favorite"] = String(item.isFavorite)
+            report["tags"] = item.tags.joined(separator: ",")
+        }
+        try? JSONEncoder().encode(report).write(to: result, options: .atomic)
+        finished = report["operation"] ?? report["error"]
+    }
+
+    private static func require<T>(_ value: T?) throws -> T {
+        guard let value else { throw CocoaError(.fileReadNoSuchFile) }
+        return value
     }
 }
 #endif
