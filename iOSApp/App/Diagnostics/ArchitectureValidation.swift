@@ -577,6 +577,48 @@ enum RecoveryFixture {
                 try store.update(note.id, note: "离线编辑保留", now: Date().addingTimeInterval(7200))
             case "restore": try store.restore(require(store.recoveries.values.first))
             case "purge": try store.purge(Set(store.recoveries.values))
+            case "backupParts":
+                // 使用隔离的测试库跑真实 ZIP。先检查恢复点按自然日归并，再验证按项恢复不会导入原书。
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+                let today = calendar.startOfDay(for: Date())
+                let dates = [0, 1, 2, 3, 8, 15, 31].map { today.addingTimeInterval(-Double($0) * 86400 + 3600) }
+                let history = dates + [today]
+                for (strategy, count) in [(BackupRetention.latest, 1), (.previous, 2), (.week, 4), (.fortnight, 5), (.month, 6)] {
+                    guard strategy.kept(history, calendar: calendar) == Set(dates.prefix(count)) else {
+                        throw LocalBackupError.invalidArchive
+                    }
+                }
+                let state = local.syncLocalState
+                let prefs = local.readerSettings.defaults
+                let key = SettingsKey.readerShortcuts
+                let previous = prefs.string(forKey: key)
+                defer { prefs.set(previous, forKey: key) }
+                let layout = "contents,notes,settings"
+                prefs.set(layout, forKey: key)
+                let full = try await LocalLibraryBackupService.exportBackup(web: web, wenku: wenku, local: state,
+                    statistics: local.statistics, selected: BackupPart.full)
+                defer { try? FileManager.default.removeItem(at: full) }
+                prefs.removeObject(forKey: key)
+                let result = try await LocalLibraryBackupService.restoreBackup(from: full, selection: [.toolbar],
+                    web: web, wenku: wenku, local: state, statistics: local.statistics)
+                guard prefs.string(forKey: key) == layout, result == LocalBackupSummary() else {
+                    throw LocalBackupError.invalidArchive
+                }
+                for parts in [BackupPart.light, BackupPart.config] {
+                    let url = try await LocalLibraryBackupService.exportBackup(web: web, wenku: wenku, local: state,
+                        statistics: local.statistics, selected: parts)
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    let meta = try await LocalLibraryBackupService.inspect(url)
+                    guard meta.selected == parts, meta.blobCount == 0, meta.webBookCount == 0, meta.wenkuBookCount == 0 else {
+                        throw LocalBackupError.invalidArchive
+                    }
+                    do {
+                        _ = try await LocalLibraryBackupService.restoreBackup(from: url, selection: [.books],
+                            web: web, wenku: wenku, local: state, statistics: local.statistics)
+                        throw CocoaError(.fileReadCorruptFile)
+                    } catch LocalBackupError.invalidArchive {}
+                }
             case "export":
                 let url = try await LocalLibraryBackupService.exportBackup(web: web, wenku: wenku, local: local.syncLocalState, statistics: local.statistics)
                 try Data(contentsOf: url).write(to: zip, options: .atomic)

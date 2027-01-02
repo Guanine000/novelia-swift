@@ -2673,6 +2673,42 @@ final class TapTests: XCTestCase {
   XCTAssertTrue(recovery.waitForExistence(timeout:6)); recovery.tap()
   XCTAssertTrue(app.navigationBars["回收站"].waitForExistence(timeout:6))
  }
+ func testExternalBackupSelection() {
+  continueAfterFailure = false
+  let app = XCUIApplication(bundleIdentifier: bundle)
+  app.launchArguments = ["-architectureValidation", "-architectureToolbarPreview", "-resetArchitectureValidation", "-architectureTXT"]
+  app.launch()
+  XCTAssertTrue(app.staticTexts["architecture-validation-status"].waitForExistence(timeout: 20))
+  defer { app.terminate() }
+  app.buttons["我的"].firstMatch.tap()
+  let link = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本地备份与恢复")).firstMatch
+  reveal(link, app: app); link.tap()
+  let external = app.buttons["external-backup"].firstMatch
+  XCTAssertTrue(external.waitForExistence(timeout: 6)); external.tap()
+  let content = app.buttons["backup-content"].firstMatch
+  XCTAssertTrue(content.waitForExistence(timeout: 6))
+  toolbarShot(app, "backup-home")
+  content.tap()
+  let presets = app.segmentedControls.firstMatch
+  XCTAssertTrue(presets.waitForExistence(timeout: 6))
+  presets.buttons["仅配置"].tap()
+  XCTAssertTrue(app.staticTexts["已选择 3 / 16 项"].waitForExistence(timeout: 4))
+  presets.buttons["轻量"].tap()
+  toolbarShot(app, "backup-light")
+  app.buttons["backup-category-1"].firstMatch.tap()
+  toolbarShot(app, "backup-notes")
+  app.buttons["摘录、笔记与标签"].firstMatch.tap()
+  XCTAssertEqual(app.buttons["笔记回收站"].firstMatch.value as? String,"未选")
+  app.buttons["笔记回收站"].firstMatch.tap()
+  XCTAssertEqual(app.buttons["摘录、笔记与标签"].firstMatch.value as? String,"已选")
+  app.navigationBars.firstMatch.buttons.firstMatch.tap()
+  app.buttons["完成"].firstMatch.tap()
+  XCTAssertTrue(content.waitForExistence(timeout:5))
+  XCTAssertTrue(content.label.contains("轻量"))
+  app.buttons["backup-write"].firstMatch.tap()
+  XCTAssertTrue(app.buttons["DOCPicker.actionButton"].firstMatch.waitForExistence(timeout: 15))
+  toolbarShot(app,"backup-folder")
+ }
  func testNoteRecoveryDrawer() {
   let app = centerApp("txt")
   defer { app.terminate() }
@@ -2729,6 +2765,7 @@ final class TapTests: XCTestCase {
   }
   launch("seed",["-resetArchitectureValidation","-architectureTXT"])
   launch("delete")
+  launch("backupParts")
   launch("export")
   launch("import",["-resetArchitectureValidation"])
   app.buttons["书库"].firstMatch.tap()

@@ -81,6 +81,7 @@
 		A10000000000000000000025 /* ThirdPartyLicenses in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000022 /* ThirdPartyLicenses */; };
 		A10000000000000000000026 /* WebDAVSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* WebDAVSync.swift */; };
 		A10000000000000000000501 /* LocalLibraryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000501 /* LocalLibraryBackup.swift */; };
+		A10000000000000000000537 /* ExternalBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000537 /* ExternalBackup.swift */; };
 		A10000000000000000000027 /* ForumListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* ForumListView.swift */; };
 		A10000000000000000000033 /* ForumPostDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* ForumPostDetailView.swift */; };
 		A10000000000000000000034 /* ForumMarkdownViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* ForumMarkdownViews.swift */; };
@@ -249,6 +250,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F00000000000000000021 /* WenkuStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* WenkuStore.swift */; };
 		A15F00000000000000000022 /* WebDAVSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* WebDAVSync.swift */; };
 		A15F00000000000000000501 /* LocalLibraryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000501 /* LocalLibraryBackup.swift */; };
+		A15F00000000000000000537 /* ExternalBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000537 /* ExternalBackup.swift */; };
 		A15F00000000000000000023 /* ForumListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* ForumListView.swift */; };
 		A15F00000000000000000024 /* ForumPostDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* ForumPostDetailView.swift */; };
 		A15F00000000000000000025 /* ForumMarkdownViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* ForumMarkdownViews.swift */; };
@@ -506,6 +508,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		B10000000000000000000022 /* ThirdPartyLicenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = iOSApp/Resources/ThirdPartyLicenses; sourceTree = "<group>"; };
 		B10000000000000000000023 /* WebDAVSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/WebDAVSync.swift; sourceTree = "<group>"; };
 		B10000000000000000000501 /* LocalLibraryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/LocalLibraryBackup.swift; sourceTree = "<group>"; };
+		B10000000000000000000537 /* ExternalBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/ExternalBackup.swift; sourceTree = "<group>"; };
 		B10000000000000000000024 /* ForumListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumListView.swift; sourceTree = "<group>"; };
 		B10000000000000000000030 /* ForumPostDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumPostDetailView.swift; sourceTree = "<group>"; };
 		B10000000000000000000031 /* ForumMarkdownViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumMarkdownViews.swift; sourceTree = "<group>"; };
@@ -806,6 +809,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				B10000000000000000000014 /* WenkuStore.swift */,
 				B10000000000000000000023 /* WebDAVSync.swift */,
 				B10000000000000000000501 /* LocalLibraryBackup.swift */,
+				B10000000000000000000537 /* ExternalBackup.swift */,
 				F03210000000000000000001 /* WebNovelEPUBReading.swift */,
 				F02910000000000000000002 /* WebNovelEPUBUpdate.swift */,
 				B10000000000000000000024 /* ForumListView.swift */,
@@ -1271,6 +1275,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A10000000000000000000013 /* WenkuStore.swift in Sources */,
 				A10000000000000000000026 /* WebDAVSync.swift in Sources */,
 				A10000000000000000000501 /* LocalLibraryBackup.swift in Sources */,
+				A10000000000000000000537 /* ExternalBackup.swift in Sources */,
 				A10000000000000000000027 /* ForumListView.swift in Sources */,
 				A10000000000000000000033 /* ForumPostDetailView.swift in Sources */,
 				A10000000000000000000034 /* ForumMarkdownViews.swift in Sources */,
@@ -1502,6 +1507,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F00000000000000000021 /* WenkuStore.swift in Sources */,
 				A15F00000000000000000022 /* WebDAVSync.swift in Sources */,
 				A15F00000000000000000501 /* LocalLibraryBackup.swift in Sources */,
+				A15F00000000000000000537 /* ExternalBackup.swift in Sources */,
 				A15F00000000000000000023 /* ForumListView.swift in Sources */,
 				A15F00000000000000000024 /* ForumPostDetailView.swift in Sources */,
 				A15F00000000000000000025 /* ForumMarkdownViews.swift in Sources */,

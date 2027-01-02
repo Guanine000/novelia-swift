@@ -37,6 +37,7 @@
   "ReadingStatisticsViews.swift": "iOSApp/Features/Statistics/ReadingStatisticsViews.swift",
   "WebDAVSync.swift": "iOSApp/Features/Sync/WebDAVSync.swift",
   "LocalLibraryBackup.swift": "iOSApp/Features/Sync/LocalLibraryBackup.swift",
+  "ExternalBackup.swift": "iOSApp/Features/Sync/ExternalBackup.swift",
   "SettingsViews.swift": "iOSApp/Features/Settings/SettingsViews.swift",
   "NetworkECHSettingsView.swift": "iOSApp/Features/Settings/NetworkECHSettingsView.swift",
   "AboutAndDiagnosticsView.swift": "iOSApp/Features/Settings/AboutAndDiagnosticsView.swift",
