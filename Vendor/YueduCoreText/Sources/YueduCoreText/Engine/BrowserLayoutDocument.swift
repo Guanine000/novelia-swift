@@ -1,6 +1,11 @@
 import Foundation
 import SwiftSoup
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// Per-stage pipeline timings + peak memory footprint delta (phys_footprint).
 struct LayoutMetrics {
@@ -45,7 +50,7 @@ final class BrowserLayoutDocument {
 
     private let input: CSSFrontendInput
     private let config: BrowserLayoutConfig
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> PlatformImage?
     private let frontend: CSSFrontend
     /// A style tree already built for `config` by a chapter evaluation; the
     /// frontend is not run again for it.
@@ -70,7 +75,7 @@ final class BrowserLayoutDocument {
         html: String,
         cssTexts: [String],
         config: BrowserLayoutConfig,
-        imageLoader: ((String) -> UIImage?)? = nil,
+        imageLoader: ((String) -> PlatformImage?)? = nil,
         frontend: CSSFrontend = LegacyCSSFrontend()
     ) {
         self.init(input: .currentCompatibility(html: html, cssTexts: cssTexts),
@@ -80,7 +85,7 @@ final class BrowserLayoutDocument {
     init(
         input: CSSFrontendInput,
         config: BrowserLayoutConfig,
-        imageLoader: ((String) -> UIImage?)? = nil,
+        imageLoader: ((String) -> PlatformImage?)? = nil,
         frontend: CSSFrontend = LegacyCSSFrontend(),
         preparedFrontend: PreparedFrontend? = nil
     ) {
@@ -141,53 +146,69 @@ final class BrowserLayoutDocument {
                 metrics: &metrics
             )
         }
-        // A partial frontend snapshot is diagnostic evidence, never permission
-        // to render dropped declarations. Task 8 will route these facts through
-        // whole-chapter admission; direct frontend injection must also fail closed.
+        // The package's own frontend records no facts. A frontend injected for evaluation
+        // records what it could not map; its style tree is then partial in ways layout cannot
+        // see, so it is refused rather than laid out as if the dropped declarations were never
+        // written.
         guard !frontendResult.capabilityFacts.blocksCutover else {
             throw BrowserLayoutError.unsupportedFrontendCapabilities
         }
         let semanticMedia = metrics.time("semanticMedia") {
-            BrowserLayoutSemanticContent.prepareMedia(in: frontendResult.rootNode, renderWidth: config.renderWidth)
+            BrowserLayoutSemanticContent.prepareMedia(
+                in: ExternalEmbeds.replacing(in: frontendResult.rootNode, requests: ExternalEmbeds.requestsByNode(
+                    in: frontendResult.rootNode, sources: frontendResult.externalEmbedSources, config: config),
+                    // `object-fit`, which centres a block formula, is horizontal only.
+                    pictureSize: config.writingMode == .horizontal ? { [imageLoader] in imageLoader($0)?.size } : nil),
+                renderWidth: config.renderWidth, mediaKinds: config.supportedMediaKinds, textColor: config.textColor,
+                rootFontSize: config.rootFontSize,
+                hasPicture: { [imageLoader] in imageLoader($0) != nil })
         }
-        if config.writingMode == .verticalRTL, !VerticalTextSupport.accepts(semanticMedia.root) {
-            throw HTMLLayoutError.unsupported([.verticalWritingMode])
-        }
-        let rootNode = LogicalFlow.styleTree(semanticMedia.root, mode: config.writingMode)
+        // What admission reports as laid out with less than its CSS asks is laid out as
+        // blocks or in the flow here, never refused: a table past the layout's limits, a
+        // positioned box the engine does not place.
+        let laidOutRoot = PositionSupport.placingUnplaceableInFlow(
+            TableSupport.flatteningTablesPastLimits(semanticMedia.root), writingMode: config.writingMode)
+        let rootNode = LogicalFlow.styleTree(laidOutRoot, mode: config.writingMode)
         let linkAnchors = frontendResult.linkAnchors
-        let rubyValidation = HorizontalRubySupport.validate(
-            rootNode,
-            writingMode: config.writingMode
-        )
-        if !rubyValidation.isSupported {
-            throw BrowserLayoutError.unsupportedRubySubset
-        }
-        let textIndentUsage = HorizontalTextIndentSupport.usage(in: rootNode)
-        if textIndentUsage == .unsupported {
-            throw BrowserLayoutError.unsupportedTextIndentSubset
-        }
 
+        let contentWidth = max(1, containerSize.width - config.contentInsets.left - config.contentInsets.right)
+        let contentHeight = max(1, containerSize.height - config.contentInsets.top - config.contentInsets.bottom)
+        // Viewport units resolve against the laid-out coordinate system, which vertical layout
+        // transposes (`LogicalFlow.style` swaps the units with the axes) — same base as
+        // `containerWidth` below.
+        let viewportWidth = config.writingMode == .horizontal ? contentWidth : contentHeight
+        let viewportHeight = fragmentHeight ?? (config.writingMode == .horizontal ? contentHeight : contentWidth)
         var sourceText = SourceTextBuilder()
         var anchors: [String: Int] = [:]
+        var shrinkingPieces: [BlockBox] = []
+        var buildConfig = config
+        buildConfig.layoutViewport = CGSize(width: viewportWidth, height: viewportHeight)
         let rootBox = metrics.time("boxTree") {
             BoxTreeBuilder.buildBlock(
-                for: rootNode, config: config,
-                sourceText: &sourceText, anchors: &anchors,
+                for: rootNode, config: buildConfig,
+                sourceText: &sourceText, anchors: &anchors, shrinkingPieces: &shrinkingPieces,
+                // Across the column in vertical text, on the axes layout runs on.
+                containerWidth: config.writingMode == .horizontal ? nil : viewportWidth,
                 imageLoader: { semanticMedia.images[$0] ?? self.imageLoader($0) }
             )
         }
+        // The chapter's own text as the boxes hold it, before the client's text stands in for
+        // any of it.
+        let paragraphRanges = BrowserLayoutSemanticContent.paragraphRanges(in: rootBox)
+        let pronunciationHints = metrics.time("pronunciation") {
+            BrowserLayoutSemanticContent.pronunciationHints(root: rootNode, box: rootBox, sourceText: sourceText.text)
+        }
+        let textUnits = metrics.time("supplements") {
+            BoxTreeBuilder.supplementing(rootBox, shrinkingPieces: shrinkingPieces, sourceText: sourceText.text,
+                                         config: buildConfig)
+        }
         RootElementBox.attach(frontendResult.rootElementStyle, to: rootBox, mode: config.writingMode)
-        let contentWidth = max(1, containerSize.width - config.contentInsets.left - config.contentInsets.right)
-        let contentHeight = max(1, containerSize.height - config.contentInsets.top - config.contentInsets.bottom)
-        // Viewport units resolve against the laid-out coordinate system, which
-        // vertical layout transposes — same base as `containerWidth` below.
-        let viewportWidth = config.writingMode == .horizontal ? contentWidth : contentHeight
-        let viewportHeight = fragmentHeight ?? (config.writingMode == .horizontal ? contentHeight : contentWidth)
         metrics.time("layout") {
             if performLayout { _ = BlockLayout.layOut(
                 root: rootBox,
                 containerWidth: RootElementBox.contentWidth(for: rootBox, pageWidth: viewportWidth,
-                                                            rootFontSize: config.rootFontSize),
+                                                            rootFontSize: config.rootFontSize,
+                                                            viewportHeight: viewportHeight),
                 rootFontSize: config.rootFontSize,
                 writingMode: .horizontal,
                 textWritingMode: config.writingMode,
@@ -198,7 +219,8 @@ final class BrowserLayoutDocument {
                 viewportHeight: viewportHeight,
                 viewportWidth: viewportWidth
             )
-            RootElementBox.addInsets(to: rootBox, pageWidth: viewportWidth, rootFontSize: config.rootFontSize) }
+            RootElementBox.addInsets(to: rootBox, pageWidth: viewportWidth, rootFontSize: config.rootFontSize,
+                                     viewportHeight: viewportHeight) }
         }
         if let report = config.onDiagnostic {
             func trace(_ box: BlockBox) {
@@ -223,9 +245,9 @@ final class BrowserLayoutDocument {
             footnotes: frontendResult.footnotes,
             linkAnchors: linkAnchors,
             mediaAttachments: semanticMedia.attachments,
-            pronunciationHints: metrics.time("pronunciation") {
-                BrowserLayoutSemanticContent.pronunciationHints(root: rootNode, box: rootBox, sourceText: sourceText.text)
-            }
+            pronunciationHints: pronunciationHints,
+            paragraphRanges: paragraphRanges,
+            textUnits: textUnits
         )
     }
 
@@ -250,6 +272,11 @@ final class BrowserLayoutDocument {
         let linkAnchors: [Int: LinkAnchorInfo]
         let mediaAttachments: [Int: EPUBMediaAttachment]
         let pronunciationHints: [TTSPronunciationHint]
+        /// The chapter's paragraphs (`BrowserLayoutSemanticContent.paragraphRanges`), as the
+        /// book's text is, whatever the client laid out with it.
+        let paragraphRanges: [NSRange]
+        /// The chapter's text units (`BrowserTextUnit`), as the paragraphs were split.
+        let textUnits: [BrowserTextUnit]
     }
 
     typealias BrowserLayoutError = BrowserLayoutFailure
@@ -301,7 +328,7 @@ final class BrowserLayoutDocument {
     /// html/body background propagates to the page CANVAS, not the content
     /// bounds (Phase 2C).
     struct RootBackground {
-        var color: UIColor?
+        var color: PlatformColor?
         var image: BackgroundImageStyle?
         /// The root box's font size: what an `em` in the image's size or
         /// position measures.
@@ -327,7 +354,7 @@ final class BrowserLayoutDocument {
     }
 
     /// The fragment that paints a page background image over `canvas`.
-    static func backgroundFragment(_ background: RootBackground, image: UIImage, canvas: CGSize,
+    static func backgroundFragment(_ background: RootBackground, image: PlatformImage, canvas: CGSize,
                                    config: BrowserLayoutConfig) -> ImageFragment? {
         guard let style = background.image,
               let tiling = background.tiling(for: image.size, canvas: canvas, rootFontSize: config.rootFontSize) else { return nil }
@@ -368,12 +395,14 @@ final class BrowserLayoutDocument {
                     box: pipeline.rootBox,
                     pageSize: pageSize,
                     contentInsets: LogicalFlow.pageInsets(config, pageSize: pageSize, root: pipeline.rootBox),
-                    bottomJustify: config.pagesBottomJustify
+                    bottomJustify: config.pagesBottomJustify,
+                    honorsPageBreaks: config.honorsPageBreaks
                 )
             }
         }
-        pages = pages.map { LogicalFlow.page($0, mode: config.writingMode,
-            documentBlockExtent: LogicalFlow.documentExtent(pipeline.rootBox)) }
+        pages = pages.map { BoxBackgroundLayer.resolvingImages(LogicalFlow.page($0, mode: config.writingMode,
+            documentBlockExtent: LogicalFlow.documentExtent(pipeline.rootBox)),
+            imageLoader: imageLoader, remBase: config.rootFontSize) }
         // Authored html/body background (paint-only): resolved through the
         // same imageLoader as <img>; injected as a FULL-CANVAS fragment at the
         // FRONT of EVERY page (cover/center semantics resolved below). The

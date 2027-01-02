@@ -1,6 +1,11 @@
 import CoreGraphics
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// Phase 2C coordinate contract — five explicit coordinate spaces, each a
 /// distinct type so a rect can NEVER be silently used in the wrong space.
@@ -159,7 +164,7 @@ public enum CoordinateSpace {
 /// One edge of a border box.
 public struct BorderEdge: Equatable, Sendable {
     public var width: CGFloat = 0
-    public var color: UIColor = .black
+    public var color: PlatformColor = .black
     public var style: BorderStyle = .solid
     /// A border of the collapsing table model (CSS 2.1 §17.6.2): it is centred
     /// on its edge of the box, half inside and half outside, where the cell on
@@ -202,9 +207,12 @@ extension BorderEdge {
     /// WebKit (`BorderPainter::calculateBorderStyleColor`) darkens the top and
     /// left of an inset border and lightens its bottom and right, and the
     /// reverse for outset, by physical side: a vertical-rl `hr` is dark on its
-    /// physical left. Darkening skips colours at or below the luminance of
-    /// rgb(32,32,32), lightening those at or above rgb(235,235,235). Measured on
-    /// iOS 27.2: `hr`'s rgb(128,128,128) paints 44 and 212.
+    /// physical left. A colour at or below the luminance of rgb(32,32,32) is too
+    /// dark to darken: it is lightened once for the dark side and twice for the
+    /// light side. Lightening skips colours at or above rgb(235,235,235). Measured
+    /// on iOS 27.2: `hr`'s rgb(128,128,128) paints 44 and 212, black (an
+    /// `iframe`'s border) 84 and 168, rgb(20,20,20) 104 and 188, rgb(33,33,33) 0
+    /// and 117.
     func paintedBevel(topOrLeft: Bool) -> BorderEdge {
         let darkens: Bool
         switch style {
@@ -212,42 +220,47 @@ extension BorderEdge {
         case .outset: darkens = !topOrLeft
         case .none, .solid, .dotted, .dashed: return self
         }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         // A type guard, not a fallback: every CSS-parsed colour is RGB or gray,
         // which `getRed` converts; only a pattern colour has no channels.
-        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+        guard let rgba = color.platformRGBA() else {
             return BorderEdge(width: width, color: color, style: .solid)
         }
-        // A CSS colour is 8-bit in WebKit; quantizing keeps rgb(32,32,32)
-        // itself on the right side of the threshold it defines.
+        typealias RGB = (r: CGFloat, g: CGFloat, b: CGFloat)
+        let a = rgba.alpha
+        // A CSS colour is 8-bit in WebKit, and so is each colour it derives:
+        // quantizing keeps rgb(32,32,32) itself on the right side of the
+        // threshold it defines.
         func quantized(_ c: CGFloat) -> CGFloat { (min(max(c, 0), 1) * 255).rounded() / 255 }
-        (r, g, b) = (quantized(r), quantized(g), quantized(b))
+        func scaled(_ c: RGB, _ multiplier: CGFloat) -> RGB {
+            (quantized(c.r * multiplier), quantized(c.g * multiplier), quantized(c.b * multiplier))
+        }
         func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-        func luminance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGFloat {
-            0.2126729 * linear(r) + 0.7151522 * linear(g) + 0.0721750 * linear(b)
+        func luminance(_ c: RGB) -> CGFloat {
+            0.2126729 * linear(c.r) + 0.7151522 * linear(c.g) + 0.0721750 * linear(c.b)
         }
-        let v = max(r, g, b)
-        let multiplier: CGFloat
-        if darkens {
-            guard luminance(r, g, b) > luminance(32 / 255, 32 / 255, 32 / 255)
-            else { return BorderEdge(width: width, color: color, style: .solid) }
-            multiplier = max(0, (v - 0.33) / v)
-        } else {
-            guard luminance(r, g, b) < luminance(235 / 255, 235 / 255, 235 / 255)
-            else { return BorderEdge(width: width, color: color, style: .solid) }
+        func lightened(_ c: RGB) -> RGB {
+            let v = max(c.r, c.g, c.b)
             // WebKit's `lightenedBlack`: black has no hue to scale.
-            guard v > 0 else {
-                return BorderEdge(width: width, color: UIColor(white: 84 / 255, alpha: a), style: .solid)
-            }
-            multiplier = min(1, v + 0.33) / v
+            guard v > 0 else { return (84 / 255, 84 / 255, 84 / 255) }
+            return scaled(c, min(1, v + 0.33) / v)
         }
-        // WebKit rounds the result to 8-bit sRGB.
-        func byte(_ c: CGFloat) -> CGFloat { (min(max(c * multiplier, 0), 1) * 255).rounded() / 255 }
-        return BorderEdge(
-            width: width,
-            color: UIColor(red: byte(r), green: byte(g), blue: byte(b), alpha: a),
-            style: .solid
-        )
+        func darkened(_ c: RGB) -> RGB {
+            let v = max(c.r, c.g, c.b)
+            return scaled(c, max(0, (v - 0.33) / v))
+        }
+        func edge(_ c: RGB) -> BorderEdge {
+            BorderEdge(width: width, color: PlatformColor(red: c.r, green: c.g, blue: c.b, alpha: a), style: .solid)
+        }
+        var base: RGB = (quantized(rgba.red), quantized(rgba.green), quantized(rgba.blue))
+        let dark: RGB = (32 / 255, 32 / 255, 32 / 255), light: RGB = (235 / 255, 235 / 255, 235 / 255)
+        if luminance(base) <= luminance(dark) {
+            base = lightened(base)
+            if darkens { return edge(base) }
+        } else if darkens {
+            return edge(darkened(base))
+        }
+        guard luminance(base) < luminance(light) else { return BorderEdge(width: width, color: color, style: .solid) }
+        return edge(lightened(base))
     }
 }
 

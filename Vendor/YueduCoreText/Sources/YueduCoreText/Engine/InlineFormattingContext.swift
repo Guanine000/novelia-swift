@@ -1,6 +1,10 @@
 import CoreGraphics
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// Used first-line constraints after BlockLayout resolves authored values.
@@ -8,6 +12,8 @@ import YueduCoreTextTypography
 /// InlineLayout then emits one overflowing atomic/grapheme unit to progress.
 struct InlineFirstLineConstraint: Equatable {
     let textIndent: CGFloat
+    /// The block's lines start at the right: the indent is taken there.
+    var rightToLeft = false
 
     static let none = InlineFirstLineConstraint(textIndent: 0)
 
@@ -16,7 +22,7 @@ struct InlineFirstLineConstraint: Equatable {
     func apply(to interval: InlineInterval) -> InlineInterval {
         guard isActive else { return interval }
         return InlineInterval(
-            lineX: interval.lineX + textIndent,
+            lineX: interval.lineX + (rightToLeft ? 0 : textIndent),
             lineWidth: max(0, interval.lineWidth - textIndent),
             leftIntrusion: interval.leftIntrusion,
             rightIntrusion: interval.rightIntrusion
@@ -34,7 +40,7 @@ struct InlineFormattingContext {
     let lineHeight: CGFloat?
     let writingMode: ReaderWritingMode
     let sourceText: String
-    let fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?
+    let fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?
     let floatContext: FloatContext?
     let blockOffsetY: CGFloat
     /// The container content box's inline origin in FloatContext coordinates;
@@ -54,7 +60,7 @@ struct InlineFormattingContext {
         lineHeight: CGFloat?,
         writingMode: ReaderWritingMode,
         sourceText: String,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         floatContext: FloatContext?,
         blockOffsetY: CGFloat,
         inlineOffsetX: CGFloat = 0,

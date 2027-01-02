@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 struct RubyLinePiece {
@@ -10,9 +14,13 @@ struct RubyLinePiece {
     let shapedRange: NSRange
     let nodeID: Int
     let linkTarget: String?
-    let font: UIFont
+    let font: PlatformFont
     let x: CGFloat
     let width: CGFloat
+    /// A picture in the base (`RubyInlinePiece.atomic`), drawn where its character stands.
+    var atomic: AtomicInline? = nil
+    /// A 縦中横 cell in the base (`RubyInlinePiece.combined`), drawn where it stands.
+    var combined: CombinedUprightBox? = nil
 }
 
 struct RubyLine {
@@ -74,13 +82,15 @@ enum RubyInlineLayout {
         let sourceRange: NSRange
         let nodeID: Int
         let linkTarget: String?
+        var atomic: AtomicInline? = nil
+        var combined: CombinedUprightUnit? = nil
     }
 
     /// `fonts` is the line's font cache, when it has one: a chapter of thousands of rubies
     /// otherwise resolves each piece's font afresh.
     static func measure(
         unit: RubyInlineUnit,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         fonts: InlineFontCache? = nil,
         attributedSource: NSAttributedString? = nil,
         writingMode: ReaderWritingMode = .horizontal,
@@ -93,7 +103,9 @@ enum RubyInlineLayout {
                     style: $0.style,
                     sourceRange: $0.sourceRange,
                     nodeID: $0.nodeID,
-                    linkTarget: $0.linkTarget
+                    linkTarget: $0.linkTarget,
+                    atomic: $0.atomic,
+                    combined: $0.combined
                 )
             },
             fontResolver: fontResolver, fonts: fonts,
@@ -104,7 +116,8 @@ enum RubyInlineLayout {
             shape(
                 annotation.pieces.map {
                     InputPiece(text: $0.text, style: $0.style, sourceRange: unit.sourceRange,
-                               nodeID: $0.nodeID, linkTarget: $0.linkTarget ?? unit.linkTarget)
+                               nodeID: $0.nodeID, linkTarget: $0.linkTarget ?? unit.linkTarget,
+                               atomic: $0.atomic, combined: $0.combined)
                 },
                 fontResolver: fontResolver, fonts: fonts, writingMode: writingMode,
                 cjkTypographyStyle: cjkTypographyStyle
@@ -238,7 +251,7 @@ enum RubyInlineLayout {
     private static func leadingBox(
         of unit: RubyInlineUnit,
         base: RubyLine,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         writingMode: ReaderWritingMode
     ) -> (above: CGFloat, below: CGFloat) {
         guard let style = unit.base.first?.style else { return (base.ascent, base.descent) }
@@ -254,7 +267,7 @@ enum RubyInlineLayout {
 
     private static func shape(
         _ inputs: [InputPiece],
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         fonts cache: InlineFontCache?,
         attributedSource: NSAttributedString? = nil,
         writingMode: ReaderWritingMode = .horizontal,
@@ -262,13 +275,25 @@ enum RubyInlineLayout {
     ) -> RubyLine {
         let attributed = NSMutableAttributedString()
         var starts: [Int] = []
-        var fonts: [UIFont] = []
-        for input in inputs {
+        var fonts: [PlatformFont] = []
+        var combinedBoxes: [Int: CombinedUprightBox] = [:]
+        for (index, input) in inputs.enumerated() {
             starts.append(attributed.length)
             let resolve = { InlineLayout.resolvedFont(for: input.style, resolver: fontResolver) }
             let font = cache.map { $0.resolve(input.style, make: resolve) } ?? resolve()
             fonts.append(font)
-            if let attributedSource {
+            if let atomic = input.atomic {
+                attributed.append(InlineLayout.pictureCharacter(atomic, font: font))
+            } else if let unit = input.combined {
+                // One upright cell, an em down the column and across it, centred on the
+                // column's centre line, as on any line (`InlineLayout`).
+                let combined = CombinedUprightLayout.measure(
+                    unit: unit, fontResolver: fontResolver, attributedSource: attributedSource,
+                    cjkTypographyStyle: cjkTypographyStyle)
+                combinedBoxes[index] = combined
+                attributed.append(InlineLayout.boxCharacter(
+                    width: combined.em, ascent: combined.em / 2, descent: combined.em / 2, font: font))
+            } else if let attributedSource {
                 attributed.append(attributedSource.attributedSubstring(from: input.sourceRange))
             } else {
                 attributed.append(NSAttributedString(
@@ -283,6 +308,7 @@ enum RubyInlineLayout {
         if writingMode == .verticalRTL {
             attributed.addAttribute(kCTVerticalFormsAttributeName as NSAttributedString.Key,
                                     value: true, range: NSRange(location: 0, length: attributed.length))
+            InlineLayout.laySidewaysRuns(in: attributed)
         }
         // Ruby text is set without the font's pair kerning in either direction: WebKit's
         // 14 kana of いかにもむずかしいハイザイね are 119px at 8.5px, Core Text's kerned 118.15.
@@ -295,7 +321,7 @@ enum RubyInlineLayout {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         attributed.enumerateAttribute(.font, in: NSRange(location: 0, length: attributed.length)) { value, _, _ in
-            guard let font = value as? UIFont else { return }
+            guard let font = value as? PlatformFont else { return }
             let content = InlineLayout.roundedContentExtent(font)
             if writingMode == .verticalRTL {
                 ascent = max(ascent, (content.ascent + content.descent) / 2)
@@ -305,12 +331,18 @@ enum RubyInlineLayout {
                 descent = max(descent, content.descent)
             }
         }
+        // A picture's box, as a line holds it: bottom on the baseline, or across a vertical
+        // line centred on it (`AtomicInline.descent`).
+        for atomic in inputs.compactMap(\.atomic) {
+            ascent = max(ascent, atomic.usedSize.height - atomic.descent)
+            descent = max(descent, atomic.descent)
+        }
         var fallbackAscent: CGFloat = 0
         var fallbackDescent: CGFloat = 0
         let string = attributed.string as NSString
         attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attributes, range, _ in
-            guard let used = attributes[.font] as? UIFont else { return }
-            let asked = attributes[CJKTypography.replacedFontAttribute] as? UIFont ?? used
+            guard let used = attributes[.font] as? PlatformFont else { return }
+            let asked = attributes[CJKTypography.replacedFontAttribute] as? PlatformFont ?? used
             let language = attributes[kCTLanguageAttributeName as NSAttributedString.Key]
             for fallback in InlineLayout.fallbackFonts(for: asked, text: string.substring(with: range), language: language) {
                 let content = InlineLayout.roundedContentExtent(fallback)
@@ -337,7 +369,9 @@ enum RubyInlineLayout {
                 linkTarget: inputs[index].linkTarget,
                 font: fonts[index],
                 x: x0,
-                width: max(0, x1 - x0)
+                width: max(0, x1 - x0),
+                atomic: inputs[index].atomic,
+                combined: combinedBoxes[index]
             )
         }
         return RubyLine(

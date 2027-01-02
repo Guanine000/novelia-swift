@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// An authored combined run, before layout.
@@ -28,7 +32,7 @@ struct CombinedUprightBox {
 enum CombinedUprightLayout {
     static func measure(
         unit: CombinedUprightUnit,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         attributedSource: NSAttributedString?,
         cjkTypographyStyle: CJKTypographyStyle?
     ) -> CombinedUprightBox {

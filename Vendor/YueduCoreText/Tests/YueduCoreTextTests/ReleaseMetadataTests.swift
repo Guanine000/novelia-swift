@@ -46,7 +46,9 @@ struct ReleaseMetadataTests {
         #expect(contents.contains("platform=iOS Simulator,"))
         #expect(contents.contains("-destination"))
         #expect(contents.contains("-parallel-testing-enabled NO"))
-        #expect(!contents.contains("platform=macOS"))
+        // The tests use UIKit, so none runs on macOS; building the package for macOS
+        // (`generic/platform=macOS`) is not a test command.
+        #expect(!contents.replacingOccurrences(of: "generic/platform=macOS", with: "").contains("platform=macOS"))
     }
 
     @Test(

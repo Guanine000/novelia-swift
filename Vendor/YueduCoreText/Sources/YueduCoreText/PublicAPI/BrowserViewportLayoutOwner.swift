@@ -1,26 +1,37 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Lays out one chapter's viewport session away from the host's main thread.
 ///
 /// Every session operation runs on this actor: creating the session (CSS
-/// cascade and box tree), each layout transaction and resource retirement.
+/// cascade and box tree), each layout transaction and resource retirement. They
+/// run on layout threads (`LayoutStack`); between them the owner has no thread.
 /// A host never touches the session; it reads the chapter `facts` and the
 /// snapshots these operations return. A scroll callback therefore never lays
 /// out — it asks for a region and keeps scrolling with what it has.
 public actor BrowserViewportLayoutOwner {
+    private let executor = LayoutStackExecutor()
     private let session: BrowserViewportSession
     public nonisolated let facts: BrowserViewportChapterFacts
     /// The snapshot published when the session was created: estimated geometry,
     /// no lines yet.
     public nonisolated let initialSnapshot: BrowserViewportSnapshot
 
-    /// Builds the session on the calling thread; create it from a background task.
+    /// Builds the session on the calling thread: create it in `LayoutStack.run(_:_:)`. Its
+    /// transactions run on layout threads, whatever thread created it.
     public init(document: sending HTMLLayoutDocument, validateCapabilities: Bool = false) throws {
         let session = try document.makeViewportSession(validateCapabilities: validateCapabilities)
         self.session = session
         facts = session.facts
         initialSnapshot = session.published
     }
+
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
+    deinit { executor.stop() }
 
     private var mainThreadTransactions = 0
 

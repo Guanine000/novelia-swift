@@ -1,5 +1,9 @@
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Draws a text item's CSS decorations as WebKit does (`TextDecorationPainter`,
 /// `GraphicsContext::drawLinesForText`, `FontCascade`). Everything happens in

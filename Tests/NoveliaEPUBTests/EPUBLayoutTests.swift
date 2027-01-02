@@ -269,8 +269,8 @@ final class EPUBLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testVerticalChapterEmbedsSimpleTableAsImageWithoutFallback() async throws {
-        // 单页可容纳的简单 <table> 在竖排模式下应离屏渲染为横排图片嵌回原位，整章保持竖排不回退。
+    func testVerticalChapterRendersSimpleTableNativelyWithoutFallback() async throws {
+        // YueduCoreText 0.43.0+ 已原生支持竖排表格，不再离屏栅格化为图片，也不回退横排。
         let tableHTML = """
         <?xml version="1.0" encoding="UTF-8"?>
         <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
@@ -287,25 +287,30 @@ final class EPUBLayoutTests: XCTestCase {
         XCTAssertEqual(book.writingMode(spineIndex: 0), .verticalRTL)
         XCTAssertNil(book.verticalFallbackFeatures(spineIndex: 0))
         XCTAssertGreaterThan(book.pageCount(spineIndex: 0), 0)
-        let hasTableImage = book.displayLists(spineIndex: 0).flatMap(\.items).contains { item in
+        let hasRasterizedTableImage = book.displayLists(spineIndex: 0).flatMap(\.items).contains { item in
             if case .image(let image) = item { return image.source.hasPrefix("__novelia_vertical_table_") }
             return false
         }
-        XCTAssertTrue(hasTableImage, "vertical chapter should embed rasterized table image")
+        XCTAssertFalse(hasRasterizedTableImage, "native vertical table should not be rasterized to image")
+        let text = try XCTUnwrap(book.sourceText(spineIndex: 0))
+        for expected in ["表前正文。", "角色", "林舟", "图书室", "表后正文。"] {
+            XCTAssertTrue(text.contains(expected))
+        }
     }
 
     @MainActor
     func testUnsupportedVerticalChapterAutomaticallyFallsBackToHorizontal() async throws {
-        // 多子项 flex 容器在竖排准入中仍被拒绝，但横排引擎支持，应单章自动回退横排并记录回退标记。
-        let flexHTML = """
+        // YueduCoreText 0.44.0+ 已原生支持竖排 flex，但 0.55.3 竖排仍拒绝在 <ruby> 元素本身启用纵中横；
+        // 横排忽略 text-combine-upright，因此应单章自动回退横排并记录回退标记。
+        let unsupportedHTML = """
         <?xml version="1.0" encoding="UTF-8"?>
         <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
         html { writing-mode: vertical-rl; }
-        .row { display: flex; }
+        ruby.combined { text-combine-upright: all; }
         </style></head>
-        <body><div class="row"><p>左栏内容。</p><p>右栏内容。</p></div><p>后续正文内容。</p></body></html>
+        <body><p>正文<ruby class="combined">漢<rt>かん</rt></ruby>后续正文内容。</p></body></html>
         """
-        let source = StubChapterSource(chapters: [(flexHTML, [])])
+        let source = StubChapterSource(chapters: [(unsupportedHTML, [])])
         let book = EPUBPageBook(generation: 1)
         try await book.layoutChapter(0, container: source, config: Self.readerConfig(workarounds: true),
                                      aspectRatio: 440 / 956, writingDirection: .verticalRTL)

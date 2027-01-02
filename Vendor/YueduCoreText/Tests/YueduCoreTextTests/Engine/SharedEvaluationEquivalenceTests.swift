@@ -86,10 +86,10 @@ struct SharedEvaluationEquivalenceTests {
         let css = ".b { height: calc(100% - 2em) } .a { position: sticky !important; display: table }"
         Self.expectSameVerdict(Self.input(html, css: [css]), "important + order")
         // Rule order, then declaration order within a rule, normal before
-        // important. `display: table` is in the supported subset; a table whose
-        // children are bare text is rejected structurally instead.
+        // important. `display: table` is in the supported subset, and a table whose
+        // children are bare text gets their anonymous row and cell (CSS 2.1 §17.2.1).
         #expect(BrowserLayoutCapabilityScanner.scan(input: Self.input(html, css: [css])).unsupportedFeatures
-                == [.calcOrModernFunctions, .positioned, .table])
+                == [.calcOrModernFunctions, .positioned])
     }
 
     @Test func mediaQueriesInInlineSheetsAreJudgedUnderAuthoredOrder() {

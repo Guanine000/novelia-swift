@@ -387,7 +387,7 @@ Resource 每次请求重新创建，避免将一次加载失败固化为缓存�
 
 `ReaderSettings`拥有单书偏好和账号隔离的`OnlineChapterOfflineStore`，保持App注入的单一实例；阅读入口设置稳定书籍上下文，退出恢复默认上下文。单书偏好使用新增`reader.bookPreferences.v1`与按书布局键，不覆盖旧全局键。可缺省的`styleOverride`独立控制样式作用范围：旧记录缺字段仍沿用单书样式，新文字规则默认继承全局样式；关闭样式覆盖保留本书文字投影。入口在“阅读设置”，简繁/替换入口命名为“本书文字处理”。离线章的文件名由账号、来源、作品、章节身份哈希生成；actor串行化落盘、清理与在途任务，清理后旧代次不能写回，替代验证组装使用独立临时目录。
 
-`ReadingTextProjection`在原始缓存之后、排版/搜索/朗读之前应用转换和非递归替换；HTML 处理文本节点，并在开启简体／繁体转换时同步将根 `<html>` 与 CJK 元素的 `lang`／`xml:lang` 重写为 `zh-Hans`／`zh-Hant`（不改西文标注、链接、资源路径、脚本或样式）。Readium 同时同步 `manifest.metadata.languages` 与 `EPUBPreferences.language`；两种分页引擎在未指定自定义字体时回退到目标地区默认字体（`PingFang SC`／`PingFang TC`）并覆盖正文与常见标题／行内元素的书内硬编码日／繁字体，TXT 导出 EPUB 亦沿用对应语言标记，以解决同码位 Unicode 异体字错形问题。繁体方向先由系统 ICU 转换，再用随包的 `ChineseConversionTable` 修正一简对多繁（如「一干二净」「诗云」）并换成台湾常用词（软件→軟體、网络→網路）；表约 77 KB，由 `scripts/update_chinese_conversion_table.swift` 从 OpenCC `ver.1.4.2` 的 `STPhrases.txt` 与 `TWPhrases.txt` 派生，只保留白名单简化字上的选字差异和白名单内的台湾常用词，不采用 OpenCC 的古体用字或软件界面专用说法。替换规则和修正表都编译为前缀树并按投影内容缓存，避免每次重排重新排序全部规则。原生搜索使用排版源文本的UTF-16范围，Readium使用带上下文的Locator；搜索高亮与朗读高亮使用不同装饰组；临时查阅返回点只属于当前会话。滚动模式按正文块保留返回锚点。默认引擎使用 YueduCoreText 0.30.1 原生 ruby；章节被能力检查明确以 ruby 拒绝时，才用已有 SwiftSoup 把本章注音降级为「底文（读音）」。其他不支持的内容继续报告原始失败，不把所有错误当作注音问题；原文件不变，Readium 使用原书排版。
+`ReadingTextProjection`在原始缓存之后、排版/搜索/朗读之前应用转换和非递归替换；HTML 处理文本节点，并在开启简体／繁体转换时同步将根 `<html>` 与 CJK 元素的 `lang`／`xml:lang` 重写为 `zh-Hans`／`zh-Hant`（不改西文标注、链接、资源路径、脚本或样式）。Readium 同时同步 `manifest.metadata.languages` 与 `EPUBPreferences.language`；两种分页引擎在未指定自定义字体时回退到目标地区默认字体（`PingFang SC`／`PingFang TC`）并覆盖正文与常见标题／行内元素的书内硬编码日／繁字体，TXT 导出 EPUB 亦沿用对应语言标记，以解决同码位 Unicode 异体字错形问题。繁体方向先由系统 ICU 转换，再用随包的 `ChineseConversionTable` 修正一简对多繁（如「一干二净」「诗云」）并换成台湾常用词（软件→軟體、网络→網路）；表约 77 KB，由 `scripts/update_chinese_conversion_table.swift` 从 OpenCC `ver.1.4.2` 的 `STPhrases.txt` 与 `TWPhrases.txt` 派生，只保留白名单简化字上的选字差异和白名单内的台湾常用词，不采用 OpenCC 的古体用字或软件界面专用说法。替换规则和修正表都编译为前缀树并按投影内容缓存，避免每次重排重新排序全部规则。原生搜索使用排版源文本的UTF-16范围，Readium使用带上下文的Locator；搜索高亮与朗读高亮使用不同装饰组；临时查阅返回点只属于当前会话。滚动模式按正文块保留返回锚点。默认引擎使用 YueduCoreText 0.55.3 原生 ruby；章节被能力检查明确以 ruby 拒绝时，才用已有 SwiftSoup 把本章注音降级为「底文（读音）」。其他不支持的内容继续报告原始失败，不把所有错误当作注音问题；原文件不变，Readium 使用原书排版。
 
 ### 阅读器界面共用组件
 
@@ -469,7 +469,7 @@ EPUB 本机 Readium Locator 与共享 spine/章内比例分别保存；共享进
 
 ### 原生分页、缓存与资源边界
 
-原生引擎使用基于 YueduCoreText 0.30.1 的本地兼容版，修改说明和升级步骤见 Vendor/YueduCoreText/README.md。每个章节请求的后台 actor 负责解析、能力检查、旧文本映射准备；`BrowserPageLayoutOwner` 独占会话并准备、逐页排版。主线程只接收不可变页面、构建显示列表和发布状态。取消等待者的规则仍由协调器决定，最后一个等待者离开才取消底层任务；owner 的取消信号可中断正在执行的布局。表格样式不再全量剥离；没有真实 table 元素且被以 table 拒绝的伪表格章节，才把 CSS 的 table 角色降级为 block，并在目录诊断中报告已排版的降级章节数。真实表格支持范围以引擎能力检查为准：不支持的跨行、嵌套和竖排表格仍可能失败。
+原生引擎使用基于 YueduCoreText 0.55.3 的本地兼容版，修改说明和升级步骤见 Vendor/YueduCoreText/README.md。每个章节请求的后台 actor 通过 `BrowserChapterDocument.parse(input:)` / `.evaluate(_:configuration:writingMode:)` 在 `LayoutStack` 8 MB 栈线程完成解析、能力检查与样式级联；`BrowserPageLayoutOwner` 独占会话并准备、逐页排版（同样运行在按需回收的 `LayoutStack` 线程）。主线程只接收不可变页面、构建显示列表和发布状态。取消等待者的规则仍由协调器决定，最后一个等待者离开才取消底层任务；owner 的取消信号可中断正在执行的布局。表格样式不再全量剥离；没有真实 table 元素且被以 table 拒绝的伪表格章节（如 `body { display: table }` 或超限嵌套），才把 CSS 的 table 角色降级为 block，并在目录诊断中报告已排版的降级章节数。0.55.3 已原生支持 `display: table-caption`、`rowspan`、有限嵌套表格及竖排表格，超出嵌套深度或网格预算的结构仍会报告 `.table` 能力缺口并走兼容路径。
 
 持久化的 `chapterOffset` 保持旧版无图片字符、括号注音的口径；章节结果以 UTF-16 文本边界映射到新版文本，不原地批量重写进度。EPUB 用户翻页时同时保存可缺省的 `nativeChapterOffset`、`nativeSourceHash`；源文本摘要一致时优先恢复精确偏移，使纯图片页也能恢复到自身，摘要不同时用旧偏移映射。旧客户端和 Legacy 忽略新增字段，原字段仍可读取；恢复及重排不更新同步时间。TXT／在线回调继续使用旧偏移。搜索仍只提取本地文本，跳转时才把命中范围换算到实际引擎文本，避免为搜索排完全书。
 

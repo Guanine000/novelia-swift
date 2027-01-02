@@ -858,8 +858,8 @@ private actor EPUBBackgroundLayout {
         images: [String: UIImage]
     ) async -> UIImage? {
         let input = CSSFrontendInput.currentCompatibility(html: html, cssTexts: css)
-        guard let doc = try? BrowserChapterDocument(input: input) else { return nil }
-        let evaluation = doc.evaluate(configuration: config, writingMode: .horizontal)
+        guard let doc = try? await BrowserChapterDocument.parse(input: input) else { return nil }
+        let evaluation = await BrowserChapterDocument.evaluate(doc, configuration: config, writingMode: .horizontal)
         guard evaluation.capabilities.supported,
               let owner = try? BrowserPageLayoutOwner(
                 evaluation: evaluation, imageLoader: { images[$0] }, generation: 0
@@ -946,9 +946,9 @@ private actor EPUBBackgroundLayout {
             firstDoc = initialDocument
         } else {
             let input = CSSFrontendInput.currentCompatibility(html: layoutHTML, cssTexts: layoutCSS)
-            firstDoc = try BrowserChapterDocument(input: input)
+            firstDoc = try await BrowserChapterDocument.parse(input: input)
         }
-        var evaluation = firstDoc.evaluate(configuration: effectiveConfig, writingMode: writingMode)
+        var evaluation = await BrowserChapterDocument.evaluate(firstDoc, configuration: effectiveConfig, writingMode: writingMode)
 
         if !evaluation.capabilities.supported,
            evaluation.capabilities.unsupportedFeatures.contains(.verticalWritingMode) {
@@ -959,7 +959,8 @@ private actor EPUBBackgroundLayout {
                 layoutHTML = cleanedHTML
                 layoutCSS = cleanedCSS
                 let input = CSSFrontendInput.currentCompatibility(html: layoutHTML, cssTexts: layoutCSS)
-                evaluation = try BrowserChapterDocument(input: input).evaluate(configuration: effectiveConfig, writingMode: writingMode)
+                let cleanedDoc = try await BrowserChapterDocument.parse(input: input)
+                evaluation = await BrowserChapterDocument.evaluate(cleanedDoc, configuration: effectiveConfig, writingMode: writingMode)
             }
         }
 
@@ -974,7 +975,8 @@ private actor EPUBBackgroundLayout {
                 layoutHTML = rasterized.html
                 layoutImages = rasterized.images
                 let input = CSSFrontendInput.currentCompatibility(html: layoutHTML, cssTexts: layoutCSS)
-                evaluation = try BrowserChapterDocument(input: input).evaluate(configuration: effectiveConfig, writingMode: writingMode)
+                let rasterizedDoc = try await BrowserChapterDocument.parse(input: input)
+                evaluation = await BrowserChapterDocument.evaluate(rasterizedDoc, configuration: effectiveConfig, writingMode: writingMode)
             }
         }
 
@@ -994,7 +996,8 @@ private actor EPUBBackgroundLayout {
                 layoutCSS = layoutCSS.map(Self.blockTableDisplay)
                 tableFallback = true
                 let input = CSSFrontendInput.currentCompatibility(html: layoutHTML, cssTexts: layoutCSS)
-                evaluation = try BrowserChapterDocument(input: input).evaluate(configuration: effectiveConfig, writingMode: writingMode)
+                let tableDoc = try await BrowserChapterDocument.parse(input: input)
+                evaluation = await BrowserChapterDocument.evaluate(tableDoc, configuration: effectiveConfig, writingMode: writingMode)
             }
         }
 
@@ -1003,7 +1006,8 @@ private actor EPUBBackgroundLayout {
             let convertedHTML = try EPUBPageBook.rubyParentheticalText(layoutHTML)
             layoutHTML = convertedHTML
             let input = CSSFrontendInput.currentCompatibility(html: layoutHTML, cssTexts: layoutCSS)
-            evaluation = try BrowserChapterDocument(input: input).evaluate(configuration: effectiveConfig, writingMode: writingMode)
+            let rubyDoc = try await BrowserChapterDocument.parse(input: input)
+            evaluation = await BrowserChapterDocument.evaluate(rubyDoc, configuration: effectiveConfig, writingMode: writingMode)
         }
 
         return EvaluatedChapter(
@@ -1025,7 +1029,7 @@ private actor EPUBBackgroundLayout {
         var baseCSS = bookCSS.map(Self.normalizingPlayBooksTCYWorkaround)
         if let readerCSS { baseCSS.append(Self.normalizingPlayBooksTCYWorkaround(readerCSS)) }
         let initialInput = CSSFrontendInput.currentCompatibility(html: html, cssTexts: baseCSS)
-        let initialDocument = try BrowserChapterDocument(input: initialInput)
+        let initialDocument = try await BrowserChapterDocument.parse(input: initialInput)
 
         let desiredMode: ReaderWritingMode = switch writingDirection {
         case .horizontal:
@@ -1063,10 +1067,10 @@ private actor EPUBBackgroundLayout {
         if desiredMode == .verticalRTL, !result.evaluation.capabilities.supported {
             verticalFallbackFeatures = result.evaluation.capabilities.unsupportedFeatures.map(\.description)
             EPUBLayoutLog.logger.notice("Vertical chapter unsupported (\(verticalFallbackFeatures.joined(separator: ", "), privacy: .public)); falling back to horizontal")
-            // 回退横排时恢复未做竖排标点/缩进改写的原始 HTML 与 CSS。
+            // 回退横排时恢复未做竖排标点/缩进改写的原始 HTML 与 CSS，并在独立布局线程重新解析评估。
             let horizontalResult = try await evaluateChapter(
                 html: html, css: baseCSS, baseConfig: config, images: images,
-                writingMode: .horizontal, initialDocument: initialDocument)
+                writingMode: .horizontal, initialDocument: nil)
             result = horizontalResult
             effectiveMode = .horizontal
             verticalFallback = true

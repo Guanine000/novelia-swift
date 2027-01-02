@@ -199,6 +199,27 @@ struct BrowserScrollDocumentTests {
         #expect(y <= document.contentHeight)
     }
 
+    /// An id with nothing after it in the chapter sits at the end of the source text; the
+    /// scroll position for it is the last character's, not the chapter's top — the base of a
+    /// ruby whose reading is set under it, not the reading.
+    @Test(arguments: [
+        "<p>Last line.<a id=\"end\"></a></p>",
+        "<p>Last <ruby style=\"ruby-position: under\">漢<rt>かん</rt></ruby><a id=\"end\"></a></p>",
+    ])
+    func anchorAtTheChapterEndResolvesToTheLastCharacter(_ last: String) throws {
+        let html = """
+        <html><body>
+        \((0..<30).map { "<p>Filler paragraph \($0) with enough text to take a line or two.</p>" }.joined())
+        \(last)
+        </body></html>
+        """
+        let document = try Self.scrollDocument(html)
+        let offset = try #require(document.anchorOffsets["end"])
+        let lastLine = document.documentY(forCharOffset: offset - 1)
+        #expect(lastLine > 200)
+        #expect(document.documentY(forCharOffset: offset) == lastLine)
+    }
+
     // MARK: - Links
 
     @Test func linkRegionsAreBuiltOnceForTheWholeChapter() throws {

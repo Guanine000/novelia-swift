@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// The CSS generic font families as WebKit on iOS 27.2 draws them. A generic
 /// family follows the content language: with one, Core Text's choice for that
@@ -22,19 +27,19 @@ import UIKit
 /// observable; each region gets its own.
 enum GenericFontFamily {
 
-    static func font(named family: String, language: String?, size: CGFloat) -> UIFont? {
+    static func font(named family: String, language: String?, size: CGFloat) -> PlatformFont? {
         let generic = family.lowercased()
         switch generic {
         case "system-ui", "-apple-system", "ui-sans-serif":
-            return UIFont.systemFont(ofSize: size)
+            return PlatformFont.systemFont(ofSize: size)
         case "ui-serif", "ui-rounded":
-            let design: UIFontDescriptor.SystemDesign = generic == "ui-serif" ? .serif : .rounded
-            let base = UIFont.systemFont(ofSize: size)
-            return base.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? base
+            let design: PlatformFontDescriptor.SystemDesign = generic == "ui-serif" ? .serif : .rounded
+            let base = PlatformFont.systemFont(ofSize: size)
+            return base.fontDescriptor.withDesign(design).map { PlatformFont.resolving($0, size: size) } ?? base
         case "ui-monospace":
-            return UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            return PlatformFont.monospacedSystemFont(ofSize: size, weight: .regular)
         case "serif", "sans-serif", "cursive", "fantasy", "monospace":
-            return postScriptName(generic, language: language).flatMap { UIFont(name: $0, size: size) }
+            return postScriptName(generic, language: language).flatMap { PlatformFont(name: $0, size: size) }
         default:
             return nil
         }

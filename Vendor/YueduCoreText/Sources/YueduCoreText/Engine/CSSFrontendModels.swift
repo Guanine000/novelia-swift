@@ -16,11 +16,27 @@ public struct CSSFrontendInput: Sendable {
     public let html: String
     public let stylesheets: [AuthorStylesheet]
     public let diagnostics: [CSSFrontendDiagnostic]
+    /// The host's user stylesheet (CSS Cascade 4 §6.1, the user origin): a reading app's own
+    /// defaults for a document whose styling it leaves to the author. Its declarations come
+    /// after the UA's and before the presentational hints and every author rule, so whatever
+    /// the document declares wins, even a `*` rule, and so does an inherited author value only
+    /// where the user sheet declares nothing on the element. Normal declarations of plain
+    /// rules only: a rule inside `@media`, a `::first-letter` rule and `!important` are left
+    /// out, with a diagnostic, and so is a normal declaration of a property its rule also
+    /// declares `!important`. Its `direction` does not decide an element's direction.
+    /// Admission does not judge it: the host vouches for its own sheet.
+    public let userStylesheet: String?
 
     public init(html: String, stylesheets: [AuthorStylesheet], diagnostics: [CSSFrontendDiagnostic] = []) {
+        self.init(html: html, stylesheets: stylesheets, diagnostics: diagnostics, userStylesheet: nil)
+    }
+
+    public init(html: String, stylesheets: [AuthorStylesheet], diagnostics: [CSSFrontendDiagnostic],
+                userStylesheet: String?) {
         self.html = html
         self.stylesheets = stylesheets
         self.diagnostics = diagnostics
+        self.userStylesheet = userStylesheet
     }
 
     /// The production frontend consumes each active authored sheet once, in DOM order.

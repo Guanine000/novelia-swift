@@ -75,9 +75,14 @@ struct CalcLengthTests {
         // Not a sum, or a property measured down the page.
         #expect(scan(".a { width: calc(100% / 3) }") == [.calcOrModernFunctions])
         #expect(scan(".a { height: calc(100% - 10px) }") == [.calcOrModernFunctions])
-        #expect(scan(".a { margin: 0 calc(10% + 2px) }") == [.calcOrModernFunctions])
+        #expect(scan(".a { margin: calc(10% + 2px) 0 }") == [.calcOrModernFunctions])
+        #expect(scan(".a { padding: 0 1em calc(10% + 2px) }") == [.calcOrModernFunctions])
+        // A shorthand's left and right sides read a sum as their longhands do.
+        #expect(scan(".a { margin: 0 calc(10% + 2px) }").isEmpty)
+        #expect(scan(".a { padding: 1em calc(10% + 2px) 0 calc(1em - 1px) }").isEmpty)
+        #expect(scan(".a { margin: 0 calc(100% / 3) }") == [.calcOrModernFunctions])
         #expect(scan(".a { width: min(100%, 300px) }") == [.calcOrModernFunctions])
-        // In vertical text a width runs down the column.
-        #expect(scan(".a { width: calc(100% - 110px) }", .verticalRTL).contains(.calcOrModernFunctions))
+        // In vertical text a width runs across the page, the block axis: laid out there too.
+        #expect(scan(".a { width: calc(100% - 110px) }", .verticalRTL).isEmpty)
     }
 }

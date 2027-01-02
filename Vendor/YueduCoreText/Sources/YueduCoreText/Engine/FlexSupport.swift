@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// What the engine makes of `display: flex`, before layout (`FlexLayout`).
 ///
@@ -9,7 +13,7 @@ import UIKit
 /// say so, so the box tree holds one block box per item.
 ///
 /// `accepts` turns away what the layout does not place: reversed directions
-/// and `order`, which paint items out of source order, and vertical text.
+/// and `order`, which paint items out of source order.
 enum FlexSupport {
 
     /// `style` as the child of a flex container computes it: blockified, and
@@ -89,13 +93,16 @@ enum FlexSupport {
                 if case .element(let element) = child { return element }
                 return nil
             }
-            if writingMode == .horizontal {
-                guard elements.allSatisfy(acceptsItem) else { return false }
-            } else {
-                // Vertical text has no flex layout. A column that stretches its
-                // one run of text is the block it would be anyway.
-                guard node.style.flexIsColumn, node.style.alignItems == .stretch,
-                      elements.allSatisfy(isAnonymousItem), elements.count <= 1 else { return false }
+            // In vertical text the layout runs on the canonical axes (`LogicalFlow.style`),
+            // where a row runs down the column and a column from right to left, as CSS
+            // Flexbox §2 has them follow the inline and block axes.
+            guard elements.allSatisfy(acceptsItem) else { return false }
+            // A column wraps once its height is definite, and the layout sets a column on one
+            // line (`FlexLayout.describe`). In vertical text that height is the box's width.
+            let canonical = LogicalFlow.style(node.style, mode: writingMode)
+            if node.style.flexIsColumn, node.style.flex.wraps,
+               canonical.height != .auto || canonical.maxHeight != nil {
+                return false
             }
         }
         return node.children.allSatisfy {

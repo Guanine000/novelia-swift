@@ -1,6 +1,11 @@
 import Foundation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// On-device coordinate diagnostics for the browser-layout engine.
 ///
@@ -152,7 +157,7 @@ public enum BrowserLayoutDeviceDiagnostic {
         sourceText: String,
         firstFragment: TextFragment?,
         canvasSize: CGSize,
-        contentInsets: UIEdgeInsets,
+        contentInsets: PlatformEdgeInsets,
         spine: Int,
         generation: Int,
         traceID: String

@@ -22,7 +22,7 @@ final class CurrentCSSFrontend: CSSFrontend {
         var parseMetrics = LayoutMetrics()
         defer { metrics.add(parseMetrics) }
         let document = try parseMetrics.time("htmlParse") {
-            try SwiftSoup.parse(input.html)
+            try HTMLNestingLimit.parse(input.html)
         }
         let fullCSS = parseMetrics.time("cssCollect") {
             input.productionStylesheetTexts
@@ -38,7 +38,12 @@ final class CurrentCSSFrontend: CSSFrontend {
                 identities: input.hasAuthoredStylesheetOrder ? input.activeAuthorStylesheets.map(\.identity) : [],
                 onDiagnostic: { diagnostics.append($0) })
         }
-        return ParsedChapter(input: input, document: document, fullCSS: fullCSS, rules: rules,
+        let firstUserOrder = (rules.regular + rules.firstLetter).map(\.order).max().map { $0 + 1 } ?? 0
+        let userRules = parseMetrics.time("cssParse") {
+            CurrentCSSFrontendSupport.userRules(in: input.userStylesheet, orderOffset: firstUserOrder,
+                                                onDiagnostic: { diagnostics.append($0) })
+        }
+        return ParsedChapter(input: input, document: document, fullCSS: fullCSS, rules: rules, userRules: userRules,
                              diagnostics: diagnostics, parseStages: parseMetrics.stages)
     }
 
@@ -59,14 +64,16 @@ final class CurrentCSSFrontend: CSSFrontend {
         // above keeps every rule with its queries.
         let media = config.mediaEnvironment
         let builder = ComputedStyleTreeBuilder(rules: parsed.rules.regular.filter { $0.applies(in: media) }, config: config,
-                                               firstLetterRules: parsed.rules.firstLetter.filter { $0.applies(in: media) })
+                                               firstLetterRules: parsed.rules.firstLetter.filter { $0.applies(in: media) },
+                                               userRules: parsed.userRules)
         var linkAnchors: [Int: LinkAnchorInfo] = [:]
         let rootNode = metrics.time("styleTree") {
             let tree = builder.buildTree(body: body)
             linkAnchors = ComputedStyleTreeBuilder.collectLinkAnchors(tree)
             return tree
         }
-        let footnotes = BrowserLayoutDocument.collectFootnotes(in: parsed.document)
+        let footnotes = converted(BrowserLayoutDocument.collectFootnotes(in: parsed.document),
+                                  with: config.textConversion)
 
         var result = CSSFrontendResult(
             rootNode: rootNode,
@@ -75,7 +82,27 @@ final class CurrentCSSFrontend: CSSFrontend {
             nodeCount: rootNode.nodeID
         )
         result.rootElementStyle = builder.rootElementStyle
+        result.externalEmbedSources = builder.externalEmbedSources
         return (result, builder)
+    }
+
+    /// Footnotes shown in place, converted as the chapter's text is: in one call, a line
+    /// feed between one note and the next, and left as written when the conversion
+    /// changes their length, as the text is.
+    static func converted(_ footnotes: [String: String], with conversion: BrowserTextConversion?) -> [String: String] {
+        guard let conversion, !footnotes.isEmpty else { return footnotes }
+        let ids = footnotes.keys.sorted()
+        let texts = ids.map { (footnotes[$0] ?? "") as NSString }
+        let joined = texts.map { $0 as String }.joined(separator: "\n")
+        let result = conversion.convert(joined) as NSString
+        guard result.length == (joined as NSString).length else { return footnotes }
+        var notes: [String: String] = [:]
+        var location = 0
+        for (id, text) in zip(ids, texts) {
+            notes[id] = result.substring(with: NSRange(location: location, length: text.length))
+            location += text.length + 1
+        }
+        return notes
     }
 }
 
@@ -89,19 +116,22 @@ final class ParsedChapter {
     /// The production sheets plus inline `<style>` blocks when ingestion did not order them.
     let fullCSS: [String]
     let rules: (regular: [CSSRule], firstLetter: [CSSRule])
+    /// The host's user stylesheet (`CSSFrontendInput.userStylesheet`), plain rules only.
+    let userRules: [CSSRule]
     /// Ingestion and selector diagnostics, in the order the frontend reported them.
     let diagnostics: [CSSFrontendDiagnostic]
     /// `htmlParse` / `cssCollect` / `cssParse`, carried to whichever layout reuses the parse.
     let parseStages: [String: TimeInterval]
 
     init(input: CSSFrontendInput, document: Document, fullCSS: [String],
-         rules: (regular: [CSSRule], firstLetter: [CSSRule]),
+         rules: (regular: [CSSRule], firstLetter: [CSSRule]), userRules: [CSSRule] = [],
          diagnostics: [CSSFrontendDiagnostic], parseStages: [String: TimeInterval]) {
         self.input = input
         self.document = document
         self.body = document.body()
         self.fullCSS = fullCSS
         self.rules = rules
+        self.userRules = userRules
         self.diagnostics = diagnostics
         self.parseStages = parseStages
     }
@@ -140,6 +170,39 @@ enum CurrentCSSFrontendSupport {
     }
 
     static func parseRules(in stylesheets: [String]) -> [CSSRule] { parseStylesheets(in: stylesheets).regular }
+
+    /// The plain rules of a user stylesheet, each with only its normal declarations. A rule
+    /// inside `@media`, a `::first-letter` rule and `!important` declarations are left out,
+    /// each reported.
+    static func userRules(in css: String?, orderOffset: Int,
+                          onDiagnostic: ((CSSFrontendDiagnostic) -> Void)? = nil) -> [CSSRule] {
+        guard let css, !css.isEmpty else { return [] }
+        let identity = StylesheetIdentity(sourceOrder: -1, label: "user")
+        func report(_ message: String) {
+            onDiagnostic?(CSSFrontendDiagnostic(stage: .css, stylesheet: identity, semanticPath: nil, property: nil,
+                                                message: message))
+        }
+        let parsed = CSSParser.parseConditional(css: css, orderOffset: orderOffset, onUnsupported: { selector, order in
+            report("unsupported selector=\(selector) order=\(order)")
+        })
+        for rule in parsed.firstLetter { report("user sheet ignores ::first-letter selector=\(rule.sourceSelector)") }
+        return parsed.regular.compactMap { rule in
+            guard rule.mediaConditions.isEmpty else {
+                report("user sheet ignores @media selector=\(rule.sourceSelector)")
+                return nil
+            }
+            if !rule.importantDeclarations.isEmpty {
+                report("user sheet ignores !important selector=\(rule.sourceSelector)")
+            }
+            guard !rule.declarations.isEmpty else { return nil }
+            var copy = CSSRule(selector: rule.selector, declarations: rule.declarations, importantDeclarations: [:],
+                               declarationOrder: rule.declarationOrder.filter { rule.declarations[$0] != nil },
+                               specificity: rule.specificity, order: rule.order, isDarkMedia: false)
+            copy.sourceSelector = rule.sourceSelector
+            copy.sourceStylesheet = identity
+            return copy
+        }
+    }
 
     static func parseStylesheets(in stylesheets: [String], identities: [StylesheetIdentity] = [],
                                  onDiagnostic: ((CSSFrontendDiagnostic) -> Void)? = nil) -> (regular: [CSSRule], firstLetter: [CSSRule]) {

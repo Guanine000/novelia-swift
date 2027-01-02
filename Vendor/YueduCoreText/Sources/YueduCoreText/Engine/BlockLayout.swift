@@ -1,5 +1,9 @@
 import CoreGraphics
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// One-pass block formatting: resolves used widths/margins/paddings and stacks
@@ -30,7 +34,7 @@ enum BlockLayout {
         blockOffsetY: CGFloat = 0,
         inlineOffsetX: CGFloat = 0,
         sourceText: String = "",
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)? = nil,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)? = nil,
         cjkTypographyStyle: CJKTypographyStyle? = nil,
         fragmentHeight: CGFloat? = nil,
         viewportHeight: CGFloat? = nil,
@@ -41,11 +45,12 @@ enum BlockLayout {
         // callers are migrated. It is deliberately not a geometry input:
         // InlineFormattingContext must use this box's final content width.
         _ = inlineContainingSize
-        if box.styleIsTable, writingMode == .horizontal {
+        if box.styleIsTable {
             return TableLayout.layOut(
                 table: box,
                 containerWidth: containerWidth,
                 rootFontSize: rootFontSize,
+                textWritingMode: textWritingMode ?? writingMode,
                 sourceText: sourceText,
                 fontResolver: fontResolver,
                 cjkTypographyStyle: cjkTypographyStyle,
@@ -66,7 +71,8 @@ enum BlockLayout {
             viewportHeight: viewportHeight,
             viewportWidth: viewportWidth
         )
-        var sides = resolveSides(box, containerWidth: containerWidth, rootFontSize: rootFontSize, writingMode: writingMode)
+        var sides = resolveSides(box, containerWidth: containerWidth, rootFontSize: rootFontSize, writingMode: writingMode,
+                                 viewportHeight: viewportHeight, viewportWidth: viewportWidth)
         // Paged replaced-element fit policy is resolved before float exclusion
         // and line breaking. Doing this later in PageWalker would shrink only
         // the painted image while surrounding text still excluded the original
@@ -94,7 +100,9 @@ enum BlockLayout {
                     box,
                     containerWidth: containerWidth,
                     rootFontSize: rootFontSize,
-                    writingMode: writingMode
+                    writingMode: writingMode,
+                    viewportHeight: viewportHeight,
+                    viewportWidth: viewportWidth
                 )
             }
         }
@@ -168,13 +176,16 @@ enum BlockLayout {
                     fragmentHeight: nil, viewportHeight: viewportHeight,
                     textWritingMode: textWritingMode ?? writingMode) : nil,
                 viewportHeight: viewportHeight,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                containingBlock: box
             )
             let childSides = resolveSides(
                 child,
                 containerWidth: box.contentSize.width,
                 rootFontSize: rootFontSize,
-                writingMode: writingMode
+                writingMode: writingMode,
+                viewportHeight: viewportHeight,
+                viewportWidth: viewportWidth
             )
             child.margins = childSides.margins
             child.padding = childSides.padding
@@ -415,6 +426,7 @@ enum BlockLayout {
             // authoritative used value.
             box.inlineRuns = resolveInlineReplacedSizes(
                 box.inlineRuns,
+                in: box,
                 containingInlineSize: box.contentSize.width,
                 rootFontSize: rootFontSize,
                 textWritingMode: textWritingMode ?? writingMode,
@@ -445,10 +457,13 @@ enum BlockLayout {
                         percentBase: inlineFormattingSize
                     ) ?? 0
                     firstLineConstraint = InlineFirstLineConstraint(
-                        textIndent: usedTextIndent
+                        textIndent: usedTextIndent,
+                        rightToLeft: box.styleIsRightToLeft
                     )
                 case .unsupported:
-                    assertionFailure("unsupported text-indent reached BlockLayout")
+                    // A value outside the subset (`CSSTextIndent.declaration`) indents
+                    // nothing: admission reports the chapter as laid out with less than
+                    // its CSS asks (`UnsupportedFeature.textIndent`), never refused.
                     firstLineConstraint = .none
                 }
             } else {
@@ -539,8 +554,10 @@ enum BlockLayout {
                 + LogicalGeometry.blockAxisExtent(box.padding, mode: writingMode)
             : 0
         // Percentage heights stay auto: normal-flow layout has no definite
-        // containing-block height to resolve them against.
-        if case .percent = box.styleHeight {
+        // containing-block height to resolve them against. A horizontal block picture's
+        // height is the one `resolveReplacedSize` gave it, its clamps applied.
+        if box.isHorizontalReplacedBlock(writingMode) {
+        } else if box.styleHeight.containsPercentage {
         } else if let used = CSSLengthResolver.resolve(
             box.styleHeight,
             emBase: box.styleFontSize,
@@ -551,11 +568,25 @@ enum BlockLayout {
         ) {
             box.contentSize.height = max(0, used - blockBoxExtras)
         }
-        if let minimum = box.styleMinHeight, case .percent = minimum {
-            // An indefinite block-height percentage computes to zero here.
-        } else if let minimum = box.styleMinHeight,
-                  let used = CSSLengthResolver.resolve(minimum, emBase: box.styleFontSize, remBase: rootFontSize, percentBase: 0) {
-            box.contentSize.height = max(box.contentSize.height, used - blockBoxExtras)
+        // The maximum, then the minimum over it (CSS 2.1 §10.7). A picture's are its used size's.
+        // Not the root's (`<body>`'s): its content runs on past it in WebKit too, and the
+        // document's extent, which pages and scrolling read from the root, takes it all in.
+        box.heightHeldByMaximum = false
+        if box.imageAttachment == nil, box.parentBox != nil,
+           let maximum = usedMaximumHeight(of: box, rootFontSize: rootFontSize,
+                                           viewportHeight: viewportHeight, viewportWidth: viewportWidth) {
+            let held = max(0, maximum - blockBoxExtras)
+            box.heightHeldByMaximum = held < box.contentSize.height - 0.001
+            box.contentSize.height = min(box.contentSize.height, held)
+        }
+        if let minimum = usedMinimumHeight(of: box, rootFontSize: rootFontSize, writingMode: writingMode,
+                                           textWritingMode: textWritingMode,
+                                           viewportHeight: viewportHeight, viewportWidth: viewportWidth) {
+            box.contentSize.height = max(box.contentSize.height, minimum - blockBoxExtras)
+        }
+        if writingMode == .horizontal {
+            placeBottomPinned(in: box, rootFontSize: rootFontSize,
+                              viewportHeight: viewportHeight, viewportWidth: viewportWidth)
         }
         box.frame = ParentLocalRect(rawValue: CGRect(
             x: box.frame.rawValue.minX,
@@ -565,12 +596,38 @@ enum BlockLayout {
                 + LogicalGeometry.blockAxisExtent(box.padding, mode: writingMode)
                 + box.contentSize.height
         ))
+        recordOverflow(of: box, contentHeight: totalHeight, writingMode: writingMode)
         return box.contentSize.height
+    }
+
+    /// Records where `box`'s content runs past its border box (`BlockBox.overflowBlockEnd`):
+    /// its own content, `contentHeight` tall, or a child's that runs past it. Absolutely
+    /// positioned children are out of the flow pagination walks.
+    @inline(never)
+    static func recordOverflow(of box: BlockBox, contentHeight: CGFloat, writingMode: ReaderWritingMode) {
+        let opening = LogicalGeometry.blockStart(edge: box.borders, mode: writingMode)
+            + LogicalGeometry.blockStart(edge: box.padding, mode: writingMode)
+        var end = opening + contentHeight
+        box.holdsOverflow = end > box.frame.rawValue.height + 0.5
+        for child in box.children where !child.isAbsolutelyPositioned {
+            if let childEnd = child.overflowBlockEnd {
+                end = max(end, opening + child.frame.rawValue.minY + childEnd)
+            }
+        }
+        box.overflowBlockEnd = end > box.frame.rawValue.height + 0.5 ? end : nil
     }
 
     /// Resolves the used size of a replaced element against the containing block.
     /// Preserves aspect ratio when exactly one dimension is specified; clamps to
     /// `max-width`; `max-width: 100%` (the common EPUB rule) clamps to the container.
+    /// In horizontal writing, a clamp to `max-width` or `max-height` scales the other
+    /// dimension only when that one is auto (CSS 2.1 §10.4): a height from CSS stays when
+    /// the width is clamped, and `object-fit` decides how the picture fills the box. A
+    /// height from an HTML attribute scales with the width, as the reader's defaults
+    /// (`img { height: auto }`) have it; so does every height in vertical writing.
+    /// `containerHeight` is the containing block's height when it is definite
+    /// (`definiteContentHeight`), what a percentage height or maximum height resolves
+    /// against.
     static func resolveReplacedSize(
         intrinsic: CGSize,
         style: ComputedStyle,
@@ -578,28 +635,26 @@ enum BlockLayout {
         rootFontSize: CGFloat,
         containerHeight: CGFloat? = nil,
         viewportHeight: CGFloat? = nil,
-        viewportWidth: CGFloat? = nil
+        viewportWidth: CGFloat? = nil,
+        textWritingMode: ReaderWritingMode = .horizontal
     ) -> CGSize {
         let ctx = LayoutContext(
             rootFontSize: rootFontSize, percentBase: containerWidth,
             viewportHeight: viewportHeight, viewportWidth: viewportWidth
         )
         let widthSpec = resolve(style.width, style: style, ctx: ctx)
-        // CSS percentage heights use a definite containing-block HEIGHT, never
-        // its inline width. Normal-flow BrowserLayout currently has no definite
-        // block-size input, so an unresolved percentage behaves as `auto`.
-        let heightSpec: CGFloat?
-        if case .percent(let fraction) = style.height {
-            heightSpec = containerHeight.map { fraction * $0 }
-        } else {
-            heightSpec = resolve(style.height, style: style, ctx: ctx)
-        }
-        let maxWidth = style.maxWidth.flatMap { resolve($0, style: style, ctx: ctx) }
-        let maxHeight = style.maxHeight.flatMap { length -> CGFloat? in
-            // Percentages resolve against the containing block's height, which
-            // normal-flow layout has no definite input for — same as height.
-            if case .percent = length { return nil }
-            return resolve(length, style: style, ctx: ctx)
+        let heightSpec = replacedBlockLength(style.height, style: style, rootFontSize: rootFontSize,
+                                             containerHeight: containerHeight,
+                                             viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+        // The reader keeps a picture within the container's width: its defaults are
+        // `img { max-width: 100% }`, and the container's width is that maximum, applied
+        // with the author's in one clamp before the height's.
+        let authorMaxWidth = style.maxWidth.flatMap { resolve($0, style: style, ctx: ctx) }
+        let maxWidth: CGFloat? = containerWidth > 0 ? min(authorMaxWidth ?? containerWidth, containerWidth)
+            : authorMaxWidth
+        let maxHeight = style.maxHeight.flatMap {
+            replacedBlockLength($0, style: style, rootFontSize: rootFontSize, containerHeight: containerHeight,
+                                viewportHeight: viewportHeight, viewportWidth: viewportWidth)
         }
 
         var w: CGFloat
@@ -618,23 +673,60 @@ enum BlockLayout {
             w = intrinsic.width
             h = intrinsic.height
         }
-        if let maxW = maxWidth, w > maxW {
+        let horizontal = textWritingMode == .horizontal
+        let keepsHeight = horizontal && heightSpec != nil && !style.heightIsPresentational
+        let keepsWidth = horizontal && widthSpec != nil
+        func clampWidth() {
+            guard let maxW = maxWidth, w > maxW else { return }
             let scale = maxW / w
             w = maxW
-            h *= scale
+            if !keepsHeight { h *= scale }
         }
-        if let maxH = maxHeight, h > maxH {
+        func clampHeight() {
+            guard let maxH = maxHeight, h > maxH else { return }
             let scale = maxH / h
             h = maxH
-            w *= scale
+            if !keepsWidth { w *= scale }
         }
-        // Clamping to container width if intrinsically larger: CSS standard behavior.
-        if containerWidth > 0 && w > containerWidth {
-            let scale = containerWidth / w
-            w = containerWidth
-            h *= scale
+        // The specified dimension is settled first and the auto one follows from it, as
+        // WebKit's `computeReplacedLogicalWidth` takes the height as clamped: a kept
+        // height's maximum applies before the width's.
+        if keepsHeight && !keepsWidth {
+            clampHeight()
+            clampWidth()
+        } else {
+            clampWidth()
+            clampHeight()
         }
         return CGSize(width: max(w, 0), height: max(h, 0))
+    }
+
+    /// A picture's height or maximum height: a percentage, alone or in `calc()`, resolves
+    /// against the containing block's height when it is definite and leaves the property
+    /// auto otherwise (CSS 2.1 §10.5). Clamped as every resolved length is.
+    private static func replacedBlockLength(
+        _ length: CSSLength, style: ComputedStyle, rootFontSize: CGFloat, containerHeight: CGFloat?,
+        viewportHeight: CGFloat?, viewportWidth: CGFloat?
+    ) -> CGFloat? {
+        let hasPercentage: Bool
+        switch length {
+        case .percent: hasPercentage = true
+        case .calc(let sum): hasPercentage = sum.percent != 0
+        default: hasPercentage = false
+        }
+        if hasPercentage && containerHeight == nil { return nil }
+        return CSSLengthResolver.resolve(length, emBase: style.fontSize, remBase: rootFontSize,
+                                         percentBase: containerHeight ?? 0,
+                                         viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+    }
+
+    /// The block a percentage height inside `box` resolves against: anonymous blocks are
+    /// passed over (CSS 2.1 §9.2.1.1), so a picture keeps its containing block when text
+    /// beside it splits the content into anonymous boxes.
+    private static func percentageHeightBlock(_ box: BlockBox) -> BlockBox {
+        var block = box
+        while block.boxType == .anonymous, let parent = block.parentBox { block = parent }
+        return block
     }
 
     // MARK: - Sides resolution
@@ -651,10 +743,13 @@ enum BlockLayout {
         _ box: BlockBox,
         containerWidth: CGFloat,
         rootFontSize: CGFloat,
-        writingMode: ReaderWritingMode
+        writingMode: ReaderWritingMode,
+        viewportHeight: CGFloat? = nil,
+        viewportWidth: CGFloat? = nil
     ) -> Sides {
         let style = box.style
-        let ctx = LayoutContext(rootFontSize: rootFontSize, percentBase: containerWidth)
+        let ctx = LayoutContext(rootFontSize: rootFontSize, percentBase: containerWidth,
+                                viewportHeight: viewportHeight, viewportWidth: viewportWidth)
         var s = Sides(contentWidth: 0, borderBoxWidth: 0)
         s.padding = EdgeSizes(
             top: resolve(style.paddingTop, style: style, ctx: ctx) ?? 0,
@@ -736,7 +831,14 @@ enum BlockLayout {
                     s.margins.right = r
                     s.margins.left = containerWidth - s.contentWidth - marginTotalPad - r
                 default:
-                    s.margins.left = l; s.margins.right = r
+                    // Over-constrained: the end side's margin gives way, the left in a
+                    // right-to-left containing block (CSS 2.1 §10.3.3).
+                    if box.parentBox?.styleIsRightToLeft == true, !box.isAbsolutelyPositioned {
+                        s.margins.right = r
+                        s.margins.left = containerWidth - s.contentWidth - marginTotalPad - r
+                    } else {
+                        s.margins.left = l; s.margins.right = r
+                    }
                 }
             case (.none, .none):
                 s.margins.left = max(leftover / 2, 0); s.margins.right = max(leftover / 2, 0)
@@ -760,8 +862,65 @@ enum BlockLayout {
     /// A replaced element's intrinsic size in the layout's axes: inline along the line, block
     /// across it. Its style is already in those axes (`LogicalFlow.styleTree`), and an image
     /// in vertical writing stays upright, so its height runs along the column.
-    private static func intrinsicSize(of image: UIImage, textWritingMode: ReaderWritingMode) -> CGSize {
+    private static func intrinsicSize(of image: PlatformImage, textWritingMode: ReaderWritingMode) -> CGSize {
         LogicalFlow.size(image.size, mode: textWritingMode)
+    }
+
+    /// The height of `box`'s content box when it is known before its content is laid
+    /// out (CSS 2.1 §10.5): its `height` is a length — not a percentage, which this
+    /// engine leaves auto for a block, and not auto. What a picture inside it resolves
+    /// a percentage height or maximum height against: a cover page's
+    /// `<div style="height: 98vh"><img style="height: 100%"></div>`. Matches the
+    /// height `layOut` gives the box once its content is in (its maximum and minimum
+    /// height included). In vertical text, the box's width across the page: WKWebView
+    /// (iOS 27.2) sets a picture of `width: 50%` in a `width: 200px` block 100 across.
+    @inline(never)
+    static func definiteContentHeight(
+        of box: BlockBox, rootFontSize: CGFloat, textWritingMode: ReaderWritingMode,
+        viewportHeight: CGFloat?, viewportWidth: CGFloat?
+    ) -> CGFloat? {
+        if box.styleHeight.containsPercentage { return nil }
+        guard let used = CSSLengthResolver.resolve(
+            box.styleHeight, emBase: box.styleFontSize, remBase: rootFontSize, percentBase: 0,
+            viewportHeight: viewportHeight, viewportWidth: viewportWidth) else { return nil }
+        let extras: CGFloat = box.styleBoxSizingBorderBox
+            ? box.borders.top + box.borders.bottom + box.padding.top + box.padding.bottom : 0
+        var height = max(0, used - extras)
+        if let maximum = usedMaximumHeight(of: box, rootFontSize: rootFontSize,
+                                           viewportHeight: viewportHeight, viewportWidth: viewportWidth) {
+            height = min(height, max(0, maximum - extras))
+        }
+        if let minimum = usedMinimumHeight(of: box, rootFontSize: rootFontSize, writingMode: .horizontal,
+                                           textWritingMode: textWritingMode,
+                                           viewportHeight: viewportHeight, viewportWidth: viewportWidth) {
+            height = max(height, minimum - extras)
+        }
+        return height
+    }
+
+    /// A block's `min-height` as a length, viewport units resolved as its `height` is (a
+    /// vertical chapter's `min-width`, its units swapped with the axes by `LogicalFlow.style`);
+    /// nil for none and for a percentage, which an indefinite containing block's height
+    /// computes to zero. Out of line: `layOut` recurses once per level of nesting.
+    @inline(never)
+    static func usedMinimumHeight(of box: BlockBox, rootFontSize: CGFloat, writingMode: ReaderWritingMode,
+                                  textWritingMode: ReaderWritingMode?,
+                                  viewportHeight: CGFloat?, viewportWidth: CGFloat?) -> CGFloat? {
+        guard let minimum = box.styleMinHeight, !minimum.containsPercentage else { return nil }
+        return CSSLengthResolver.resolve(minimum, emBase: box.styleFontSize, remBase: rootFontSize, percentBase: 0,
+                                         viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+    }
+
+    /// A block's `max-height` as a length, as `usedMinimumHeight` resolves the minimum: nil
+    /// for none and for a percentage, which an indefinite containing block's height leaves
+    /// as none. In vertical text, a `max-width`: WKWebView (iOS 27.2) holds the box at
+    /// `max-width: 40px` and the text runs on past it, under the next block.
+    @inline(never)
+    static func usedMaximumHeight(of box: BlockBox, rootFontSize: CGFloat,
+                                  viewportHeight: CGFloat?, viewportWidth: CGFloat?) -> CGFloat? {
+        guard let maximum = box.style.maxHeight, !maximum.containsPercentage else { return nil }
+        return CSSLengthResolver.resolve(maximum, emBase: box.styleFontSize, remBase: rootFontSize, percentBase: 0,
+                                         viewportHeight: viewportHeight, viewportWidth: viewportWidth)
     }
 
     /// Lays out an absolutely positioned child of `box` and places it (horizontal writing).
@@ -770,7 +929,7 @@ enum BlockLayout {
     /// with a 512 KB stack.
     private static func layOutAbsolutelyPositioned(
         _ child: BlockBox, in box: BlockBox, rootFontSize: CGFloat, textWritingMode: ReaderWritingMode?,
-        sourceText: String, fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?,
+        sourceText: String, fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?,
         cjkTypographyStyle: CJKTypographyStyle?, fragmentHeight: CGFloat?,
         viewportHeight: CGFloat?, viewportWidth: CGFloat?, viewport: BrowserViewportLayoutState?
     ) {
@@ -810,6 +969,41 @@ enum BlockLayout {
         child.frame = ParentLocalRect(rawValue: CGRect(origin: CGPoint(x: x, y: y), size: size))
     }
 
+    /// Places the absolutely positioned children of `box` pinned by `bottom` and not `top`,
+    /// once its height is known: the bottom of the margin box `bottom` above the bottom of
+    /// its padding box (CSS 2.1 §10.6.4). In vertical text, on the transposed axes, a box
+    /// pinned by its `left`. Measured, WKWebView iOS 27.2, the app's S038.
+    @inline(never)
+    private static func placeBottomPinned(in box: BlockBox, rootFontSize: CGFloat,
+                                          viewportHeight: CGFloat?, viewportWidth: CGFloat?) {
+        for child in box.children where child.isAbsolutelyPositioned {
+            guard let bottom = child.style.insetBottom,
+                  let used = CSSLengthResolver.resolve(
+                      bottom, emBase: child.style.fontSize, remBase: rootFontSize, percentBase: 0,
+                      viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+            else { continue }
+            let frame = child.frame.rawValue
+            let end = box.contentSize.height + box.padding.bottom - used - child.margins.bottom
+            if child.style.insetTop != nil {
+                // Pinned by both with no height, it spans between them (CSS 2.1 §10.6.4); with
+                // one, `bottom` is ignored.
+                guard child.style.height == .auto, child.style.maxHeight == nil else { continue }
+                let height = max(0, end - frame.minY)
+                child.contentSize.height = max(0, height - child.padding.top - child.padding.bottom
+                    - child.borders.top - child.borders.bottom)
+                child.frame = ParentLocalRect(rawValue: CGRect(x: frame.minX, y: frame.minY,
+                                                               width: frame.width, height: height))
+                // Its own boxes pinned by `bottom` were placed against the height it had.
+                placeBottomPinned(in: child, rootFontSize: rootFontSize,
+                                  viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+                continue
+            }
+            let y = end - frame.height
+            child.logicalBlockOrigin = y
+            child.frame = ParentLocalRect(rawValue: CGRect(x: frame.minX, y: y, width: frame.width, height: frame.height))
+        }
+    }
+
     /// The most of the block axis a picture may take. A page's extent in paged layout. In
     /// continuous layout of vertical text, which scrolls sideways, the screen's: a column is as
     /// tall as the screen, so a portrait picture fitted only to the column came out wider than
@@ -830,16 +1024,31 @@ enum BlockLayout {
         textWritingMode: ReaderWritingMode,
         continuousPictureBlockLimit: CGFloat? = nil,
         viewportHeight: CGFloat? = nil,
-        viewportWidth: CGFloat? = nil
+        viewportWidth: CGFloat? = nil,
+        containingBlock: BlockBox? = nil
     ) {
+        // A table with captions: its width, decided in this containing block
+        // too, is what its margins are resolved against.
+        if box.isTableWrapper {
+            TableLayout.sizeWrapper(box, containerWidth: containingInlineSize, rootFontSize: rootFontSize,
+                                    viewportWidth: viewportWidth, viewportHeight: viewportHeight)
+            return
+        }
         guard let attachment = box.imageAttachment else { return }
+        if let containingBlock {
+            box.imageContainingHeight = definiteContentHeight(
+                of: percentageHeightBlock(containingBlock), rootFontSize: rootFontSize, textWritingMode: textWritingMode,
+                viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+        }
         var usedSize = resolveReplacedSize(
             intrinsic: intrinsicSize(of: attachment.image, textWritingMode: textWritingMode),
             style: box.style,
             containerWidth: containingInlineSize,
             rootFontSize: rootFontSize,
+            containerHeight: box.imageContainingHeight,
             viewportHeight: viewportHeight,
-            viewportWidth: viewportWidth
+            viewportWidth: viewportWidth,
+            textWritingMode: textWritingMode
         )
         // Paged layout fits a block picture to its page in PageWalker; continuous vertical
         // layout has no later stage, so the screen's limit applies here.
@@ -858,6 +1067,7 @@ enum BlockLayout {
 
     private static func resolveInlineReplacedSizes(
         _ runs: [InlineRun],
+        in containingBlock: BlockBox,
         containingInlineSize: CGFloat,
         rootFontSize: CGFloat,
         textWritingMode: ReaderWritingMode,
@@ -865,26 +1075,76 @@ enum BlockLayout {
         viewportHeight: CGFloat? = nil,
         viewportWidth: CGFloat? = nil
     ) -> [InlineRun] {
-        runs.map { run in
-            guard let atomic = run.atomic else { return run }
+        guard runs.contains(where: { run in
+            run.atomic != nil || run.ruby.map { unit in
+                unit.base.contains { $0.atomic != nil } || unit.annotation.hasPicture
+                    || unit.inner.contains { $0.annotation.hasPicture }
+            } == true
+        }) else { return runs }
+        let containerHeight = definiteContentHeight(
+            of: percentageHeightBlock(containingBlock), rootFontSize: rootFontSize, textWritingMode: textWritingMode,
+            viewportHeight: viewportHeight, viewportWidth: viewportWidth)
+        /// The picture at its used size, or nil when that is the size it has.
+        func sized(_ atomic: AtomicInline, style: ComputedStyle) -> AtomicInline? {
             var usedSize = resolveReplacedSize(
                 intrinsic: intrinsicSize(of: atomic.image, textWritingMode: textWritingMode),
-                style: run.style,
+                style: style,
                 containerWidth: containingInlineSize,
                 rootFontSize: rootFontSize,
+                containerHeight: containerHeight,
                 viewportHeight: viewportHeight,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                textWritingMode: textWritingMode
             )
             // An inline image taller than a full fragment must scale here, not
             // in PageWalker: line breaking, alignment, and line metrics all read
             // the used size, and a later shrink would leave them stale.
             if let limit = pictureBlockLimit(fragmentHeight: fragmentHeight, viewportHeight: viewportHeight,
                                              textWritingMode: textWritingMode), usedSize.height > limit {
-                let scale = limit / usedSize.height
-                usedSize = CGSize(width: max(1, usedSize.width * scale), height: limit)
+                usedSize = ObjectFit.fitted(usedSize, width: usedSize.width, height: limit,
+                                            keepsRatio: style.objectFit == .fill)
             }
-            let descent = textWritingMode == .horizontal ? 0 : usedSize.height / 2
-            guard usedSize != atomic.usedSize || descent != atomic.descent else { return run }
+            let descent = textWritingMode == .horizontal
+                ? baselineDescent(of: atomic.image, usedHeight: usedSize.height)
+                : usedSize.height / 2
+            guard usedSize != atomic.usedSize || descent != atomic.descent else { return nil }
+            return AtomicInline(
+                source: atomic.source,
+                image: atomic.image,
+                usedSize: usedSize,
+                nodeID: atomic.nodeID,
+                linkTarget: atomic.linkTarget,
+                descent: descent
+            )
+        }
+        return runs.map { run in
+            if var unit = run.ruby {
+                // A gaiji in a ruby's base or a reading is sized as any inline picture is,
+                // its em the reading's in a reading.
+                var changed = false
+                for index in unit.base.indices {
+                    if let atomic = unit.base[index].atomic, let used = sized(atomic, style: unit.base[index].style) {
+                        unit.base[index].atomic = used
+                        changed = true
+                    }
+                }
+                func resolve(_ annotation: inout RubyAnnotation) {
+                    for index in annotation.pieces.indices {
+                        if let atomic = annotation.pieces[index].atomic,
+                           let used = sized(atomic, style: annotation.pieces[index].style) {
+                            annotation.pieces[index].atomic = used
+                            changed = true
+                        }
+                    }
+                }
+                resolve(&unit.annotation)
+                for index in unit.inner.indices { resolve(&unit.inner[index].annotation) }
+                guard changed else { return run }
+                var resolved = run
+                resolved.ruby = unit
+                return resolved
+            }
+            guard let atomic = run.atomic, let used = sized(atomic, style: run.style) else { return run }
             var resolved = InlineRun(
                 text: run.text,
                 style: run.style,
@@ -892,14 +1152,7 @@ enum BlockLayout {
                 nodeID: run.nodeID,
                 linkTarget: run.linkTarget,
                 isHardBreak: run.isHardBreak,
-                atomic: AtomicInline(
-                    source: atomic.source,
-                    image: atomic.image,
-                    usedSize: usedSize,
-                    nodeID: atomic.nodeID,
-                    linkTarget: atomic.linkTarget,
-                    descent: descent
-                )
+                atomic: used
             )
             resolved.attributedSource = run.attributedSource
             resolved.inlineDecorations = run.inlineDecorations
@@ -910,6 +1163,22 @@ enum BlockLayout {
 }
 
 extension BlockLayout {
+    /// How far a horizontal inline picture laid out `usedHeight` tall reaches below the
+    /// baseline: the share of its height the image says is below it
+    /// (`withBaselineOffset(fromBottom:)`, what a host's formula picture carries), or
+    /// none, its bottom on the baseline (CSS 2.1 §10.8.1). A picture from a book has no
+    /// offset. AppKit images carry none.
+    @inline(never)
+    static func baselineDescent(of image: PlatformImage, usedHeight: CGFloat) -> CGFloat {
+        #if canImport(UIKit)
+        guard let offset = image.baselineOffsetFromBottom, image.size.height > 0 else { return 0 }
+        let share = min(max(offset / image.size.height, 0), 1)
+        return usedHeight * share
+        #else
+        return 0
+        #endif
+    }
+
     /// Boxes whose margins never collapse with their children's (CSS 2.1
     /// §8.3.1): floats, inline-blocks and table cells. The root is not among
     /// them here: the page walker reads its folded block-start margin as the
@@ -933,7 +1202,7 @@ extension BlockLayout {
     private static func layOutFlexItems(
         of box: BlockBox, writingMode: ReaderWritingMode, into cursorBlock: inout CGFloat,
         rootFontSize: CGFloat, textWritingMode: ReaderWritingMode?, sourceText: String,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?, cjkTypographyStyle: CJKTypographyStyle?,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?, cjkTypographyStyle: CJKTypographyStyle?,
         fragmentHeight: CGFloat?, viewportHeight: CGFloat?, viewportWidth: CGFloat?,
         viewport: BrowserViewportLayoutState?
     ) {
@@ -977,12 +1246,21 @@ extension BlockLayout {
     }
 }
 
-private extension CSSLength {
+extension CSSLength {
     /// A percentage height has no definite containing block in normal flow and
     /// behaves as auto (see the height resolution below).
-    var isAutoForMarginCollapsing: Bool {
+    fileprivate var isAutoForMarginCollapsing: Bool {
+        if case .auto = self { return true }
+        return containsPercentage
+    }
+
+    /// A percentage, alone or in `calc()`: on the block axis, against a containing block
+    /// whose height normal flow leaves indefinite, the property is auto (a limit none), as
+    /// WKWebView (iOS 27.2) leaves `width: calc(50% - 10px)` in vertical text.
+    var containsPercentage: Bool {
         switch self {
-        case .auto, .percent: return true
+        case .percent: return true
+        case .calc(let sum): return sum.percent != 0
         default: return false
         }
     }

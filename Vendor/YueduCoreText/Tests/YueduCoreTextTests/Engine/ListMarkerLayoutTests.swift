@@ -804,15 +804,18 @@ struct ListMarkerLayoutTests {
         }
     }
 
-    // MARK: - Not drawn yet
+    // MARK: - Inside markers
 
-    /// Inside markers take room on the line (design §4), which nothing reserves
-    /// yet. Admission sends such a chapter to the legacy engine
-    /// (`ListMarkerAdmissionTests`); laid out here regardless, none is drawn.
-    @Test func insideMarkersAreNotDrawnYet() async throws {
+    /// Inside markers take room on the line (design §4): each is generated text opening its
+    /// item's first line (`DegradedLayoutTests.anInsideMarkerOpensTheFirstLine`), a bullet a
+    /// character, so admission still reports the chapter (`ListMarkerAdmissionTests`). None
+    /// is an outside marker, hung before the item.
+    @Test func insideMarkersAreTextOnTheLine() async throws {
         let inside = try await Self.layout("<p>參考</p><ol><li>第一項。</li></ol><ul><li>圓點。</li></ul>",
                                            css: "ol, ul { list-style-position: inside }")
-        #expect(inside.markers.isEmpty && inside.bullets.isEmpty)
+        #expect(inside.bullets.isEmpty)
+        #expect(inside.texts.contains { $0.renderedTextOverride == "1. " && $0.sourceRange.length == 0 })
+        #expect(inside.texts.contains { $0.renderedTextOverride == "\u{2022} " && $0.sourceRange.length == 0 })
     }
 
     @Test func aCounterStyleWithNoDefinitionDrawsDecimalAndSaysSo() async throws {

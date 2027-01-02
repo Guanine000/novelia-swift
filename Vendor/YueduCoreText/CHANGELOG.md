@@ -2,6 +2,462 @@
 
 All notable changes to YueduCoreText are documented in this file.
 
+## [0.55.3] - 2026-12-25
+
+### Fixed
+
+- A justified line keeps each of its characters whole. Its gaps grew by a kern on a character's last UTF-16 unit, which split a character of several: 𠮷 (U+20BB7) and an emoji before a Han character drew as two missing glyphs, a variation selector or the last of a joined emoji as two more after its character, and the line ran past its end by their width. The kern goes on the whole character, in both writing modes; half-width ｶﾞ, one character of two glyphs, still takes it once. か゚ (U+304B U+309A) and ❤️ (U+2764 U+FE0F) had lost the kern, which left their line short.
+- A line that ends with such a character, set with letter spacing or in vertical writing, reaches its end: the character was split to be measured, and the line was left ragged.
+
+### Changed
+
+- Line and page breaks are unchanged. Where a justified line held a character of several units, its characters are placed anew.
+
+## [0.55.2] - 2026-12-24
+
+### Fixed
+
+- A floated first letter belongs to the paragraph it opens in `paragraphRanges`: a drop cap was a paragraph of its own, so selecting the paragraph left it out, and VoiceOver and a host that reads aloud by paragraph said the letter apart from its word. It is a float of one letter, with the punctuation about it, that the text beside it follows directly: a `::first-letter` or an element. Any other float is still a paragraph of its own. Layout and the source text are unchanged.
+
+## [0.55.1] - 2026-12-23
+
+### Fixed
+
+- A layout owner holds no thread between steps. The layout thread of a `BrowserPageLayoutOwner` or `BrowserViewportLayoutOwner` waited for the next step until the owner was released, so a host that keeps an owner for every chapter it has scrolled through kept a thread for each: 212 threads in a process with 200 chapters, now 10 to 17. Where the system has no thread left to give, a new chapter's layout never started. The thread now ends when the owner has no step left to run, and the next step starts another. Steps still run one at a time, in order, at their task's priority, on an 8 MB stack.
+
+### Changed
+
+- A step that starts a thread costs its caller about 0.01 ms more (Xcode 27.3, release build, iPhone 18 Pro simulator). Layout itself is unchanged.
+
+## [0.55.0] - 2026-12-22
+
+### Added
+
+- Author page breaks after a box: with `BrowserLayoutConfig.honorsPageBreaks`, the box that follows one with `break-after: page` (the values `break-before` takes, and `page-break-after`) starts a new page, as one with `break-before` does, its own block-start margin kept. A break after a box's last child is the box's too (CSS Fragmentation §3.1): its padding and border end on the page the child ends. A break after one box and before the next ends one page; one after a box nothing follows ends none. An empty box breaks (`<div style="page-break-after: always"></div>`), and a table breaks after its bottom caption.
+
+### Fixed
+
+- With `honorsPageBreaks`:
+  - A block-start margin that leaves what follows the break no room on the new page is dropped, as after an unforced break. Kept, it carried the content to the page after and left a page with nothing on it (a title lowered by a share of the page's width, on a page wider than tall).
+  - `centersSinglePage` leaves a chapter that a break divides at the page's top, as it does one longer than a page. It was centred as one page on each page its breaks made.
+  - A break before a box's first child is the box's too when an absolutely positioned box comes before that child.
+  - Not yet: a margin about as tall as the page still leaves a page with nothing on it when what it goes before is a float its box starts with, a paragraph whose own margin padding keeps from its box's, or a box outside the parent whose last boxes after the break are empty; a chapter that ends with a break and then an empty float inside a box with a background gets a page of that background.
+
+### Changed
+
+- Nothing is laid out differently with `honorsPageBreaks` off: of 41,523 page layouts of 13,841 test chapters, measured on 0.53.0 with this change, none changes. On, of the 16,011 page layouts of chapters whose markup or styles write a page break, 281 in 95 chapters change, and none gains a page a break left with nothing on it.
+
+## [0.54.0] - 2026-12-22
+
+### Added
+
+- `BrowserLayoutConfig.letterSpacesTextIndent` counts the host's `letterSpacing` in a `text-indent` of characters: each `em` or `rem` of a positive indent, the book's own or the host's, takes the spacing of one character with it, so an indent of two characters sits on the third character of the lines below. It is counted once, on the element that declares the indent, before the value inherits. An element with a `letter-spacing` of the author's, a hanging (negative) indent, and `px`, `pt` and percentage indents are laid out as written.
+
+### Changed
+
+- Nothing is laid out differently with `letterSpacesTextIndent` off, the default, or with a `letterSpacing` of 0.
+
+### Migration
+
+- A host that sums its spacing into its own indent (`calc(2em + 6px)`, 0.52.0) goes back to the plain `em` when it turns the option on, or the spacing counts twice.
+
+## [0.53.0] - 2026-12-22
+
+### Added
+
+- Author page breaks: with `BrowserLayoutConfig.honorsPageBreaks`, a box in the flow of the page with `break-before: page` (also `always`, `left`, `right`, `recto`, `verso`, or the CSS 2.1 `page-break-before: always`, `left`, `right`) starts a new page when content is on the page in progress. Its own block-start margin stays above it on the new page, and the margins before the break go with the page left (CSS Fragmentation §5.2); with paragraphs that have no margin of their own, its first line sits where the first line after a full page does.
+  - A break never ends a page with nothing on it: one before the chapter's first content, one right after another and one with nothing after it end no page, nor does an empty box's background. The page a break ends is not stretched by 底部對齊.
+  - The break is the box's own: a break before a box's first child is the box's too (CSS Fragmentation §3.1), so its background, borders and list marker go to the new page with the child; a box that starts its parent, both breaking, breaks once; the boxes the engine makes inside it (a paragraph split around a block or a 對話氣泡) do not break again; a table breaks with its caption.
+  - Only in the flow of the page: a box in a float, a positioned box, a flex container, a table or an inline-block, or beside a float taller than a page or inside a box's overflow, breaks no page. A box below such a float or overflow does.
+  - Paged layout only, horizontal and vertical; scroll layout ignores it. Off, the default, the property is read and lays out nothing.
+  - Not yet: `break-after`; a chapter `centersSinglePage` centres is centred as one page on each page its breaks make; a kept margin that leaves the box's first line no room on the new page carries the line to the page after; a positioned box after a break inside its containing block moves with the break.
+
+### Changed
+
+- Nothing is laid out differently with `honorsPageBreaks` off: of 41,523 page layouts of 13,841 test chapters, measured on 0.51.0 with this change, none changes (one chapter reports another of its missing pictures first, as it already varied). The computed style holds the new property out of line, as `caption-side`.
+
+## [0.52.0] - 2026-12-22
+
+### Added
+
+- `text-indent` lays out a `calc()` sum of lengths and percentages (`calc(2em + 6px)`), the terms `CSSLengthResolver.parseCalc` reads. Its `em` and `rem` terms resolve against the declaring element's font size before the value inherits, as a plain `em` indent does; a percentage term resolves against the line's width. A host that spaces every character by a letter spacing of its own (`BrowserLayoutConfig.letterSpacing`) indents N characters with `calc(Nem + N×spacing px)`, which keeps the first line on the grid of the lines below it. Before, any `calc()` in `text-indent` was reported as unsupported and indented nothing.
+
+### Changed
+
+- A `text-indent` without `calc()` is laid out exactly as in 0.51.0.
+
+## [0.51.0] - 2026-12-21
+
+### Fixed
+
+- A chapter whose markup nests deeply no longer overflows the stack of the thread that lays it out. Styling, the box tree and layout recurse once per level of nesting, and in a release build a level costs up to 33 KB of stack (an unclosed `<font>` per paragraph). The Swift concurrency threads layout ran on have 512 KB, so about a dozen such levels killed the process, and markup that never closes an element nests one level deeper per paragraph; the deepest chapter of the 36-book fidelity corpus nests 10.
+  - The parse bounds the tree at 64 levels below `<body>` (`HTMLNestingLimit`): a deeper subtree is rebuilt flat, in document order, each run of text and pictures in a copy of its element (tag and attributes). What is lost is inheritance between the levels past the limit.
+  - Layout runs on threads with an 8 MB stack (`LayoutStack`): `BrowserChapterDocument.parse(input:)` and `evaluate(_:configuration:writingMode:)`, and every step of `BrowserPageLayoutOwner` and `BrowserViewportLayoutOwner`, whose actors run on a layout thread of their own. A task that awaits them keeps its cancellation, its task-local values and its priority.
+
+### Added
+
+- `LayoutStack.run(_:_:)` and `perform(_:_:)` run work on a layout thread and hand the result back to the caller, for the synchronous entry points: `HTMLLayoutDocument(evaluation:)` with `prepareContinuous`, `BrowserContinuousLayout.makeDocument`, and a `BrowserViewportLayoutOwner`'s creation.
+
+### Changed
+
+- No chapter nested within the limit is laid out differently: of 41,523 page layouts of 13,841 test chapters, none changes (one chapter reports another of its missing pictures first, as it already varied), and the render fidelity measurement (36 books, 567 chapters) scores exactly as 0.50.1.
+- An owner's layout thread starts with its first step and ends when the owner is released; each `LayoutStack` call has a thread of its own for as long as it runs.
+
+### Migration
+
+- A host that calls the synchronous entry points from a Swift concurrency thread or the main thread moves those calls into `LayoutStack.run(_:_:)` or `perform(_:_:)`. Called outside them they still recurse on the caller's stack, which a chapter nested about a dozen levels deep overflows.
+
+## [0.50.1] - 2026-12-21
+
+### Fixed
+
+- An `id` on an element that holds no text before a block now resolves (`anchorOffsets`, `charOffset(forSpine:fragment:)`) to where the next content starts: a block whose content is all in child blocks (`<div class="chapter" id="…"><p>…</p></div>`, as Project Gutenberg marks its sections), an empty block, and an empty inline element (`<p><a id="…"></a></p><h2>…`). These ids were missing from the map, so a table of contents entry, link or note back-reference that named one went to the top of its chapter. An id with nothing after it in the chapter resolves to the end of the source text.
+- `BrowserScrollDocument.documentY(forCharOffset:)` for an offset past the chapter's last item, such as the end of the source text, is the last line's position instead of 0, the top of the chapter.
+
+### Changed
+
+- Nothing is laid out differently: the first fix adds entries to the anchor map and the second changes only the value `documentY(forCharOffset:)` returns.
+
+## [0.50.0] - 2026-12-20
+
+### Added
+
+- `CSSFrontendInput.userStylesheet` is the host's user stylesheet, the CSS user origin (CSS Cascade 4 §6.1): a reading app's own defaults for a document whose styling it leaves to the author. Its declarations come after the UA's and before the HTML presentational hints and every author rule, so whatever the document declares wins over them — a `*` rule, or a type selector against the host's class — and a value the author sets on an ancestor wins by inheritance only where the user sheet declares nothing on the element. It takes plain rules with normal declarations: a rule inside `@media`, a `::first-letter` rule and `!important` are left out, each reported through `onDiagnostic`, and so is a normal declaration of a property its rule also declares `!important`. It comes with a four-argument initializer; the three-argument one is kept. Its rules do not decide an element's `direction`, and admission does not scan them for CSS it cannot lay out.
+- Known limits of the user origin, for a host that puts more in it than layout defaults: an author's `display` other than `none` does not show again an element the user sheet hid, an author's `color: inherit` does not undo a user `color`, an author's `revert` goes back to the initial value rather than the user sheet's, and the box tree admission looks at has the user sheet's declarations in it (a user `list-style-position: inside` reports a list marker).
+
+### Changed
+
+- Without a user stylesheet nothing is laid out differently: of 41,523 page layouts of 13,841 test chapters, none changes (one chapter reports another of its missing pictures first, as it already varied), and the render fidelity measurement (36 books, 56 gap chapters) scores exactly as 0.49.0.
+
+## [0.49.0] - 2026-12-20
+
+### Added
+
+- `CJKTypography.compressPunctuation(in:range:by:style:vertical:)` shortens a line by the blank space around its full-width punctuation (CLREQ and JLREQ line adjustment): at most half an em a mark, keeping 0.08 em of each blank, and nothing a mark's style holds fixed, an adjacent pair already took, or a box the host sized, whose advance a kern does not shorten. When the marks cannot give the whole amount it changes nothing.
+
+### Changed
+
+- An inline picture the host adds (`BrowserAddedContent`) never starts a line alone: it stays on the line of the character before it, or of the atomic unit there — a picture of the book, a ruby, a 縦中横 cell — in horizontal and vertical text. A character of a word with no break inside it brings the whole word; a word that fills its line keeps it while the picture starts the next, and a word too long for any line breaks as it would without the picture. Pictures added one after another stay with the text before the first, and a line may still end between one picture's text and the next's.
+- When a horizontal line has no room for the picture and its character and the picture ends its paragraph's text, the line gives up blank space around its punctuation to keep them (`compressPunctuation`). Otherwise the character goes down with the picture, and the line it leaves is set as a paragraph's last line is, by `text-align-last`, never spread by `text-align: justify`. With a badge 1 em wide and a 0.15 em margin after each of 6,211 paragraphs of five web novels, 253 badges started a line alone in 0.48.0 and 8 do now, each after the `<br>` of an otherwise empty paragraph; of the 288 badges that needed room, 276 kept their line by giving up punctuation space in Simplified Chinese and 263 in Traditional, and the rest took their character down.
+- Without added pictures nothing is laid out differently: 41,523 page layouts of 13,841 test chapters are laid out as in 0.48.0; one chapter reports another of its missing pictures first, as it already varied.
+
+## [0.48.0] - 2026-12-20
+
+### Added
+
+- Paragraphs with inline pictures and ruby are offered to the paragraph segmenter (`BrowserLayoutConfig.paragraphSegmenter`), not only paragraphs of plain text. A picture or a ruby is a unit no piece edge cuts: it goes whole into the piece holding its character (a ruby's base), and a picture the host added, which has no character, goes with the character before it. An edge inside a ruby's base leaves the paragraph whole, and a hidden range over a picture or a ruby's base leaves it shown; both are reported through `onDiagnostic`. The offered range runs from the paragraph's first character of text to its last, and what lies beyond at either end — a picture, a ruby over nothing but a picture, a space a missing picture would drop — goes with the piece beside it, so whether a picture loads changes nothing the host is asked. A piece's text declarations restyle a ruby's base as any text; its reading takes the colour, family and weight and keeps its size against the base piece it stands over.
+- `DisplayTextItem.isCombinedUpright` says a text item is a 縦中横 cell: horizontal text standing upright in a vertical column.
+- `BrowserTextConversion.textRuns(under:)` gives the runs of text nodes a text conversion reads — joined across inline elements, split at every other element, a ruby's reading apart — so a host that rewrites a chapter's text itself reads it across the same context. The package's conversion uses the same function.
+
+### Changed
+
+- A 縦中横 cell is selected, highlighted and hit as one character of its column: its selection rects, hit testing and carets use the column's width, where they used the cell's glyphs, a short piece in the middle of the column. A scroll tile the column reaches holds the cell, and `DisplayList.hasSameContents` compares the column.
+- Without a segmenter or the host's text styling nothing is laid out differently: 41,523 page layouts of 13,841 test chapters are laid out as in 0.47.0; one chapter reports another of its missing pictures first, as it already varied.
+
+### Fixed
+
+- A box that shrinks to fit its content — a float, an inline-block, a table cell, a split paragraph's piece — measures a ruby in the host's text styling (`BrowserLayoutConfig.textTransform`), as its line shapes it. Measured in the book's own style, a base the styling made larger left the box too narrow, and its last character wrapped.
+
+## [0.47.0] - 2026-12-20
+
+### Added
+
+- A host can lay out text of its own with a chapter's units of text — a translation, say — without taking any character of the source text (`BrowserLayoutConfig.textSupplements`). Once the boxes are built and the paragraphs split, the engine offers the host the chapter's units (`BrowserTextUnit`): the text of each leaf block, cut at `<br>` and at the line feeds a box keeps (`pre`, `pre-wrap`, `pre-line`). A floated `::first-letter` belongs to the unit it starts, the blocks of an inline-block are units of their own, and so is each piece of a split paragraph. The host answers with a `BrowserTextSupplement` for each unit it adds text to, placed after the unit in a block of its own or in place of the unit's text. The source text, every offset, the paragraph ranges and the pronunciation hints stay the book's, so positions, bookmarks, highlights and speech do not move when the text is turned on or off.
+- Added text stands where its unit ends, set in the look of the unit's main text and inside the inline boxes the unit is in. Text added after a piece of a split paragraph is a block in the piece's box style, drawn with the decoration the host gives. Display text items say whether they are added text (`DisplayTextItem.isAddedContent`). A replaced unit keeps every character before its text, each with no width and drawn as nothing, so any place in the unit — a bookmark, a search hit, a scroll position — is on the page and the line the text starts on. A replaced list item keeps its inside number.
+- A place read off a line of added text is the last character of its unit, in the viewport's positions and in the whole scroll document, so a scroll position saved partway through the text comes back to the unit, not to the next one.
+- A page that shows nothing but added content is a reading position of its own (`BrowserPageGeometry.buildPageAddedStarts`), found by how far into the added content at its place it starts. A picture counts 1 and text counts its UTF-16 length. A page with added content at more than one place — two table cells' translations side by side — counts through the first.
+- VoiceOver's page text (`spokenText`) reads added text where it stands, after its unit, and says nothing of what the host hid: a replaced unit's text, and the quotation marks a bubble hides.
+- The units the host was offered are published: `textUnits` on the page facts, on the viewport facts and on the continuous layout. Without a supplier nothing is collected and the boxes stay as built.
+
+### Changed
+
+- A character a host hides is no longer limited to one per run: a hidden run of any length is shaped as boxes of no size, one per character.
+- Without a supplier nothing changes: 41,523 page layouts of 13,841 test chapters are laid out as in 0.46.1.
+
+## [0.46.1] - 2026-12-20
+
+### Fixed
+
+- The reader's paragraph spacing (`BrowserLayoutConfig.paragraphSpacing`) is a gap between paragraphs like the margin it joins: an unforced page break that falls in it discards the rest of it, so what comes next starts at the next page's top (CSS Fragmentation §5.2). Kept, it set the next page's first line the spacing lower, and once 0.46.0 moved a padded box to the next page with its first line, the box after it no longer fitted its first line under its top there and left a page holding only the two backgrounds. Only spacing right under a box's last line counts — not a height the box is stretched to — and only in the flow the cursor follows: a float, a positioned box, boxes beside others or beside a float, and the walk gathered over overflow keep their own breaking. A box whose background covers its spacing ends with the page its text ends on.
+- A box placed whole in the flow — a flex line, a table row, an inline-block's line — settles the margin before it at its top when it moves to the next page, so the line starts there with its leading, as WebKit pushes a line. Settled only at its first line, the margin was taken again from a line its row set lower than its top, and a flex line aligned to its end lifted its taller items above the page. A float moved to the next page leaves that margin to the flow's next content, as before.
+- An absolutely positioned box neither discards nor forgets the margin of the flow it stands in: the margin under the paragraph before it lifted its label off its place, or was kept across a break.
+- Of 41,523 page layouts of 13,841 test chapters, 2,702 change. In the shape with the app's paragraph spacing (13.6), 2,698: the page after a break in the spacing starts at its top, and what follows moves up with it; 78 chapters are a page shorter and none longer. In the two shapes without spacing, 4: a box set whole moving to the next page with its line's leading at the top. In vertical text the first column now meets the page's right edge, and in 5 chapters more of its ruby readings stand past that edge, in 6 fewer: the shapes without spacing already showed it, since a break does not count a reading that reaches past its column. One chapter reports another of its missing pictures first, as it already varied.
+
+## [0.46.0] - 2026-12-19
+
+### Added
+
+- A host can split a paragraph into pieces, and style and paint each piece itself (`BrowserLayoutConfig.paragraphSegmenter`). Once per layout the engine offers the host the chapter's paragraphs of plain text (`BrowserParagraph`), in horizontal text. Each paragraph the host answers for (`BrowserParagraphSegmentation`) is laid out as one anonymous block per piece (`BrowserParagraphPiece`). A piece takes the host's CSS declarations for its box and for its text, and shrinks to fit its text when asked. The source text and every offset into it stay as they were: a piece holds the very characters it covers. A character the host hides (`hiddenRanges`) keeps its offset, takes no room, draws nothing and grows no line. A split paragraph is still one paragraph to selection and speech (`paragraphRanges`). It keeps its own background across its pieces, and takes the reader's paragraph spacing once, below its last piece. Pieces that do not cover their paragraph in order, or that cut a character as the reader sees it, leave the paragraph whole, as does a second answer for the same paragraph; each case is reported through `onDiagnostic`. Vertical text offers nothing.
+- A piece's `decoration` (`BrowserHostDecoration`) comes out of layout on its box's fill (`DisplayFillItem.hostDecoration`), one per page slice, whether or not the box has a background. `DisplayList.draw(in:…hostDecoration:)` hands it to the host, which paints it over the box's background and under its text. Its `inkOutset` says how far the host's painting reaches past the box; a scroll document's tiles, its paint fragments and its height all take that reach in.
+
+### Fixed
+
+- A box goes to the next page with its first line. No break falls between a box's content edge and its first line (CSS Fragmentation §4.1), but a box whose first line did not fit under its top left that top on the page, a strip of background or border with nothing in it, while the line went on to the next. Such a box now goes to the next page whole when its top and first line fit a page, as WebKit moves it. It moves only from a page that already shows something (a page holding nothing keeps the box, and an inline picture in it still shrinks to the room left), and the page it leaves is not stretched by bottom justification. A table cell, a box out of the flow or inside one, an inline-block's content, a box beside others, text running past a box held shorter than it, and a first line pushed below a float keep their own breaking. Of 41,523 page layouts of 13,841 test chapters, 93 change, each a box's top no longer left behind and what moves after it; two gain a last page holding only the chapter's closing rule, as WebKit would set it.
+- A ruby's elements no longer overrun a test thread's stack in unoptimized builds. Each element of a reading used to cost 270 KB of stack, so an `<a><span>` in an `rt` went past 512 KB.
+
+## [0.45.0] - 2026-12-19
+
+### Changed
+
+- Layout lays out every chapter that has a body; admission's report is a diagnostic. What admission reports — a construct the engine sets with less than its CSS asks — is laid out by the closest rule the engine has, every character of the source drawn and in order, so a host need not hand the chapter to another renderer. `makeLayout` and `renderPages` no longer throw `BrowserLayoutFailure.unsupportedVerticalFeatures`, `.exceedsLayoutLimits`, `.unsupportedRuby` or `.unsupportedTextIndent`; the cases stay for source compatibility. A CSS frontend injected for evaluation that reports gaps still stops layout with `.unsupportedFrontendCapabilities`; the package's own frontend reports none. In particular:
+  - a table past the nesting limit (`TableSupport.maximumTableNesting`) or the grid budget is one block holding its cells and captions as blocks, in source order; its rows give way to what they hold and its columns show nothing, so it stands no deeper than the elements it is written with;
+  - a root (`body`) of a table role is a block, its content laid out as a block's;
+  - a positioned box the engine does not place stays where it stands in the flow;
+  - a ruby the engine does not set as ruby runs on the line: its base is the source text, an `rp` shows nothing and a reading follows its base in its own small type, holding no source text, whatever the reading's `display`;
+  - `text-indent` values outside the subset are laid out as no indent;
+  - in vertical text, what the vertical path does not set as WKWebView does (a box of the other writing mode, a vector picture) is laid out by that path all the same.
+- An inside list marker (`list-style-position: inside`) opens its item's first line as generated text: the counter and its suffix, or a bullet and a space. It was not drawn. White space that would lead the item's text is dropped after it as before an outside marker, so the source text is the same whatever the marker's position.
+- Admission judges a horizontal chapter's writing mode by what the cascade leaves: a vertical declaration that loses the cascade is no longer reported; a vertical element still is.
+- `margin` and `padding` take `calc()` on their left and right sides (two, three or four values), as the longhands do.
+
+### Fixed
+
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's ten test books of what admission reports, 130 chapters, all on this engine, where 41 were on the legacy renderer before: horizontal blocks in vertical text from 38.1 to 48.4, vertical blocks in horizontal text from 53.6 to 59.1 and their column length from 47.8 to 51.9 (the orthogonal flow itself is not done); positioned boxes from 87.0 to 88.2; grid and reversed flex from 74.2 to 81.9; math functions from 76.4 to 84.7; floats in floats, `text-indent` keywords and inside markers from 78.5 to 93.6; ruby outside the subset from 71.7 to 87.7; the rest of vertical text from 67.1 to 85.7 (the video chapter from 60.6 to 93.3); table limits and anonymous boxes from 58.6 to 87.1. Three chapters stay a little under the legacy renderer, the degraded constructs they test: a fixed box (1.5), a box positioned among a paragraph's lines (3.1) and `clamp()` (1.9). Across the app's corpus of 567 chapters only one changes, by 1.27 up, the `background` shorthand above; a census of 13,841 chapters at three page sizes keeps 41,522 of 41,523 layouts page for page, the other a page break 3.75 points lower beside the same background.
+- Content a table, row group or row holds that is not a part of it — text, an inline or a block, as a `display: table` box may hold — gets the anonymous cell and row CSS 2.1 §17.2.1 puts there, and rows, row groups, captions and columns outside a table get an anonymous table. Such content was dropped. A `colspan` of 0 is 1, as HTML says.
+- A picture given a table role is no table part, in a table or an inline-table: it keeps its picture and its place in the source. A ruby's `rt` or `rp` given a table role stays its reading, holding no source text. A no-break or ideographic space, or a line feed `pre-line` keeps, between table parts is content, not white space an anonymous table passes by.
+- A table in an `object`'s fallback content counts the tables around it and is laid out as blocks past the limit, as anywhere else.
+- A `video` with nothing to play — no source, or a host that plays no video — is an empty box of its `width` and `height`, 300 by 150 by default, in either writing mode, as WKWebView shows it. Its fallback content was laid out. The box holds one character of the source text, as a picture does.
+- A box pinned in a box the layout puts in the flow goes in the flow too, rather than out of it over what follows.
+- VoiceOver reads an inside list counter where its item starts, as an outside one; an inside bullet, a `q`'s marks and a ruby's reading laid out on the line say nothing.
+- A shorthand (`margin`, `padding`, `gap`, `border-spacing`, `flex`, `border-width`, `background`) keeps a function's arguments in one value; `margin: 0 calc(10% + 2px)` was split at its spaces, and `background: rgba(255, 255, 255, 0.8)` painted nothing.
+- A page of nothing but generated text (a list marker, a ruby's reading laid out as text, a `q`'s marks) starts where that text stands, not at the chapter's end, so the page after it does not start before it.
+
+## [0.44.0] - 2026-12-19
+
+### Added
+
+- Gaiji pictures in a ruby, as Japanese books draw characters no font has. An `img` in a ruby's base is set on the base's line at its used size, the reading over it, and keeps its one character of the source text as every picture does, so the ruby's range takes it in whether or not it loads; one in a reading is sized by the reading's font and has none, as WKWebView (iOS 27.2) sets them. In vertical text both stand upright. A reading a picture stands in for, or one whose picture did not load, is no pronunciation hint, and the scroll reader's estimate of a box not laid out yet counts a ruby's pictures. A MathML or SVG picture drawn by the host is not taken in a ruby. Such a chapter used to be turned away.
+- 縦中横 in a ruby's base and in its reading, in vertical text: each authored cell is one cell of its line, a reading's in the reading's font, and a base's cell takes one emphasis mark. A ruby element that combines is still turned away.
+- What follows a ruby's last `rt`, an `rtc` among it, runs on the line as base text with no reading, as WKWebView sets an `rtc`; an ideographic or no-break space there is a character of the source. An `rtc` before an `rt`, and an inner ruby with text after its reading, are still turned away.
+- Flex containers in vertical text, laid out on the transposed axes with the item rules of horizontal text: a row runs down the column and a column from right to left.
+- `flex-basis` along a column whose height is not its own, in either writing mode: it is the item's size, its content the least it takes. It was ignored there.
+- Absolutely positioned boxes in vertical text, judged and laid out on the transposed axes: `right` and `left` are across the page, `top` and `bottom` down it. A box pinned by one side shrinks to its text there too.
+- A box pinned by `bottom` (in vertical text by `left`) is placed once its containing block's height is known, in either writing mode, when it is the last box shown in its block. A box pinned by `top` and `bottom` with no height spans between them (in vertical text by `right` and `left`), and places its own boxes pinned by `bottom` against that height.
+
+### Changed
+
+- Admission turns away a wrapping flex column whose height is definite (in vertical text, its width), which layout sets on one line, in horizontal text too; a percentage, alone or in `calc()`, on either of a positioned box's `top` and `bottom`, where only a bare percentage on the side layout used was checked; and a box pinned by `bottom` alone that is not the last box shown in its block.
+- A positioned box with no width shrinks within what its containing block leaves after the side it is pinned by (CSS 2.1 §10.3.7), in horizontal text too; it could take the whole width.
+
+### Fixed
+
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's test book of ruby pictures goes from 75.9 on the legacy renderer to 96.4 on this engine; its vertical one, with 縦中横 in bases and readings, from 74.2 to 97.5; and its book of flex and positioned boxes in vertical text from 60.6 to 83.6 (chapter by chapter 44.5 to 71.2 and 76.8 to 95.9). A census of the app's corpus, 41,523 layouts of 13,841 chapters, is page for page the same as with 0.43.0, and turns no chapter away.
+
+## [0.43.0] - 2026-12-19
+
+### Added
+
+- Tables in vertical text. A table lays out on the transposed axes as a horizontal one does, as WKWebView (iOS 27.2) sets it: its rows run from right to left and each row's cells from top to bottom, their text in vertical lines; `border-spacing` takes its first length down the page and its second across it; `vertical-align` places a cell's content across the page (`top` at the right) and `text-align` down it; a caption sits on the right, or on the left with `caption-side: bottom`; a header group comes first and a footer group last; down the page a percentage size resolves and across it it is auto; a table longer than a page goes on to the next page by whole rows. Separated and collapsed borders, column and row spans, captions, column elements, a table in a cell and `display: table` all take this path. Such a chapter used to be turned away.
+
+### Changed
+
+- Layout turns away a table nested past the limit or over the grid budget (`HTMLLayoutError.unsupported([.table])`) even when the capability check is skipped, in either writing mode.
+- In vertical text, a block picture in a shrink-to-fit box (a float, an inline-block, a table cell) counts its height across the column when the box measures its content; it counted its width.
+- Admission turns away a table the box tree does not build: a `body` or root laid out as a table, a picture given a table role, and a caption with a `text-indent` the engine does not lay out. They were laid out with nothing in them.
+
+### Fixed
+
+- Viewport units in `border-spacing` resolve against the viewport; they counted as 0 before, in horizontal text too.
+- A captioned table's margins in viewport units resolve against the viewport, as the table's own do.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's test book of vertical tables goes from 28.0 on the legacy renderer to 79.3 on this engine (36.9 to 89.3, 27.5 to 57.4 and 19.6 to 91.2 by chapter). The second chapter draws as WebKit does; its score is held down by the scorer, which pairs text that moved only in runs of six characters or more, while that table's cells, read in a different order from WebKit's (a caption at the bottom, the footer group written first), hold three to five. All 13,841 chapters of the app's test library lay out page for page as with 0.42.0 in three page shapes.
+
+## [0.42.0] - 2026-12-19
+
+### Added
+
+- Vertical text takes sizes across the page, the block axis there: `width`, `min-width` and `max-width` as lengths, percentages, viewport units and sums of a percentage, on blocks and pictures. A `max-width` holds a block and its text runs on past it, under the next block, as WKWebView (iOS 27.2) sets it. A percentage across the page resolves against a block of a definite width for a picture (`max-width: 100%` in a block 200px wide is 200) and leaves the property auto otherwise (`img { max-width: 100% }` in a paragraph keeps the picture's own size), as in WKWebView. Such a chapter used to be turned away.
+- `max-height` on a block: the box is held at it and its content runs on past it. A percentage leaves it none, against a containing block whose height normal flow leaves indefinite.
+
+### Fixed
+
+- Viewport units resolve on the axis they name in vertical text: `height: 50vh` is half the page's height, where it was taken against its width or left unresolved.
+- `vw` and `vh` on a width, a minimum or maximum width, a side margin or a side padding resolve, while the box tree is built and while it is laid out alike; they were left unresolved (`width: 50vw` came out the container's whole width).
+- `max-width: none` lifts an earlier `max-width`; `max-height`, `min-height`, `min-width` and `max-width` ignore a value they cannot read, and the earlier one stands, where an unreadable `max-height` or `min-height` used to wipe it out. `inherit`, `initial` and `unset` are read.
+- Text that runs past a box held shorter than it, by a `height` or a `max-height`, stays in sight. What follows the box starts at its end, under that text, as WKWebView draws it; walked in order, it met a walker already on the page the text had run on to and was put above that page's top edge, out of sight (`div { height: 40px }` around three pages of text left the next paragraph 2,660 points above the last page). Pagination gathers that text and what it overlaps, from the box holding it until the walk has left the box and reached a step below the text's end, and places them from the top down, as beside a float taller than a page; a float, flex line or table row taller than a page met there is gathered whole with it. The document's extent takes such text in, so document positions across a vertical chapter whose last box is held short stay positive, and a lazily laid out chapter looking for a position goes on past a page that holds text from further on while gathered text before that position waits to be placed.
+- The reader's paragraph spacing under a box with a `max-height` it does not reach is a gap at a page break again, as without the limit.
+- The scroll reader's viewport session resolves the `html` element's viewport units as the paged layout does (`padding-left: 10vh` was 0 there).
+- A picture in an inline-block or a shrink-to-fit box counts its own lengths and viewport units, on the axes layout runs on, when the box is measured; a percentage of the container counts as auto there. `width: 50vw` on a 100 by 100 picture in vertical text made the box 100 long, and the picture was held to it.
+- Steps gathered beside a float or a side-by-side line are taken from the end of an array held in reverse instead of removed from its front.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's test book of sizes across the page in vertical text goes from 64.2 on the legacy renderer to 96.6 on this engine (60.1 to 94.2 and 68.3 to 98.9 by chapter); its vertical book of user-agent rules, which an `hr` with `width="50%"` used to keep on the legacy renderer, from 49.4 to 99.1; and its book of block limits and viewport units from 90.8 to 99.8. All 13,841 chapters of the app's test library lay out page for page as with 0.41.0 in three page shapes, text and pictures at the same places, except that on two table-of-contents pages in the reader's own spacing a float's text and the text beside it, in a box held shorter than them, come in top-down order.
+
+## [0.41.0] - 2026-12-19
+
+### Added
+
+- `text-orientation`, and its `-webkit-` and `-epub-` spellings, in vertical text: `upright` stands every character of a run, Latin letters and digits one em each; `sideways` lays every character on its side, ideographs too, centred on the column. Ruby text and the length an inline-block is measured at follow it. The prefixed spellings also take the earlier draft's `sideways-right`, as `sideways`, and `vertical-right`, as `mixed`, which `text-orientation` itself drops, as WKWebView (iOS 27.2) reads them. Inherited. A vertical chapter that declares one is no longer turned away.
+- A vertical chapter takes `video` and `audio` with controls: the audio bar stands at 250 by 31, centred on its column, as WKWebView sets it; the video's card is the block it is in horizontal writing. A video with nothing to play still keeps a vertical chapter away.
+
+### Changed
+
+- `text-combine-upright` and its spellings drop a value they do not know, and the value before it stands (`all` then `digits 5` combines, as in WKWebView); a spelling the cascade does not read, such as `-moz-text-combine-upright`, is ignored. Either used to turn a vertical chapter away. `TextCombineUpright.parse` still returns `.unsupported` for such a value, for callers that read it themselves.
+- A declaration block drops a `text-combine-upright` or `text-orientation` value its property does not take as it is read, as it drops a `text-indent` it cannot take, so an earlier declaration in the same block stands.
+
+### Fixed
+
+- An embedding element inside a ruby is judged by admission as layout meets it: a `video`, `audio`, `iframe`, `embed` or `canvas`, and an `object` of a picture type or with no fallback, are pictures a ruby does not hold, after its last annotation too; an `object` that shows its fallback is that fallback, laid out as the base's text. Admission took a chapter with such a picture in a ruby and layout then refused it.
+- A combining mark that starts a run of another `text-orientation` than its base's is turned with its base.
+- `revert` and `revert-layer` on `text-combine-upright` and `text-orientation` take the parent's value, as `unset` does.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's test book of vertical declarations goes from 62.1 on the legacy renderer to 88.5 on this engine, one chapter each for `text-orientation` (79.0 to 99.4), `text-combine-upright` (74.7 to 99.6), and audio and video (32.5 to 66.3; the book packs no media files). All 13,841 chapters of the app's test library lay out page for page as with 0.40.0 in three page shapes.
+
+## [0.40.0] - 2026-12-18
+
+### Added
+
+- `audio`, `iframe`, `object`, `embed` and `canvas` are laid out as WKWebView lays them out with content scripts off (iOS 27.2), none of them showing its children except an `object` that loads nothing:
+  - an `audio` with controls is WebKit's 250 by 31 control bar (a gray bar with a play button, the times, and an empty track with its knob), with a source or without;
+  - an `iframe` is a box with html.css's 2px inset border in the text colour (`frameborder="0"` or `"no"` takes it off), its content 300 by 150 unless `width`, `height` or CSS size it; the border is added to the size it is given, and not again under `box-sizing: border-box`;
+  - an `object` or `embed` of a picture type (its `type`, or without one its address's extension) is that picture; any other `object` shows its fallback content, as does one whose picture is missing, and with none is an empty box, as is any other `embed`;
+  - a `canvas` is an empty box; an empty box is 300 by 150 unless sized, each dimension taken on its own.
+- `BrowserLayoutConfig.supportedMediaKinds` (default `[.video]`) says what the host plays when the reader taps a card (`EPUBMediaAttachment`). An `audio` with a source becomes a `.audio` card, an `iframe` whose `src` is a video file a `.video` card and one whose `src` is an `http`, `https` or `data:text/html` page a `.webPage` card (`EPUBMediaKind.webPage`; a frame a pixel or less across is a tracker, an empty box, and one with `srcdoc` loads nothing); a `video` with a source is a `.video` card as before. A chapter with a card of a kind the host does not list is turned away (`scriptedInteractive`), read from the tree layout meets: a hidden element, or one inside an element that stands in for its children, asks nothing.
+- `MediaPlaceholderRenderer.audioImage()`, `webPageImage(size:title:address:)`, `emptyImage(size:)` and `frameSize` draw those cards and boxes.
+- `HTMLResourceReferences.imageSources(in:includingFallbackPictures:)` lists the pictures `object` and `embed` show; a document that lays out validates without an `object`'s picture, which then shows its fallback.
+
+### Changed
+
+- A block formula the host draws (`<math display="block">`, or one CSS makes a block) is as wide as its line with its picture centred, scaled down only when wider than the line; an svg the host draws without `width` and `height` attributes is as wide as its line, its height in the picture's proportions. Horizontal writing only, and only where the author's CSS sets no size.
+- An `inset` or `outset` border in a colour too dark to darken (at or below rgb(32,32,32)) is lightened once for its dark sides and twice for its light sides, as WebKit paints it: black is 84 and 168, an `iframe`'s default border included. It was left as it was on the dark sides and lightened once on the light ones.
+- A book's `width` and `height` on these elements are kept finite and within 20,000 points, and a placeholder is drawn within 4 million pixels.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 6, reference extractor 5): the app's test book of embedded content, one chapter each for audio bars, a frame holding a video, frames holding a page and a tracker, objects and embeds, and a canvas, goes from 46.2 on the legacy renderer to 99.9 (the chapters from 19.1–65.4 to 99.8–100.0). The 567 chapters of the 36-book corpus lay out and paint as with 0.39.0, every page alike.
+- With `supportedMediaKinds` and `supportedExternalEmbeds` at their defaults, all 13,841 chapters of the app's test library lay out page for page as with 0.39.0 in three page shapes (measured before the border colour and audio bar changes, which paint and lay out nothing else); one chapter fails on a missing picture both times.
+
+## [0.39.0] - 2026-12-18
+
+### Added
+
+- Formulas and vector pictures the host draws. A host that can draw MathML or vector SVG into pictures lists the kinds in `BrowserLayoutConfig.supportedExternalEmbeds` (`BrowserExternalEmbedKind`: `mathML`, `vectorSVG`); admission then takes chapters with them, a prefixed `<m:math>` included. `BrowserChapterEvaluation.externalRenderRequests` lists each displayed element to draw (`BrowserExternalRenderRequest`): a key, its markup as written, its font size and text colour (and whether the colour is the theme's, so a theme change redraws only what uses it), block or inline, its alternative text (`alttext` or `aria-label` for a formula, `aria-label` or `<title>` for an svg, none when it or an ancestor is hidden from assistive technology) and its `width` and `height` attributes. The same formula drawn and read the same way has one key, so a host draws it once. An element displayed as a table part has no picture to stand for it: its chapter is turned away. Layout takes each element as the picture the image loader returns for its key, at the picture's size: one U+FFFC in the source text whether the host drew it or not, nothing drawn without a picture, and the collapsible space after it kept either way, so no offset after it moves. Admission judges the tree layout builds, with each element as its picture: a vector svg in a vertical chapter is accepted, and a formula inside a ruby base is turned away.
+- An inline picture that carries a baseline offset (UIKit `withBaselineOffset(fromBottom:)`) keeps that share of its height below the line's baseline, at the size it is laid out at, as a formula's depth below its baseline. Horizontal writing only.
+- `DisplayList.spokenText(pageText:pageRange:paragraphRanges:alternatives:)` reads the text a host names for a picture's source in place of its U+FFFC, so a formula is read aloud by its alternative text.
+- `<math display="block">` is a block (mathml.css), a default the author's CSS overrides.
+
+### Changed
+
+- A prefixed `<m:math>` is MathML to admission, as `<math>` is: without `.mathML` in `supportedExternalEmbeds` it keeps the chapter off the engine, where its text was laid out before.
+- `::first-letter` stops at a formula or a vector svg the host draws, as at a picture, instead of cutting into it, and stops at the first atomic box at any depth, not only at one among its own children.
+- `HTMLLayoutDocument` made without an evaluation judges admission with its own configuration (its supported embeds, media and fonts), as one made from an evaluation does.
+- With `supportedExternalEmbeds` empty, as by default, 13,841 chapters of the app's test library lay out page for page as with 0.38.0 in three page shapes (41,523 layouts).
+
+## [0.38.0] - 2026-12-18
+
+### Added
+
+- `direction` and the HTML `dir` attribute (`rtl`, `ltr`; `auto` keeps the inherited direction) make a block's lines right to left in horizontal writing. Its text is laid out in that base direction, so a line that starts with Latin letters or digits still reads from the right, and its runs follow one another from the right; a line too long for its box keeps its right edge and overflows past the left. `start`, a justified paragraph's last line and lines with no `text-align` sit at the right; `end` is inherited as the keyword and each element takes its own end; `text-indent` is taken at the right; the spaces a line ends with take no room, so its text meets the right edge. An element's direction is decided before its declarations apply, so logical sides follow it wherever `direction` is declared: the UA list indent and `dd` margin, author `margin-inline-*`, `padding-inline-*` and `border-inline-*`, and an inline box's start and end edges, whose background leaves its margins bare. A list item's marker sits past its right edge and reads from the right (`1.` puts its period towards the text), and a narrower block sits at the right of a right-to-left containing block; an absolutely positioned box keeps its offsets. A vertical chapter ignores `direction` and `dir`. Runs of a mixed-direction phrase are not reordered across one another, an inline box with a direction of its own opens no embedding, so its start and end edges follow its paragraph's direction as its text does, and tables keep their column order.
+
+### Fixed
+
+- A forced break (`<br>`, a preserved line feed) always ends its line (CSS Text 3 §5.1). Core Text's line breaker ran past one at the end of a language-tagged run followed by a run with no language, such as a picture's: two `<br/>` before a picture in a `lang="he"` document made one line, and everything after moved up a line.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 4): a Hebrew book's copyright page, right to left by `dir` alone, goes from 38.2 to 99.5, and its ten other chapters, already right-aligned by their CSS, rise by 0.2–1.2. The app's test book of the `dir` attribute goes from 67.5 and 80.8 to 92.2 and 96.4, and its test book of a break before a picture from 86.2 to 95.1. The other 556 chapters of the 36-book corpus score as before.
+
+## [0.37.0] - 2026-12-18
+
+### Added
+
+- A picture's percentage height and percentage `max-height`, alone or in `calc()`, resolve against its containing block's height when that height is a length (CSS 2.1 §10.5), as a cover page's `img { height: 100% }` inside a `98vh` block has it; an anonymous block that text beside the picture makes is passed over. Elsewhere they stay auto, as before, and the result is clamped as every length is.
+- `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) paints a picture inside its box, centred (CSS Images 3 §5.5; no `object-position`), in paged and scroll layout alike: `DisplayImageItem.tiling` carries the picture's tile and its box as the clip. A page fit keeps a fitted picture's box width and clamps only its height. Horizontal writing only: a vertical chapter's pictures fill their boxes.
+
+### Changed
+
+- A height from CSS stays when `max-width` or the container's width clamps a picture's width, and a specified width stays when `max-height` clamps its height (CSS 2.1 §10.4): the picture fills its box as `object-fit` says, stretched by default, as WebKit draws it. With only a height kept, its maximum applies first and the width follows from it. A height from an HTML attribute still scales with a clamped width, as the reader's `img { height: auto }` has it, and every height in vertical writing does. A block picture's box is as tall as the picture its clamps leave.
+
+### Fixed
+
+- Scroll mode (`BrowserViewportSession`, which `BrowserViewportLayoutOwner` runs) resolves heights and widths in `vh` and `vw` against its column, as a page resolves them against itself. They fell back to auto there, so a cover's `98vh` box kept its picture's ratio in scroll mode.
+- A block's `min-height` in `vh` or `vw` resolves as its `height` does, on a page and in scroll mode; it was ignored. Horizontal writing only: a vertical chapter lays out transposed, and its viewport units in a minimum stay unresolved.
+- Scroll mode estimates a picture's line it has not laid out yet at the picture's height, pictures side by side counting once, so a first window inside a tall picture's box draws the picture instead of nothing.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 4): in the app's test book of picture heights, a publisher's cover page and title page go from 70.5 to 100.0, the five `object-fit` values from 79.8 to 96.7 and kept heights from 91.9 to 97.3. In the app's 36-book corpus, the five cover pages written this way go from 58.9–77.1 to 99.7–100.0; the other 562 chapters score as before, and every chapter stays on the engine.
+
+## [0.36.0] - 2026-12-18
+
+### Added
+
+- A table in a cell is laid out in it: a cell holds block flow of its own, so a table, or a cell standing alone, inside it starts a table of its own (an anonymous one around the stray cell). A table's width is decided where it is laid out, against its containing block's real width, so an auto or percentage table in a padded block or a narrow cell fits it; a table in a cell measures as its columns' preferred width. A table goes at most one table deep: a third table inside keeps the chapter off the engine (`TableSupport.maximumTableNesting`), which bounds the stack and the re-layout nested cells take.
+- An inline-table holding rows, row groups, columns or captions of its own is laid out as a table and placed on its line as one box, on its first row's baseline (CSS 2.1 §10.8.1; WebKit `RenderTableSection::firstLineBaseline`). Cells standing alone in it get their row. Around plain content it stays an inline-block.
+- Cells aligned on the baseline, as cells of rows made with `display` are and `super` and `sub` cells, put their first line's baseline on the row's, the row tall enough for the deepest of them below it (CSS 2.1 §17.5.3). They were centred. A cell whose content starts with a table takes that table's first row's baseline. In scroll mode such a cell is laid out whole, so its row's height does not depend on which of its lines are in view.
+
+### Fixed
+
+- `valign` on `thead`, `tbody`, `tfoot`, `tr`, `td` and `th` aligns its cells (HTML §15.3.8). Rows and cells inherit `vertical-align` from their parent, as WebKit's html.css makes them: a row group's middle, or a row's own value, reaches its cells. A row written straight in a table, as XHTML leaves it with no `tbody`, is middle-aligned (`table > tr`).
+- An anonymous box no longer inherits the inline-table flag, which made an inline-table's anonymous row another inline-table.
+- An unoptimized build takes about 130 KB less stack on the deepest path of a paragraph: trimming a line's spaces no longer copies its runs at every read (measured on CI's Xcode 16.4; 39 KB to 4 KB a trim on Xcode 27). Content nested as deep as the engine takes keeps within a 512 KB thread.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 4): in the app's test book of table structures, a table in a cell goes from 26.8 to 100.0 and an inline-table with rows of its own from 48.9 to 98.2, both laid out by the app's legacy engine before. One chapter of the app's 36-book corpus gains 0.1, the other 566 score as before, and every chapter stays on the engine.
+
+## [0.35.0] - 2026-12-17
+
+### Added
+
+- Captions (`<caption>`, `display: table-caption`) are laid out above or below their table by `caption-side`, at the table's width, inside an anonymous wrapper that takes the table's margins; the table box keeps its border, padding and background. A table is at least as wide as its captions' longest unbreakable piece, the extra going to its content-sized columns by their content (WebKit `RenderTable::computePreferredLogicalWidths`). `caption-side` is inherited.
+- Column elements (`<col>`, `<colgroup>`, `display: table-column` and `table-column-group`): `span` counts columns, a `width` sizes its column's cells, never narrower than a word they cannot break, and a column's and its group's backgrounds paint under its cells.
+- Cells spanning rows (`rowspan`). A span ends with its row group; `rowspan="0"` is 1, as WebKit takes it. A cell taller than its rows makes the last of them taller (webkit.org/b/52185); cells are aligned once in their rows' final height. A row whose only cell spans has no height of its own. Rows tied by a span page as one band: moved whole when they fit a page, walked side by side when taller. A spanning cell shows its first row's background; collapsed borders find a spanning cell's neighbours by the rows it covers.
+
+### Changed
+
+- A table's text is built in the order its parts are drawn: top captions, header groups, bodies and bare rows, footer groups, bottom captions. A footer group or bottom caption written first had its text on the table's last page ahead of every page before it.
+- A page starts at its first source at or after where the page before it starts, in `BrowserPageGeometry.buildPageRanges` and in a session alike: a spanning cell aligned to the bottom of a band crossing a page break draws its earlier text on the later page. A page holding only such text starts where the page before does.
+- colspan is 1 to 1000, as HTML and WebKit cap it. A table whose cells cover more than a million row slots together, or reach more than a hundred thousand columns, keeps the chapter off the engine (`TableSupport.maximumCoveredRowSlots`, `maximumColumns`).
+
+### Fixed
+
+- Row and row-group backgrounds paint under each cell, as WebKit paints them (`RenderTableSection::paintCell`): the spacing between cells shows only the table's background, and a later row's background no longer covers a cell spanning into it.
+- An auto-width table with a percentage column is as wide as WebKit makes it: the column holding its content is its share, and the other columns fit in what the percentages leave.
+- A cell's own width in an earlier row no longer keeps a later row's content out of its column's width. A cell's height under `box-sizing: border-box` is its border box. A table's `max-width` and `min-width` are applied before its captions take its width.
+- Measured against WKWebView iOS 27.2 (the app's fidelity scorer 4, which pairs text drawn in another order than the reference's): chapter 43 of 洪武大帝 goes from 67.2 to 88.4 and Georgia from 97.7 to 98.5, two other chapters of the app's 36-book corpus gain less than 0.1, no chapter scores lower, and all 567 stay on the engine. Test books: S025's columns go from 71.3 to 100.0, its captions from 24.7 to 99.9, its row spans from 35.1 to 99.9 and its collapsed and striped row spans from 36.1 to 94.5, and S006's table from 36.6 to 85.9, all but the columns laid out by the app's own paginator before. In the corpus laid out as three page shapes (41,523 layouts), the release against 0.34.0 leaves 41,503 unchanged, moves content within the same pages in 17 and a page start in one (洪武大帝 chapter 43); no page count changes, and two layouts keep their missing-picture failure under another picture's name.
+
+## [0.34.0] - 2026-12-16
+
+### Added
+
+- `BrowserLayoutConfig.textConversion` (`BrowserTextConversion`): rewrites a chapter's text before layout, as a reader's 繁簡轉換 does. The conversion gets the body's text in one call: each paragraph, forced line or other block apart, with a line feed between them, and the text across inline elements joined, so a conversion reading context sees `复<b>制</b>` as one word; a ruby annotation reads alone and leaves its base text joined. The result is cut back into the text nodes. Every character must keep its UTF-16 width and every space its place, since positions, anchors and highlights are offsets into the text as written: a result that does not lays the chapter out as written and is reported through `onDiagnostic`. Footnotes shown in place are converted with the text. The conversion's `identifier` is one of the cascade inputs, so `BrowserChapterEvaluation.accepts(_:)` refuses a configuration with another conversion or none.
+
+### Fixed
+
+- An inline box's horizontal margins take room on its line (CSS 2.1 §10.3.1) and paint nothing. They were ignored: verse set as `<span class="num">1.1</span><span class="lin">…</span>` with `margin-left: 2em` and `5em` started every line at the left edge. Negative margins count as zero, as before.
+- Collapsible spaces beside an inline box's edges at a line's ends are removed (CSS Text 3 §4.1.2), as WKWebView iOS 27.2 removes them: spaces after a box that opens a line, and spaces before a box's end at a line's end, the box's margin, padding and border staying with its text. A chapter title set as `<br/> <span class="img0"> <img/> </span>` with a margin on `.img0` kept the space before the picture on a line of its own, which stayed on the page before while the picture moved to the next; a centred `<span style="padding-right: 20px">centred </span>` sat half a space off centre with the space inside its padding.
+- An inline box's padding and border are measured as the room they take where a box shrinks to fit its content (a float, an inline-block, a first-letter float) and in a flex item's min-content width, where the edge was measured as U+FFFC's glyph.
+- An inline box's edge inside a word opens no line break, so `foo<span style="padding-left: 4px">bar</span>` no longer wraps between foo and bar; an edge inside text that does not wrap opens none either. Whitespace, CJK text, a dash, a picture or an inline-block beside the edge keep their break.
+- A picture counts with the text beside it in a shrink-to-fit width: `aa<img/>bb` in a float was as wide as its widest piece, and a box's margin around the picture was left out.
+- Measured against WKWebView iOS 27.2, Mahabharata goes from 78.8 to 99.0 and test book S002 from 61.4 to 81.9 (its text breaks where WebKit's does not: the reference sets this English text in PingFang SC, the engine in the system font); the other 35 books of the app's corpus score as before, one chapter of one 0.1 lower. In the corpus laid out as three page shapes (13,841 chapters, 41,523 layouts), the release against 0.33.0 leaves 34,680 layouts unchanged and moves content within the same pages in 3,087. Mahabharata's 3,744 others each gain pages, every one holding content: its verse lines are indented now and wrap again. Twelve of Harry Potter's lose a page, and 35 pieces of text it drew outside the page under 0.33.0 are inside it.
+
+## [0.33.0] - 2026-12-16
+
+### Added
+
+- An element's own `background-image` is drawn. Only the page's (html/body) was; every other element's image was dropped. A block's or an inline box's image is positioned in its padding box, sized and repeated as authored, and clipped to its border box and corner radius, over its background colour and under its border. A block that a page break slices keeps one image, cut at the break; an inline box that wraps starts it again on each line. In a continuous chapter a `fixed` image is placed against the element's own box, as `scroll` places it: the display list is made before there is a screen to fix it to. The bitmap comes from the image loader; a source the loader does not return leaves the element its colour.
+- `BrowserChapterEvaluation.backgroundImageSources`: every background image source a chapter's displayed elements name, the `html` element's included, in document order, so a host loads them before making the session.
+- `BackgroundTiling.forEachTile(in:_:)` walks the tiles without collecting them, and `BackgroundTiling.maximumTileCount` (1,048,576) is the most one layer draws.
+
+### Changed
+
+- `BackgroundTiling.tiles(in:)` returns no tiles when more than `maximumTileCount` would show: a vanishingly small `background-size` asked for more than an `Int` counts. A 4pt texture over a phone page is about twenty thousand.
+- A resolved CSS length is clamped to WebKit's longest, 33,554,431px, as a browser clamps it. `height: 1e24px` overflowed the page index of the content after it.
+
+### Fixed
+
+- A page break discards the previous box's block-end margin as well as the next box's block-start margin (CSS Fragmentation §4.2). Only the block-start margin was discarded, so a page after a break began with the gap the previous box left under itself: a paragraph styled `margin: 0 0 1em`, or Yesteryear's `hr.transition` once it drew its image. The margins discarded are those between the page top and the first border, padding or box reaching onto the page: the next box's padding stays, and a box of fixed height keeps its last child's margin inside it. The reader's paragraph spacing under a paragraph, and at the bottom of a box that ends with that paragraph (a blockquote around a letter's last line), is a gap like the margin it joins. In the app's corpus, laid out as three page shapes (13,841 chapters, 41,523 layouts), the release against 0.32.0 leaves 32,362 layouts unchanged, moves content within the same number of pages in 8,965 (in 2,609 a page starts elsewhere), and takes a page from 179. Sixteen gain a page, each because something the page before slices onto this one — a box's bottom padding or background, the rest of a picture — keeps the margin after it: a margin is cut at a break only where it crosses the break, as WebKit cuts it.
+- Content that margins carry past the page in progress starts the next page. The margin went on being counted from the page the content would have reached, so a margin taller than a page left a page that held nothing.
+- A page session delivers every page. When one step carried the walk over several pages (a box of fixed height with nothing in it, taller than a page), the session returned the first and skipped the rest; `PageFragmentation`'s batch result had them.
+- An absolutely positioned box with a background that ends below the page no longer carries the page cursor past the text after it, which was drawn above the next page.
+- A float moved to the next page keeps its picture. The picture landed a rounding error above that page's top (2099.99999 on 700pt pages), was counted on the page before, found no room left there and shrank to a point, and the text beside it was drawn above the page by the picture's height. A step within 0.001pt of a page's top now lands on that page. Six layouts in the corpus drew text outside the page this way under 0.32.0; none do.
+
+## [0.32.0] - 2026-12-14
+
+### Added
+
+- The helpers that bridge UIKit and AppKit are public, so an app draws through the same ones as the package: `PlatformFont.resolving(_:size:)`, `PlatformColor.platformRGBA()`, `PlatformFontDescriptor.platformPostscriptName` and `withSymbolicTraitsIfAvailable(_:)`, `PlatformRectCorner`, and `PlatformGraphics.withCurrentContext(_:_:)`, `image(size:scale:opaque:draw:)` and `image(_:scale:)`. On macOS also UIKit's names for AppKit's: `NSEdgeInsets.zero`, `NSBezierPath(roundedRect:cornerRadius:)`, `NSBezierPath(roundedRect:byRoundingCorners:cornerRadii:)`, `NSBezierPath.addLine(to:)`, the `traitBold` and `traitItalic` symbolic traits, and the `type` and `selector` feature keys. On iOS each helper is the UIKit call itself.
+- `PlatformGraphics.image(_:scale:)` keeps an image's orientation and rescales one backed by Core Image too. On macOS, `image(size:scale:opaque:draw:)` with no scale draws at 2 pixels per point: pass the window's.
+
+## [0.31.0] - 2026-12-14
+
+### Added
+
+- macOS 14 support: both products build for macOS with AppKit. Drawing, pagination and geometry are the same code as on iOS.
+
+### Changed
+
+- The public API spells UIKit types through aliases from `YueduCoreTextTypography`: `PlatformColor`, `PlatformFont`, `PlatformFontDescriptor`, `PlatformImage`, `PlatformBezierPath` and `PlatformEdgeInsets`. On iOS they are `UIColor`, `UIFont`, `UIFontDescriptor`, `UIImage`, `UIBezierPath` and `UIEdgeInsets`, so iOS code compiles and behaves as before; on macOS they are the AppKit types.
+
+### Migration
+
+- None on iOS. A file that names one of the aliases imports `YueduCoreTextTypography`.
+
 ## [0.30.1] - 2026-11-23
 
 ### Fixed

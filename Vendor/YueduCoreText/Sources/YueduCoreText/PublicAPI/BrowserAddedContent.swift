@@ -6,7 +6,15 @@ import Foundation
 /// The client writes them into the chapter's HTML as `<img>` elements carrying
 /// `attributeName` (its value is not read), inline or `display: block`, inside an `<a href>`
 /// when a tap should reach the client. The engine lays them out and draws them as any picture,
-/// and gives them no character of the chapter's source text: the source text, every offset in
+/// except that an inline one never starts a line alone: it stays on the line of the character
+/// before it (or of the atomic unit there, a picture of the book, ruby, a 縦中横 cell). When a
+/// horizontal line has no room for both and the picture ends its paragraph's text, the line
+/// gives up blank space around its punctuation to keep them
+/// (`CJKTypography.compressPunctuation`); otherwise that character goes down with the picture,
+/// and the line it leaves is set as a paragraph's last line, never spread by `text-align:
+/// justify`.
+///
+/// The engine gives them no character of the chapter's source text: the source text, every offset in
 /// it, `pictureOffsets` and the paragraph ranges are exactly what they are without them. A
 /// reading position, a bookmark or a highlight made with the pictures there means the same
 /// place once they are gone, and the other way round.

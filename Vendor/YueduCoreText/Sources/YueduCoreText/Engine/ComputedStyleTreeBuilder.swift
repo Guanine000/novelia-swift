@@ -1,6 +1,10 @@
 import Foundation
 import SwiftSoup
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// One node of the computed-style tree. DOM identity is a copied value snapshot;
@@ -75,14 +79,86 @@ enum StyleTreeChild {
 /// Reader-provided configuration that feeds computed styles: the root font size
 /// (rem base), the fallback text/background colors, and the config font family
 /// list. Layout stages read `renderWidth`/`renderHeight`/`contentInsets`.
+/// A rewrite of a chapter's text before layout: the reader's 繁簡轉換.
+///
+/// `convert` gets the body's text in one call: the text of each paragraph, forced line or
+/// other block, joined across inline elements so a conversion reads context (`复<b>制</b>`
+/// is one word), with a line feed between one and the next; a ruby annotation is one of
+/// its own and leaves its base text joined. The result is cut back into the text nodes.
+/// Every character must keep its UTF-16 width: reading positions, anchors and highlights
+/// are offsets into the text as written. A result of another length lays the chapter out
+/// as written and reports it through `BrowserLayoutConfig.onDiagnostic`.
+public struct BrowserTextConversion {
+    /// Names what `convert` does. A chapter evaluated under one conversion is reused only
+    /// for a configuration with a conversion of the same identifier
+    /// (`BrowserChapterEvaluation.accepts(_:)`): the closure itself cannot be compared.
+    public var identifier: String
+    public var convert: (String) -> String
+
+    public init(identifier: String, convert: @escaping (String) -> String) {
+        self.identifier = identifier
+        self.convert = convert
+    }
+
+    /// The text nodes under `root` that `convert` reads as one, in document order: each run
+    /// is a paragraph's, a forced line's or another block's text, joined across the inline
+    /// elements in it, and `convert` gets the runs joined with a line feed between one and
+    /// the next. Elements are told apart by tag, not by computed display (the cascade has not
+    /// run): `<p>恢复</p><p>制度</p>` is two runs, `复<b>制</b>` one, and a `rt` or `rp` is a
+    /// run of its own that leaves its base text joined. No run is empty; one may be all white
+    /// space.
+    ///
+    /// For a client that rewrites a chapter's text itself, across the same context: replace
+    /// rules over the text a conversion reads, written back into these nodes.
+    public static func textRuns(under root: Element) -> [[TextNode]] {
+        var runs: [[TextNode]] = [[]]
+        var current = 0
+        func startRun() { runs.append([]); current = runs.count - 1 }
+        func collect(_ element: Element) {
+            for node in element.getChildNodes() {
+                if let text = node as? TextNode {
+                    runs[current].append(text)
+                    continue
+                }
+                guard let child = node as? Element else { continue }
+                let tag = child.tagName().lowercased()
+                if tag == "rt" || tag == "rp" {
+                    // An annotation reads alone; the base text either side runs on.
+                    let base = current
+                    startRun()
+                    collect(child)
+                    current = base
+                } else if textRunElements.contains(tag) {
+                    collect(child)
+                } else {
+                    startRun()
+                    collect(child)
+                    startRun()
+                }
+            }
+        }
+        collect(root)
+        runs.removeAll { $0.isEmpty }
+        return runs
+    }
+
+    /// Elements whose text runs on with the text around them (`textRuns(under:)`). Any other
+    /// element, a forced break or a picture among them, ends a run.
+    private static let textRunElements: Set<String> = [
+        "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "del", "dfn", "em", "font", "i",
+        "ins", "kbd", "mark", "nobr", "q", "rb", "ruby", "s", "samp", "small", "span", "strike",
+        "strong", "sub", "sup", "time", "tt", "u", "var",
+    ]
+}
+
 public struct BrowserLayoutConfig {
     public var renderWidth: CGFloat = 320     // body containing-block width (reader content width)
     public var renderHeight: CGFloat = 480    // page content height before page margins apply
     public var rootFontSize: CGFloat = 17
     public var fontFamilies: [String] = []
-    public var textColor: UIColor = .black
-    public var backgroundColor: UIColor = .white
-    public var contentInsets: UIEdgeInsets = .zero   // page margins from reader settings
+    public var textColor: PlatformColor = .black
+    public var backgroundColor: PlatformColor = .white
+    public var contentInsets: PlatformEdgeInsets = .zero   // page margins from reader settings
     /// What `@media` queries are asked about: the page, margins included, as
     /// a CSS viewport, with the light appearance — the reader's theme, not
     /// the book's dark palette, colours a page.
@@ -90,19 +166,49 @@ public struct BrowserLayoutConfig {
         CSSMediaEnvironment(viewportWidth: renderWidth + contentInsets.left + contentInsets.right,
                             viewportHeight: renderHeight + contentInsets.top + contentInsets.bottom)
     }
+    /// The viewport `vw` and `vh` resolve against while the box tree is built, on the axes
+    /// layout runs on (transposed in vertical text, as the style tree is): what
+    /// `BrowserLayoutDocument` lays the chapter out in. nil leaves them unresolved.
+    var layoutViewport: CGSize? = nil
+    /// `length` resolved as the box tree is built: the root's font size, `layoutViewport`.
+    func resolve(_ length: CSSLength, emBase: CGFloat, percentBase: CGFloat) -> CGFloat? {
+        CSSLengthResolver.resolve(length, emBase: emBase, remBase: rootFontSize, percentBase: percentBase,
+                                  viewportHeight: layoutViewport?.height, viewportWidth: layoutViewport?.width)
+    }
     public var lineHeight: CGFloat? = nil     // reader default multiplier (author CSS takes precedence)
     public var lineSpacing: CGFloat = 0
     public var paragraphSpacing: CGFloat = 0
     public var letterSpacing: CGFloat = 0
+    /// Counts `letterSpacing` in a `text-indent` of characters: each `em` (or `rem`) of a
+    /// positive indent, the book's or the host's, takes the spacing of a character with it,
+    /// so an indent of two characters stays on the grid of the lines below. Where the author
+    /// sets a `letter-spacing` of its own, a hanging (negative) indent, and px and percentage
+    /// indents are laid out as written. Off by default: CSS adds nothing to an `em`.
+    public var letterSpacesTextIndent: Bool = false
     public var isBold: Bool = false
     /// Reader default; an authored text-align declaration still wins in the cascade.
     public var defaultTextAlignment: NSTextAlignment = .natural
     /// Optional consumer text attributes, applied before shaping without changing UTF-16 content.
     public var textTransform: ((NSMutableAttributedString) -> Void)? = nil
+    /// Rewrites the chapter's text as the reader shows it (繁簡轉換); `nil` lays it out as
+    /// written. Footnotes shown in place are converted with it too.
+    public var textConversion: BrowserTextConversion? = nil
+    /// Splits and restyles paragraphs (`BrowserParagraph`) after the box tree is built: asked
+    /// once per layout with every paragraph of the chapter, in order. Horizontal writing
+    /// only. Not a cascade input: an evaluation rebound to a configuration with another
+    /// segmenter builds its boxes again.
+    public var paragraphSegmenter: (([BrowserParagraph]) -> [BrowserParagraphSegmentation])? = nil
+    /// Text laid out with the chapter's own (`BrowserTextSupplement`), a translation say: asked
+    /// once per layout with every unit of the chapter's text (`BrowserTextUnit`), in order,
+    /// after `paragraphSegmenter` has split its paragraphs. A second answer for a unit is
+    /// reported through `onDiagnostic` and ignored. With none, nothing is offered and the
+    /// chapter is laid out as it was. Not a cascade input: an evaluation rebound to a
+    /// configuration with another supplier builds its boxes again.
+    public var textSupplements: (([BrowserTextUnit]) -> [BrowserTextSupplement])? = nil
     /// Opt-in local diagnostic sink. Contains CSS/geometry metadata, never chapter text.
     public var onDiagnostic: ((CSSFrontendDiagnostic) -> Void)? = nil
     /// CSS font-family resolver (embedded @font-face families). nil → UIFont(name:).
-    public var fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?
+    public var fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?
     /// Explicit document writing mode. Vertical-rl currently accepts normal-flow
     /// text and the shared ruby subset; capability checks report exclusions.
     public var writingMode: ReaderWritingMode = .horizontal
@@ -121,14 +227,37 @@ public struct BrowserLayoutConfig {
     /// chapter longer than a page lays out as without it. Paged layout only; scroll
     /// layout ignores it. Geometry, not a cascade input.
     public var centersSinglePage: Bool = false
+    /// Author page breaks (`break-before: page`, `break-after: page` and the CSS 2.1
+    /// `page-break-before: always`, `page-break-after: always`): a box that asks for one before
+    /// it, or that follows one that asks for one after it, starts a new page when content is on
+    /// the page before it, its own block-start margin kept above it (CSS Fragmentation §5.2)
+    /// while the box still starts on that page. A break never ends a page with nothing on it:
+    /// one before the chapter's first content, after another break or at its end ends no page.
+    /// Only in the flow of the page: not in a float, a positioned box, a flex container, a
+    /// table or an inline-block. Paged layout only; scroll layout ignores it. A chapter a break
+    /// divides is longer than a page to `centersSinglePage`. Off, the properties are read and
+    /// laid out as nothing. Geometry, not a cascade input.
+    public var honorsPageBreaks: Bool = false
+    /// What the host draws into pictures before layout (`BrowserExternalEmbedKind`):
+    /// admission accepts a chapter with these, and the chapter's evaluation lists each
+    /// one to draw (`BrowserChapterEvaluation.externalRenderRequests`). Empty turns
+    /// such chapters away. A cascade input: it decides what the style tree lays out.
+    public var supportedExternalEmbeds: Set<BrowserExternalEmbedKind> = []
+    /// What the host plays when the reader taps its card (`EPUBMediaAttachment`):
+    /// admission accepts an `audio` with controls only with `.audio`, and a frame
+    /// with a web page only with `.webPage`; a frame whose `src` is a video file
+    /// needs `.video`. A frame of anything else is an empty box, and `object`,
+    /// `embed` and `canvas` need nothing from the host (`EmbeddedContent`). A
+    /// cascade input: it decides which elements become cards.
+    public var supportedMediaKinds: Set<EPUBMediaKind> = [.video]
     public init(
         renderWidth: CGFloat = 320,
         renderHeight: CGFloat = 480,
         rootFontSize: CGFloat = 17,
         fontFamilies: [String] = [],
-        textColor: UIColor = .black,
-        backgroundColor: UIColor = .white,
-        contentInsets: UIEdgeInsets = .zero,
+        textColor: PlatformColor = .black,
+        backgroundColor: PlatformColor = .white,
+        contentInsets: PlatformEdgeInsets = PlatformEdgeInsets(),
         lineHeight: CGFloat? = nil,
         lineSpacing: CGFloat = 0,
         paragraphSpacing: CGFloat = 0,
@@ -136,11 +265,12 @@ public struct BrowserLayoutConfig {
         isBold: Bool = false,
         defaultTextAlignment: NSTextAlignment = .natural,
         textTransform: ((NSMutableAttributedString) -> Void)? = nil,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)? = nil,
+        fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)? = nil,
         writingMode: ReaderWritingMode = .horizontal,
         cjkTypographyStyle: CJKTypographyStyle? = nil,
         bottomJustify: Bool = false,
         centersSinglePage: Bool = false,
+        honorsPageBreaks: Bool = false,
         onDiagnostic: ((CSSFrontendDiagnostic) -> Void)? = nil
     ) {
         self.renderWidth = renderWidth
@@ -162,6 +292,7 @@ public struct BrowserLayoutConfig {
         self.cjkTypographyStyle = cjkTypographyStyle
         self.bottomJustify = bottomJustify
         self.centersSinglePage = centersSinglePage
+        self.honorsPageBreaks = honorsPageBreaks
         self.onDiagnostic = onDiagnostic
     }
 
@@ -175,16 +306,19 @@ public struct BrowserLayoutConfig {
 /// Turns the DOM `<body>` subtree + CSS rule list into a `ComputedStyleNode`
 /// tree. Reruns the full cascade per element, mirroring the proven order in
 /// `HTMLAttributedStringBuilder.resolvedStyle`:
-/// base(inheritance+UA) → normal author rules → normal inline → important
-/// author rules → important inline. Selector matching reuses the existing
+/// base(inheritance+UA) → the host's user rules → presentational hints → normal author
+/// rules → normal inline → important author rules → important inline. Selector matching reuses the existing
 /// `CSSParser`/`CSSSelector` so behavior stays identical to the legacy renderer.
 final class ComputedStyleTreeBuilder {
 
     private let rules: [CSSRule]
     private let firstLetterRules: [CSSRule]
+    /// The host's user stylesheet (`CSSFrontendInput.userStylesheet`): normal declarations
+    /// between the UA's and the presentational hints.
+    private let userRules: [CSSRule]
     private var rootFontSize: CGFloat
-    private let textColor: UIColor
-    private let backgroundColor: UIColor
+    private let textColor: PlatformColor
+    private let backgroundColor: PlatformColor
     private let configFontFamilies: [String]
     private let readerLineHeightMultiple: CGFloat?
     private let readerConfig: BrowserLayoutConfig
@@ -200,9 +334,16 @@ final class ComputedStyleTreeBuilder {
     /// The `<html>` element's style when it gives itself a box (`RootElementBox`),
     /// after `buildTree`. The tree's root is `<body>`.
     private(set) var rootElementStyle: [ComputedStyle] = []
+    /// The MathML and vector svg elements the tree holds, by node, with their markup:
+    /// the DOM is gone by the time layout replaces them with the host's pictures.
+    private(set) var externalEmbedSources: [Int: ExternalEmbedSource] = [:]
+    /// Each body text node's text after `BrowserLayoutConfig.textConversion`, by node;
+    /// empty without a conversion.
+    private var convertedText: [ObjectIdentifier: String] = [:]
 
-    init(rules: [CSSRule], config: BrowserLayoutConfig, firstLetterRules: [CSSRule] = []) {
+    init(rules: [CSSRule], config: BrowserLayoutConfig, firstLetterRules: [CSSRule] = [], userRules: [CSSRule] = []) {
         self.firstLetterRules = firstLetterRules
+        self.userRules = userRules
         self.readerConfig = config
         self.rules = rules
         self.rootFontSize = config.rootFontSize
@@ -213,6 +354,7 @@ final class ComputedStyleTreeBuilder {
     }
 
     func buildTree(body: Element) -> ComputedStyleNode {
+        convertText(under: body)
         // The root body element goes through the SAME cascade as every other
         // element (author rules like `body { margin: 0 }` must apply).
         var defaultParent = ComputedStyle(
@@ -249,9 +391,20 @@ final class ComputedStyleTreeBuilder {
             parent: defaultParent,
             parentElement: body.parent()
         )
+        // The root is built as a block whatever its display (`BoxTreeBuilder.buildBlock`), so
+        // what it holds is wrapped as a block's content is: a table part in it gets the
+        // anonymous table around it (`wrappingStrayTableContent`). Admission reports a root
+        // of a table role (`TableSupport.validate`).
+        var contentParent = bodyStyle
+        let tableRoles: [CSSDisplay] = [.table, .tableRowGroup, .tableHeaderGroup, .tableFooterGroup, .tableRow,
+                                        .tableCell, .tableCaption, .tableColumn, .tableColumnGroup]
+        if tableRoles.contains(bodyStyle.display) || bodyStyle.isInlineTable {
+            contentParent.display = .block
+            contentParent.isInlineTable = false
+        }
         let root = ComputedStyleNode(
             tag: "body", semanticElement: bodySemantic, style: bodyStyle,
-            children: children(of: body, path: bodySemantic.semanticPath, parentStyle: bodyStyle, parentElement: body,
+            children: children(of: body, path: bodySemantic.semanticPath, parentStyle: contentParent, parentElement: body,
                                inheritedLink: nil),
             nodeID: nextNodeID,
             linkTarget: nil,
@@ -260,6 +413,43 @@ final class ComputedStyleTreeBuilder {
         nextNodeID += 1
         ListItemOrdinals.assign(in: root)
         return root
+    }
+
+    /// Runs `textConversion` once over the body's text (`convertedText`), in the runs
+    /// `BrowserTextConversion.textRuns(under:)` gives. By tag, not by computed display: the
+    /// cascade has not run yet, and a phrase read in two parts only loses its context.
+    private func convertText(under body: Element) {
+        guard let conversion = readerConfig.textConversion else { return }
+        let runs = BrowserTextConversion.textRuns(under: body)
+        let originals = runs.map { $0.map { $0.getWholeText() as NSString } }
+        let joined = originals.map { $0.map { $0 as String }.joined() }.joined(separator: "\n")
+        let length = (joined as NSString).length
+        guard length > 0 else { return }
+        let converted = conversion.convert(joined) as NSString
+        guard converted.length == length else {
+            readerConfig.onDiagnostic?(CSSFrontendDiagnostic(
+                stage: .ingestion, stylesheet: nil, semanticPath: nil, property: nil,
+                message: "textConversion returned \(converted.length) UTF-16 units for \(length); laid out as written"))
+            return
+        }
+        // Spaces collapse before layout: one that appears or goes (a full-width space made a
+        // space) would move every offset after it, though the length held.
+        func collapsible(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0C || unit == 0x0D }
+        guard !zip(joined.utf16, (converted as String).utf16).contains(where: { collapsible($0) != collapsible($1) }) else {
+            readerConfig.onDiagnostic?(CSSFrontendDiagnostic(
+                stage: .ingestion, stylesheet: nil, semanticPath: nil, property: nil,
+                message: "textConversion moved the text's spaces; laid out as written"))
+            return
+        }
+        var location = 0
+        for (nodes, texts) in zip(runs, originals) {
+            for (node, original) in zip(nodes, texts) {
+                convertedText[ObjectIdentifier(node)] = converted.substring(
+                    with: NSRange(location: location, length: original.length))
+                location += original.length
+            }
+            location += 1  // the line feed between runs
+        }
     }
 
     // MARK: - Children
@@ -276,7 +466,7 @@ final class ComputedStyleTreeBuilder {
         var elementIndex = 0
         for node in element.getChildNodes() {
             if let text = node as? TextNode {
-                result.append(.text(text.getWholeText()))
+                result.append(.text(convertedText[ObjectIdentifier(text)] ?? text.getWholeText()))
             } else if let child = node as? Element {
                 let semanticElement = SwiftSoupHTMLSemanticAdapter.snapshot(child, parentPath: path,
                                                                             siblingIndex: elementIndex)
@@ -307,6 +497,9 @@ final class ComputedStyleTreeBuilder {
                     anchorID: linkAnchorID(of: semanticElement)
                 )
                 nextNodeID += 1
+                if let kind = ExternalEmbeds.kind(of: child, semantic: semanticElement) {
+                    recordExternalEmbed(child, kind: kind, nodeID: childNode.nodeID)
+                }
                 if let report = readerConfig.onDiagnostic {
                     report(CSSFrontendDiagnostic(stage:.style,stylesheet:nil,semanticPath:Self.diagnosticPath(child),property:nil,
                         message:"layoutNode=\(childNode.nodeID)"))
@@ -318,18 +511,154 @@ final class ComputedStyleTreeBuilder {
             return FlexSupport.items(of: result, container: parentStyle, nextNodeID: &nextNodeID,
                                      linkTarget: inheritedLink)
         }
-        return applyingFirstLetter(to: Self.wrappingStrayTableCells(result, parent: parentStyle),
+        let isRuby = element.tagName().lowercased() == "ruby"
+        let tabled = Self.wrappingStrayTableContent(result, parent: parentStyle, isRuby: isRuby,
+                                                    nextNodeID: &nextNodeID)
+        return applyingFirstLetter(to: Self.wrappingStrayTableCells(tabled, parent: parentStyle, isRuby: isRuby),
                                    element: element, style: parentStyle)
     }
+
+    /// Out of line: the walk above recurses once per element, and Xcode 16.4's
+    /// unoptimised build gives each frame the locals of every branch it inlines.
+    @inline(never)
+    private func recordExternalEmbed(_ element: Element, kind: BrowserExternalEmbedKind, nodeID: Int) {
+        do {
+            externalEmbedSources[nodeID] = try ExternalEmbeds.source(of: element, kind: kind)
+        } catch {
+            // Not recorded, the element lays out its content as text; the host is told.
+            readerConfig.onDiagnostic?(CSSFrontendDiagnostic(stage: .style, stylesheet: nil,
+                semanticPath: Self.diagnosticPath(element), property: nil,
+                message: "externalEmbed=\(kind.rawValue) serializeFailed=\(error)"))
+        }
+    }
+
+    /// The rest of CSS 2.1 §17.2.1's anonymous table objects (`wrappingStrayTableCells` makes
+    /// the row and table a stray cell takes): content a table, a row group or a row holds that
+    /// is not a part of it — text, an inline or a block, as a `display: table` div may hold —
+    /// gets the anonymous cell, and the row around it, that a browser puts there; rows, row
+    /// groups, captions and columns outside a table get one anonymous table. White space at
+    /// either end of such a run stays outside it, where the box tree passes it by. A run of
+    /// cells alone is left to `wrappingStrayTableCells`. A picture is never a table part
+    /// (`TableSupport.isPicture`): given a table role, it is content like any other; nor is a
+    /// ruby's `rt` or `rp` (`isRuby`), which the box tree reads as the ruby's reading.
+    @inline(never)
+    static func wrappingStrayTableContent(_ children: [StyleTreeChild], parent: ComputedStyle,
+                                          isRuby: Bool = false, nextNodeID: inout Int) -> [StyleTreeChild] {
+        // A column group's columns are its own; nothing in it is rendered.
+        guard parent.display != .tableColumnGroup, parent.display != .tableColumn else { return children }
+        let parts: Set<CSSDisplay> = [.tableRowGroup, .tableHeaderGroup, .tableFooterGroup, .tableRow,
+                                      .tableCaption, .tableColumn, .tableColumnGroup]
+        let groups: Set<CSSDisplay> = [.tableRowGroup, .tableHeaderGroup, .tableFooterGroup]
+        func display(_ child: StyleTreeChild) -> CSSDisplay? {
+            guard case .element(let node) = child else { return nil }
+            return TableSupport.isPicture(node) || isRuby && isReading(node) ? .inline : node.style.display
+        }
+        func isBlank(_ child: StyleTreeChild) -> Bool {
+            if case .text(let text) = child { return isCollapsibleBlank(text, in: parent) }
+            return false
+        }
+        // An inline-table of plain content is one box on the line (`TableSupport.laysOutAsInlineTable`).
+        let inTable = parent.display == .table || (parent.isInlineTable && children.contains {
+            display($0).map { parts.contains($0) || $0 == .tableCell } == true })
+        let inGroup = groups.contains(parent.display)
+        let inRow = parent.display == .tableRow
+        // Whether `child` belongs to the run being wrapped, and whether a run is wrapped at all.
+        let belongs: (StyleTreeChild) -> Bool
+        let wraps: ([StyleTreeChild]) -> Bool
+        if inRow {
+            belongs = { display($0).map { $0 != .tableCell && $0 != CSSDisplay.none } ?? true }
+            wraps = { $0.contains { !isBlank($0) } }
+        } else if inTable || inGroup {
+            let own: Set<CSSDisplay> = inTable ? parts : [.tableRow]
+            belongs = { display($0).map { !own.contains($0) && $0 != CSSDisplay.none } ?? true }
+            wraps = { $0.contains { !isBlank($0) && display($0) != .tableCell } }
+        } else {
+            belongs = { display($0).map { parts.contains($0) || $0 == .tableCell } ?? false }
+            wraps = { $0.contains { display($0).map(parts.contains) == true } }
+        }
+        guard children.contains(where: { belongs($0) && !isBlank($0) }) else { return children }
+        func anonymous(_ display: CSSDisplay, _ kids: [StyleTreeChild], nextNodeID: inout Int) -> StyleTreeChild {
+            var style = BoxTreeBuilder.anonymousBlockStyle(inheriting: parent)
+            style.display = display
+            if display == .table {
+                style.borderCollapse = .separate
+                style.borderSpacingHorizontal = .px(0)
+                style.borderSpacingVertical = .px(0)
+            }
+            // Where the run's first element stands; a run that opens with text takes a new identity.
+            let id: Int
+            if case .element(let first)? = kids.first(where: { if case .element = $0 { return true }; return false }) {
+                id = first.nodeID
+            } else {
+                id = nextNodeID
+                nextNodeID += 1
+            }
+            // What the new box holds is wrapped as its own role asks: a row's stray content in
+            // cells, a table's stray cells in rows, table parts in a new cell's flow in a table.
+            let inner = wrappingStrayTableCells(
+                wrappingStrayTableContent(kids, parent: style, nextNodeID: &nextNodeID), parent: style)
+            return .element(ComputedStyleNode(tag: "", semanticElement: nil, style: style, children: inner,
+                                              nodeID: id, linkTarget: nil, anchorID: nil))
+        }
+        var result: [StyleTreeChild] = []
+        var run: [StyleTreeChild] = []
+        var trailingBlank: [StyleTreeChild] = []
+        func flush(nextNodeID: inout Int) {
+            if wraps(run) {
+                result.append(anonymous(inRow ? .tableCell : (inTable || inGroup) ? .tableRow : .table, run,
+                                        nextNodeID: &nextNodeID))
+            } else {
+                result += run
+            }
+            result += trailingBlank
+            run = []
+            trailingBlank = []
+        }
+        for child in children {
+            if belongs(child) && !isBlank(child) {
+                run += trailingBlank
+                trailingBlank = []
+                run.append(child)
+            } else if isBlank(child), !run.isEmpty {
+                trailingBlank.append(child)
+            } else {
+                flush(nextNodeID: &nextNodeID)
+                result.append(child)
+            }
+        }
+        flush(nextNodeID: &nextNodeID)
+        return result
+    }
+
+    /// Whether `text` is white space that collapses away (CSS Text §4.1: only space, tab, line
+    /// feed, carriage return and form feed, and not where `white-space` keeps them): a no-break
+    /// or ideographic space is content, and so is white space a `pre` keeps or a line feed a
+    /// `pre-line` keeps.
+    static func isCollapsibleBlank(_ text: String, in style: ComputedStyle) -> Bool {
+        let collapsible: String
+        switch style.whiteSpace {
+        case .pre, .preWrap: return false
+        case .preLine: collapsible = " \t\r\u{0C}"
+        case .normal, .nowrap: collapsible = " \t\n\r\u{0C}"
+        }
+        return text.unicodeScalars.allSatisfy { collapsible.unicodeScalars.contains($0) }
+    }
+
+    /// A ruby's `rt` or `rp`: the box tree reads it as the ruby's reading, whatever its `display`.
+    private static func isReading(_ node: ComputedStyleNode) -> Bool { node.tag == "rt" || node.tag == "rp" }
 
     /// A `display: table-cell` box whose parent is not a row gets the row and
     /// the table CSS 2.1 §17.2.1 puts around it: cells next to each other
     /// share one anonymous row of one anonymous table. The table is as wide as
     /// its content, which is what books use a lone cell for (a picture in a
     /// box that hugs it). The anonymous boxes carry only what they inherit.
-    static func wrappingStrayTableCells(_ children: [StyleTreeChild], parent: ComputedStyle) -> [StyleTreeChild] {
+    static func wrappingStrayTableCells(_ children: [StyleTreeChild], parent: ComputedStyle,
+                                        isRuby: Bool = false) -> [StyleTreeChild] {
+        func isCell(_ node: ComputedStyleNode) -> Bool {
+            node.style.display == .tableCell && !TableSupport.isPicture(node) && !(isRuby && isReading(node))
+        }
         guard parent.display != .tableRow, children.contains(where: {
-            if case .element(let node) = $0 { return node.style.display == .tableCell }
+            if case .element(let node) = $0 { return isCell(node) }
             return false
         }) else { return children }
         var result: [StyleTreeChild] = []
@@ -343,8 +672,10 @@ final class ComputedStyleTreeBuilder {
             rowStyle.display = .tableRow
             let row = ComputedStyleNode(tag: "", semanticElement: nil, style: rowStyle, children: cells,
                                         nodeID: first.nodeID, linkTarget: nil, anchorID: nil)
-            // Straight inside a table or a row group, only the row is missing.
-            if parent.display == .table || parent.display.isTableInternal {
+            // Straight inside a table or a row group, only the row is missing. A
+            // cell's content is flow again: cells in it get a table of their own.
+            if parent.display == .table || parent.isInlineTable || parent.display == .tableRowGroup
+                || parent.display == .tableHeaderGroup || parent.display == .tableFooterGroup {
                 result.append(.element(row))
                 cells = []
                 return
@@ -363,10 +694,10 @@ final class ComputedStyleTreeBuilder {
         }
         for child in children {
             switch child {
-            case .element(let node) where node.style.display == .tableCell:
+            case .element(let node) where isCell(node):
                 pendingSpace = []
                 cells.append(child)
-            case .text(let text) where !cells.isEmpty && text.allSatisfy(\.isWhitespace):
+            case .text(let text) where !cells.isEmpty && isCollapsibleBlank(text, in: parent):
                 pendingSpace.append(child)
             default:
                 flush()
@@ -388,21 +719,25 @@ final class ComputedStyleTreeBuilder {
         let matched = firstLetterRules.filter { !$0.isDarkMedia && $0.selector.matches(element: element, parent: element.parent()) }
             .sorted { $0.specificity == $1.specificity ? $0.order < $1.order : $0.specificity < $1.specificity }
         guard !matched.isEmpty else { return children }
-        func text(_ children: [StyleTreeChild]) -> String {
-            var result = ""
+        /// Appends the text before the first atomic box; false once one is met, at any depth.
+        func text(_ children: [StyleTreeChild], into result: inout String) -> Bool {
             for child in children {
                 switch child {
                 case .text(let value): result += value
                 case .element(let node):
-                    // An inline-block is atomic: its text is not on this line.
+                    // An inline-block is atomic: its text is not on this line. So are a
+                    // formula and a vector svg, which lay out on their own (WebKit's
+                    // `display: math`) or become the host's picture.
                     if [.block, .inlineBlock].contains(node.style.display) || node.style.isFloated
-                        || ["img", "br", "ruby"].contains(node.tag) { return result }
-                    result += text(node.children)
+                        || ["img", "br", "ruby"].contains(node.tag)
+                        || externalEmbedSources[node.nodeID] != nil { return false }
+                    if !text(node.children, into: &result) { return false }
                 }
             }
-            return result
+            return true
         }
-        let content = text(children)
+        var content = ""
+        _ = text(children, into: &content)
         var count = 0
         var hasLetter = false
         for character in content {
@@ -420,6 +755,8 @@ final class ComputedStyleTreeBuilder {
             for rule in matched { cascadeApply(rule.importantDeclarations, order: rule.declarationOrder, to: &value, ctx: ctx) }
             value.finalizeLineHeight(rootFontSize: rootFontSize)
             value.finalizeLetterSpacing(rootFontSize: rootFontSize)
+            // The letter sits on its block's lines, whatever box it is cut from.
+            value.paragraphIsRightToLeft = original.paragraphIsRightToLeft
             return value
         }
         func split(_ children: [StyleTreeChild], remaining: inout Int) -> ([StyleTreeChild], [StyleTreeChild]) {
@@ -508,6 +845,106 @@ final class ComputedStyleTreeBuilder {
 
     // MARK: - Cascade for one element
 
+    // The two table helpers below stay out of `resolvedStyle`: an unoptimized
+    // build gives each read of the parent style a copy of the whole style in
+    // the frame of the function that reads it, and `resolvedStyle` is on the
+    // deepest path of a nested chapter's stack (`NestingStackTests`).
+
+    /// html.css: `tr, td, th { vertical-align: inherit }`, and `table > tr
+    /// { vertical-align: middle }` for a row written straight in a table, as
+    /// XHTML leaves it: a cell takes its row's alignment, a row its group's.
+    @inline(never)
+    private static func inheritTableAlignment(tag: String, parent: ComputedStyle, parentElement: Element?,
+                                              to style: inout ComputedStyle) {
+        let inTable = tag == "tr" && parentElement?.tagName().lowercased() == "table"
+        style.verticalAlign = inTable ? .middle : parent.verticalAlign
+    }
+
+    /// The element's `direction` as its cascade leaves it, decided before any declaration
+    /// applies: a logical side (`padding-inline-start`, the UA's list indent) maps by the
+    /// element's computed direction, wherever `direction` is declared. In cascade order:
+    /// the inherited direction; the HTML `dir` attribute, as the HTML rendering section's
+    /// `[dir=rtl i] { direction: rtl }` has it (`auto` keeps the inherited direction:
+    /// picking one from the text is not supported; read here rather than through the
+    /// public hint types, as `valign` is); author rules, the inline style, then their
+    /// `!important` declarations, later winning. Horizontal writing only: a vertical
+    /// chapter's lines and blocks run by its writing mode.
+    @inline(never)
+    fileprivate static func cascadedDirection(
+        parent: ComputedStyle, semanticElement: HTMLDOMElementSnapshot, matched: [CSSRule],
+        inline: CSSParser.DeclarationBlock, writingMode: ReaderWritingMode
+    ) -> Bool {
+        guard writingMode == .horizontal else { return false }
+        var rightToLeft = parent.isRightToLeft
+        switch semanticElement.htmlSemanticElement.attribute(named: "dir")?.lowercased() {
+        case "rtl": rightToLeft = true
+        case "ltr": rightToLeft = false
+        default: break
+        }
+        func take(_ declarations: [String: String]) {
+            guard let value = declarations["direction"]?.trimmingCharacters(in: .whitespaces).lowercased() else { return }
+            switch value {
+            case "rtl": rightToLeft = true
+            case "ltr", "initial": rightToLeft = false
+            case "inherit", "unset": rightToLeft = parent.isRightToLeft
+            default: break
+            }
+        }
+        for rule in matched { take(rule.declarations) }
+        take(inline.normal)
+        for rule in matched { take(rule.importantDeclarations) }
+        take(inline.important)
+        return rightToLeft
+    }
+
+    /// The direction of the block an element's inline content sits in: an inline box's is
+    /// its parent's, anything else's its own.
+    @inline(never)
+    fileprivate static func resolveParagraphDirection(_ style: inout ComputedStyle, parent: ComputedStyle) {
+        style.paragraphIsRightToLeft = style.display == .inline ? parent.paragraphIsRightToLeft : style.isRightToLeft
+    }
+
+    /// `end` alignments turned into a side by the element's own direction, its cascade done.
+    @inline(never)
+    fileprivate static func resolveEndAlignments(_ style: inout ComputedStyle) {
+        if style.textAlignIsEnd { style.textAlign = style.isRightToLeft ? .left : .right }
+        if style.textAlignLastIsEnd { style.textAlignLast = style.isRightToLeft ? .left : .right }
+    }
+
+    /// `valign` on a table part is a hint for `vertical-align` (HTML §15.3.8;
+    /// WebKit `HTMLTablePartElement`). Read here rather than through the public
+    /// hint types, which the app's own paginator switches over exhaustively.
+    @inline(never)
+    fileprivate static func applyValign(of semanticElement: HTMLDOMElementSnapshot, to style: inout ComputedStyle,
+                                        ctx: ApplyContext) {
+        guard let raw = semanticElement.htmlSemanticElement.attribute(named: "valign")?.lowercased(),
+              ["top", "middle", "bottom", "baseline"].contains(raw) else { return }
+        ComputedStylePropertyApplier.apply(key: "vertical-align", value: raw, to: &style, ctx: ctx)
+    }
+
+    /// The user origin (CSS Cascade 4 §6.1): the host's rules that match `element`, by
+    /// specificity then order, after the UA's declarations and before every author's. Kept
+    /// out of `resolvedStyle`'s frame, which recursion makes the deepest.
+    @inline(never)
+    private func applyUserRules(to style: inout ComputedStyle, element: Element, parentElement: Element?,
+                                ctx: ApplyContext) {
+        let matched = userRules.filter { $0.selector.matches(element: element, parent: parentElement) }
+            .sorted { $0.specificity == $1.specificity ? $0.order < $1.order : $0.specificity < $1.specificity }
+        for rule in matched {
+            cascadeApply(rule.declarations, order: rule.declarationOrder, to: &style, ctx: ctx)
+        }
+    }
+
+    /// mathml.css: `math[display="block" i] { display: block }`, a default the author's CSS
+    /// overrides. A prefixed `<m:math>` is the same element.
+    @inline(never)
+    private static func applyMathDisplay(of element: Element, to style: inout ComputedStyle) {
+        guard ExternalEmbeds.isMath(element),
+              element.getAttributes()?.get(key: "display").trimmingCharacters(in: .whitespaces)
+                .lowercased() == "block" else { return }
+        style.display = .block
+    }
+
     private func resolvedStyle(
         for element: Element,
         semanticElement: HTMLDOMElementSnapshot,
@@ -518,6 +955,9 @@ final class ComputedStyleTreeBuilder {
         let tag = element.tagName().lowercased()
         let ua = UserAgentStyle.basis(for: tag)
         style = style.applyingUA(ua)
+        if tag == "tr" || tag == "td" || tag == "th" {
+            Self.inheritTableAlignment(tag: tag, parent: parent, parentElement: parentElement, to: &style)
+        }
         if tag == "rt" {
             style.fontSize = parent.fontSize * 0.5
         }
@@ -525,6 +965,7 @@ final class ComputedStyleTreeBuilder {
         // Hidden after the cascade only if no author rule shows it.
         let closedDialog = tag == "dialog" && element.hasAttr("open") == false
         if tag == "dialog" { style.display = closedDialog ? .none : .block }
+        Self.applyMathDisplay(of: element, to: &style)
         let ctx = ApplyContext(parent: parent, rootFontSize: rootFontSize, textColor: textColor, backgroundColor: backgroundColor, configFontFamilies: configFontFamilies, writingMode: readerConfig.writingMode)
         var nestedInList = false
         if UserAgentStyle.nestedListMarginAncestors.contains(tag) {
@@ -540,8 +981,25 @@ final class ComputedStyleTreeBuilder {
                 style.listStyleType = type
             }
         }
+        let matchedIndices = rules.indices.filter { rules[$0].selector.matches(element: element, parent: parentElement) }
+        matchedRuleIndices.formUnion(matchedIndices)
+        styledElements.insert(ObjectIdentifier(element))
+        let matched = matchedIndices.map { rules[$0] }
+            .sorted { lhs, rhs in
+                if lhs.specificity == rhs.specificity { return lhs.order < rhs.order }
+                return lhs.specificity < rhs.specificity
+            }
+        let inlineDecl = CSSParser.parseDeclarationBlock((try? element.attr("style")) ?? "")
+        // The element's direction first: the UA's logical sides (`padding-inline-start` on a
+        // list) and the author's take their physical side from it.
+        style.isRightToLeft = Self.cascadedDirection(
+            parent: parent, semanticElement: semanticElement, matched: matched, inline: inlineDecl,
+            writingMode: readerConfig.writingMode)
         for (property, value) in UserAgentStyle.declarations(for: tag, nestedInList: nestedInList) {
             ComputedStylePropertyApplier.apply(key: property, value: value, to: &style, ctx: ctx)
+        }
+        if !userRules.isEmpty {
+            applyUserRules(to: &style, element: element, parentElement: parentElement, ctx: ctx)
         }
 
         // HTML presentational hints form their own cascade origin between UA
@@ -554,21 +1012,14 @@ final class ComputedStyleTreeBuilder {
             to: &style,
             rootFontSize: rootFontSize
         )
-
-        let matchedIndices = rules.indices.filter { rules[$0].selector.matches(element: element, parent: parentElement) }
-        matchedRuleIndices.formUnion(matchedIndices)
-        styledElements.insert(ObjectIdentifier(element))
-        let matched = matchedIndices.map { rules[$0] }
-            .sorted { lhs, rhs in
-                if lhs.specificity == rhs.specificity { return lhs.order < rhs.order }
-                return lhs.specificity < rhs.specificity
-            }
+        if ["thead", "tbody", "tfoot", "tr", "td", "th"].contains(tag) {
+            Self.applyValign(of: semanticElement, to: &style, ctx: ctx)
+        }
 
         for rule in matched {
             cascadeApply(rule.declarations, order: rule.declarationOrder, to: &style, ctx: ctx)
         }
 
-        let inlineDecl = CSSParser.parseDeclarationBlock((try? element.attr("style")) ?? "")
         cascadeApply(inlineDecl.normal, order: inlineDecl.order, to: &style, ctx: ctx)
 
         for rule in matched {
@@ -576,6 +1027,7 @@ final class ComputedStyleTreeBuilder {
         }
         cascadeApply(inlineDecl.important, order: inlineDecl.order, to: &style, ctx: ctx)
 
+        Self.resolveEndAlignments(&style)
         if let language = semanticElement.attribute("lang") ?? semanticElement.attribute("xml:lang") {
             style.language = language.isEmpty ? nil : language
         }
@@ -588,17 +1040,9 @@ final class ComputedStyleTreeBuilder {
             style.isHidden = true
         }
         if closedDialog, style.display == .none { style.isHidden = true }
-        if case .length(let length) = style.textIndent {
-            switch length {
-            case .em, .rem, .pt:
-                if let pixels = CSSLengthResolver.resolve(length, emBase: style.fontSize, remBase: rootFontSize, percentBase: 0) {
-                    style.textIndent = .length(.px(pixels))
-                }
-            default: break
-            }
-        }
         style.finalizeLineHeight(rootFontSize: rootFontSize)
         style.finalizeLetterSpacing(rootFontSize: rootFontSize)
+        style.finalizeTextIndent(rootFontSize: rootFontSize, countsLetterSpacing: readerConfig.letterSpacesTextIndent)
         style.finalizeBorderLengths(rootFontSize: rootFontSize)
         // An absolutely positioned box is a block container whatever it was
         // (CSS 2.1 §9.7): `inline-flex` on a positioned label lays out as `flex`.
@@ -611,6 +1055,7 @@ final class ComputedStyleTreeBuilder {
         if style.display != .inline, style.display != .inlineBlock {
             style.verticalAlignOffset = 0
         }
+        Self.resolveParagraphDirection(&style, parent: parent)
         style.textDecorationsInEffect = style.decorationsInEffect(inheriting: parent.textDecorationsInEffect)
         if let report = readerConfig.onDiagnostic {
             let path = Self.diagnosticPath(element)
@@ -648,8 +1093,8 @@ final class ComputedStyleTreeBuilder {
             case .percentage(let fraction): return .percent(fraction)
             }
         }
-        func uiColor(_ color: CSSRGB) -> UIColor {
-            UIColor(red: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255,
+        func uiColor(_ color: CSSRGB) -> PlatformColor {
+            PlatformColor(red: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255,
                     blue: CGFloat(color.blue) / 255, alpha: 1)
         }
         for hint in hints {
@@ -658,6 +1103,7 @@ final class ComputedStyleTreeBuilder {
                 style.width = length(dimension)
             case (.height, .dimension(let dimension)):
                 style.height = length(dimension)
+                style.heightIsPresentational = true
             case (.listStyleType, .listStyleType(let type)):
                 style.listStyleType = type == .none ? .none : .counterStyle(type.rawValue)
             case (.color, .color(let color)):
@@ -671,6 +1117,9 @@ final class ComputedStyleTreeBuilder {
             case (.borderStyle, .solidBorderStyle):
                 style.borderTopStyle = .solid; style.borderRightStyle = .solid
                 style.borderBottomStyle = .solid; style.borderLeftStyle = .solid
+            case (.borderStyle, .noBorderStyle):
+                style.borderTopStyle = .none; style.borderRightStyle = .none
+                style.borderBottomStyle = .none; style.borderLeftStyle = .none
             case (.borderBottomWidth, .dimension(let dimension)):
                 style.pendingBorderBottomWidth = length(dimension)
             case (.marginLeft, .dimension(let dimension)):
@@ -700,8 +1149,8 @@ final class ComputedStyleTreeBuilder {
 fileprivate struct ApplyContext {
     let parent: ComputedStyle
     let rootFontSize: CGFloat
-    let textColor: UIColor
-    let backgroundColor: UIColor
+    let textColor: PlatformColor
+    let backgroundColor: PlatformColor
     let configFontFamilies: [String]
     /// Logical properties map to physical sides for this writing mode.
     let writingMode: ReaderWritingMode
@@ -740,6 +1189,36 @@ extension ComputedStyle {
     }
 }
 
+extension ComputedStylePropertyApplier {
+    /// Applies a client's declarations (`BrowserParagraphPiece`) to `style`, which inherits
+    /// from `parent`, as the cascade applies an element's: font size first, then the rest in
+    /// order, `!important` after, and the cascade's own finishing of lengths.
+    @inline(never)
+    static func applyClientDeclarations(_ css: String, to style: inout ComputedStyle, parent: ComputedStyle,
+                                        config: BrowserLayoutConfig) {
+        let block = CSSParser.parseDeclarationBlock(css)
+        guard !block.normal.isEmpty || !block.important.isEmpty else { return }
+        let ctx = ApplyContext(parent: parent, rootFontSize: config.rootFontSize, textColor: config.textColor,
+                               backgroundColor: config.backgroundColor, configFontFamilies: config.fontFamilies,
+                               writingMode: config.writingMode)
+        for declarations in [block.normal, block.important] {
+            if let fontSize = declarations["font-size"] {
+                apply(key: "font-size", value: fontSize, to: &style, ctx: ctx)
+            }
+            for key in block.order where key != "font-size" {
+                guard let value = declarations[key] else { continue }
+                apply(key: key, value: value, to: &style, ctx: ctx)
+            }
+        }
+        // `end` by the paragraph's direction, as the cascade turns it.
+        ComputedStyleTreeBuilder.resolveEndAlignments(&style)
+        style.finalizeLineHeight(rootFontSize: config.rootFontSize)
+        style.finalizeLetterSpacing(rootFontSize: config.rootFontSize)
+        style.finalizeTextIndent(rootFontSize: config.rootFontSize, countsLetterSpacing: config.letterSpacesTextIndent)
+        style.finalizeBorderLengths(rootFontSize: config.rootFontSize)
+    }
+}
+
 private extension ComputedStyleTreeBuilder {
     /// Applies a declaration block. `order` carries the SOURCE order of the
     /// property names; iterating `declarations` directly would apply them in
@@ -767,6 +1246,80 @@ private extension ComputedStyleTreeBuilder {
 }
 
 enum ComputedStylePropertyApplier {
+    /// `caption-side`, kept out of `apply`: an unoptimized build gives each
+    /// read of `ctx.parent` a copy of the whole style in the frame of the
+    /// function that reads it, and `apply` is on the deepest path of a nested
+    /// chapter's stack (`NestingStackTests`). A property that reads the parent
+    /// is added the same way.
+    @inline(never)
+    fileprivate static func applyCaptionSide(_ value: String, to style: inout ComputedStyle, ctx: ApplyContext) {
+        switch value {
+        case "bottom": style.captionSideBottom = true
+        case "top": style.captionSideBottom = false
+        case "inherit", "unset": style.captionSideBottom = ctx.parent.captionSideBottom
+        case "initial": style.captionSideBottom = false
+        default: break
+        }
+    }
+
+    /// `break-before`, `break-after` and their CSS 2.1 spellings `page-break-before` and
+    /// `page-break-after`, kept out of `apply` as `applyCaptionSide` is: a value that forces a
+    /// page break sets `side`, one that does not (`auto`, `avoid`, a column or region break)
+    /// clears it. A value it does not know is dropped, and the one before it stands.
+    @inline(never)
+    fileprivate static func applyPageBreak(
+        _ value: String, _ side: WritableKeyPath<ComputedStyle, Bool>, to style: inout ComputedStyle, ctx: ApplyContext
+    ) {
+        switch value {
+        case "page", "always", "left", "right", "recto", "verso": style[keyPath: side] = true
+        case "auto", "avoid", "avoid-page", "avoid-column", "column", "avoid-region", "region", "initial", "unset":
+            style[keyPath: side] = false
+        case "inherit": style[keyPath: side] = ctx.parent[keyPath: side]
+        default: break
+        }
+    }
+
+    /// `text-orientation`, kept out of `apply` as `applyCaptionSide` is. A value it does
+    /// not know is dropped, and the one before it stands.
+    @inline(never)
+    fileprivate static func applyTextOrientation(_ value: String, prefixed: Bool, to style: inout ComputedStyle,
+                                                 ctx: ApplyContext) {
+        switch value {
+        // An inherited property: with no user-agent value to go back to, `revert` is `unset`.
+        case "inherit", "unset", "revert", "revert-layer": style.textOrientation = ctx.parent.textOrientation
+        case "initial": style.textOrientation = .mixed
+        default:
+            if let orientation = CSSTextOrientation.parse(value, prefixed: prefixed) { style.textOrientation = orientation }
+        }
+    }
+
+    /// `object-fit`, kept out of `apply` as `applyCaptionSide` is. Not inherited:
+    /// `inherit` takes the parent's. A vertical chapter's pictures fill their boxes:
+    /// its layout turns a picture's box, not a painted area inside it.
+    @inline(never)
+    fileprivate static func applyObjectFit(_ value: String, to style: inout ComputedStyle, ctx: ApplyContext) {
+        guard ctx.writingMode == .horizontal else {
+            style.objectFit = .fill
+            return
+        }
+        switch value {
+        case "fill", "initial", "unset": style.objectFit = .fill
+        case "contain": style.objectFit = .contain
+        case "cover": style.objectFit = .cover
+        case "none": style.objectFit = .none
+        case "scale-down": style.objectFit = .scaleDown
+        case "inherit": style.objectFit = ctx.parent.objectFit
+        default: break
+        }
+    }
+
+    /// A `height` from CSS, which takes the place of one an HTML attribute gave
+    /// (`ComputedStyle.heightIsPresentational`). Out of `apply` as `applyCaptionSide` is.
+    @inline(never)
+    fileprivate static func markHeightAuthored(_ style: inout ComputedStyle) {
+        if style.heightIsPresentational { style.heightIsPresentational = false }
+    }
+
     fileprivate static func apply(key: String, value raw: String, to style: inout ComputedStyle, ctx: ApplyContext) {
         // CSS keywords are case-insensitive, so the folded value drives every
         // keyword comparison below. A `url()` payload is NOT a keyword — it is a
@@ -786,7 +1339,8 @@ enum ComputedStylePropertyApplier {
             }
             return
         }
-        if let physical = LogicalGeometry.physicalProperty(forLogical: key, mode: ctx.writingMode) {
+        if let physical = LogicalGeometry.physicalProperty(forLogical: key, mode: ctx.writingMode,
+                                                            rightToLeft: style.isRightToLeft) {
             apply(key: physical, value: raw, to: &style, ctx: ctx)
             return
         }
@@ -809,6 +1363,9 @@ enum ComputedStylePropertyApplier {
             case "table-footer-group": display = .tableFooterGroup
             case "table-row": display = .tableRow
             case "table-cell": display = .tableCell
+            case "table-caption": display = .tableCaption
+            case "table-column": display = .tableColumn
+            case "table-column-group": display = .tableColumnGroup
             // `display` is not inherited: `unset` is its initial value, inline.
             case "initial", "unset": display = .inline
             case "inherit":
@@ -816,9 +1373,7 @@ enum ComputedStylePropertyApplier {
                 if ctx.parent.display == .none { style.isHidden = true }
                 style.isListItem = ctx.parent.isListItem
                 return
-            // The column/caption roles stay unparsed: the admission scanner
-            // rejects them from the raw declaration. An unparsed value is
-            // dropped and changes nothing, list item included.
+            // An unparsed value is dropped and changes nothing, list item included.
             default: return
             }
             style.display = display
@@ -880,7 +1435,7 @@ enum ComputedStylePropertyApplier {
                 if part == "nowrap" || part.hasPrefix("wrap") { style.flex.wraps = part.hasPrefix("wrap") }
             }
         case "gap":
-            let parts = value.split(separator: " ").map(String.init)
+            let parts = components(value)
             if let row = parts.first.flatMap(Self.gapLength) {
                 style.flex.rowGap = row
                 style.flex.columnGap = parts.count > 1 ? Self.gapLength(parts[1]) ?? row : row
@@ -972,6 +1527,16 @@ enum ComputedStylePropertyApplier {
                 style.verticalAlignOffset = parentShift
             default: break
             }
+        case "caption-side":
+            applyCaptionSide(value, to: &style, ctx: ctx)
+        case "break-before", "page-break-before":
+            applyPageBreak(value, \.breaksPageBefore, to: &style, ctx: ctx)
+        case "break-after", "page-break-after":
+            applyPageBreak(value, \.breaksPageAfter, to: &style, ctx: ctx)
+        case "text-orientation", "-webkit-text-orientation", "-epub-text-orientation":
+            applyTextOrientation(value, prefixed: key != "text-orientation", to: &style, ctx: ctx)
+        case "object-fit":
+            applyObjectFit(value, to: &style, ctx: ctx)
         case "border-collapse":
             switch value {
             case "collapse": style.borderCollapse = .collapse
@@ -979,7 +1544,7 @@ enum ComputedStylePropertyApplier {
             default: break
             }
         case "border-spacing":
-            let parts = value.split(separator: " ").map(String.init).map { CSSLengthResolver.parse($0) }
+            let parts = components(value).map { CSSLengthResolver.parse($0) }
             switch parts.count {
             case 1:
                 if let v = parts[0] { style.borderSpacingHorizontal = v; style.borderSpacingVertical = v }
@@ -1017,9 +1582,13 @@ enum ComputedStylePropertyApplier {
             style.fontWeight = cssFontWeight(value, current: style.fontWeight)
         case "font-style":
             style.isItalic = value.contains("italic") || value.contains("oblique")
+        case "direction":
+            // Decided before the element's declarations apply (`cascadedDirection`).
+            break
         case "text-align":
             if ["left", "right", "center", "justify", "start", "end"].contains(value) {
                 style.textAlign = cssAlignment(value)
+                style.textAlignIsEnd = value == "end"
                 style.blockAlignment = nil
             } else if value == "-webkit-center" || value == "-webkit-left" || value == "-webkit-right" {
                 // WebKit's legacy alignments (html.css `center`, `<div
@@ -1027,12 +1596,15 @@ enum ComputedStylePropertyApplier {
                 // no auto inline margin (`RenderBox::computeInlineDirectionMargins`).
                 let side = String(value.dropFirst("-webkit-".count))
                 style.textAlign = cssAlignment(side)
+                style.textAlignIsEnd = false
                 style.blockAlignment = cssAlignment(side)
             } else if value == "inherit" || value == "unset" {
                 style.textAlign = ctx.parent.textAlign
+                style.textAlignIsEnd = ctx.parent.textAlignIsEnd
                 style.blockAlignment = ctx.parent.blockAlignment
             } else if value == "initial" {
                 style.textAlign = .natural
+                style.textAlignIsEnd = false
                 style.blockAlignment = nil
             }
         case "hyphens", "-webkit-hyphens", "-epub-hyphens", "-moz-hyphens", "-ms-hyphens":
@@ -1044,8 +1616,11 @@ enum ComputedStylePropertyApplier {
         case "word-break":
             if ["normal", "break-all", "keep-all", "break-word"].contains(value) { style.wordBreak = value }
         case "text-align-last":
-            if value == "auto" { style.textAlignLast = nil }
-            else if ["left", "right", "center", "justify", "start", "end"].contains(value) { style.textAlignLast = cssAlignment(value) }
+            if value == "auto" { style.textAlignLast = nil; style.textAlignLastIsEnd = false }
+            else if ["left", "right", "center", "justify", "start", "end"].contains(value) {
+                style.textAlignLast = cssAlignment(value)
+                style.textAlignLastIsEnd = value == "end"
+            }
         case "text-indent":
             switch value {
             case "inherit", "unset": style.textIndent = ctx.parent.textIndent
@@ -1208,29 +1783,50 @@ enum ComputedStylePropertyApplier {
             style.rubyMerge = RubyMerge.parse(value)
         case "text-combine-upright", "-webkit-text-combine-upright", "-epub-text-combine-horizontal",
              "-ms-text-combine-horizontal", "-webkit-text-combine", "-epub-text-combine":
-            if value == "inherit" || value == "unset" { style.textCombineUpright = ctx.parent.textCombineUpright }
+            // Inherited, with no user-agent value: `revert` is `unset`.
+            if ["inherit", "unset", "revert", "revert-layer"].contains(value) {
+                style.textCombineUpright = ctx.parent.textCombineUpright
+            }
             else if value == "initial" { style.textCombineUpright = .none }
-            else if key == "-webkit-text-combine" || key == "-epub-text-combine" {
-                style.textCombineUpright = TextCombineUpright.parseLegacy(value)
-            } else {
-                style.textCombineUpright = TextCombineUpright.parse(value)
+            else {
+                // A value it does not know is ignored, and the one before it stands, as
+                // WKWebView (iOS 27.2) treats `digits 5` after `all`.
+                let parsed = key == "-webkit-text-combine" || key == "-epub-text-combine"
+                    ? TextCombineUpright.parseLegacy(value) : TextCombineUpright.parse(value)
+                if parsed.isSupported { style.textCombineUpright = parsed }
             }
         case "width": if let l = Self.inlineAxisLength(value) { style.width = l }
-        case "height": if let l = CSSLengthResolver.parse(value) { style.height = l }
+        case "height":
+            if let l = CSSLengthResolver.parse(value) {
+                style.height = l
+                markHeightAuthored(&style)
+            }
         case "transform", "-webkit-transform":
             style.transformRotate = Self.parseTransformRotate(value)
-        case "min-height": style.minHeight = CSSLengthResolver.parse(value)
-        case "max-height": style.maxHeight = CSSLengthResolver.parse(value)
-        case "max-width": if let l = Self.inlineAxisLength(value) { style.maxWidth = l }
+        // A limit's `none` (a minimum's `auto`) lifts an earlier one; a value it cannot read
+        // is ignored and the earlier one stands, as WKWebView (iOS 27.2) keeps `max-height: 20px`
+        // past `max-height: bogus`.
+        case "min-height":
+            if let length = Self.sizeLimit(value, none: "auto", inherited: ctx.parent.minHeight, parse: CSSLengthResolver.parse) {
+                style.minHeight = length
+            }
+        case "max-height":
+            if let length = Self.sizeLimit(value, none: "none", inherited: ctx.parent.maxHeight, parse: CSSLengthResolver.parse) {
+                style.maxHeight = length
+            }
+        case "max-width":
+            if let length = Self.sizeLimit(value, none: "none", inherited: ctx.parent.maxWidth, parse: Self.inlineAxisLength) {
+                style.maxWidth = length
+            }
         case "max-inline-size":
             // `none` lifts an earlier limit on the same side; an unparseable value is dropped.
             let length = value == "none" ? nil : CSSLengthResolver.parse(value)
             guard value == "none" || length != nil else { break }
             if ctx.writingMode == .horizontal { style.maxWidth = length } else { style.maxHeight = length }
         case "min-width":
-            let length = value == "auto" ? nil : CSSLengthResolver.parse(value)
-            guard value == "auto" || length != nil else { break }
-            style.minWidth = length
+            if let length = Self.sizeLimit(value, none: "auto", inherited: ctx.parent.minWidth, parse: CSSLengthResolver.parse) {
+                style.minWidth = length
+            }
         case "min-inline-size":
             let length = value == "auto" ? nil : CSSLengthResolver.parse(value)
             guard value == "auto" || length != nil else { break }
@@ -1241,8 +1837,11 @@ enum ComputedStylePropertyApplier {
         case "margin-bottom": if let l = CSSLengthResolver.parse(value) { style.marginBottom = l }
         case "margin-left": if let l = Self.inlineAxisLength(value) { style.marginLeft = l }
         case "padding":
-            let parts = value.split(separator: " ").map(String.init).map { CSSLengthResolver.parse($0) }
-            assignPadding(parts, to: &style)
+            // A function's arguments stay one component (`calc(1em + 2px)`), as in `margin`;
+            // left and right take a `calc()`, as their longhands do.
+            let components = components(value)
+            assignPadding(components.map { CSSLengthResolver.parse($0) }, sides: components.map(inlineAxisLength),
+                          to: &style)
         case "padding-top": if let l = CSSLengthResolver.parse(value) { style.paddingTop = l }
         case "padding-right": if let l = Self.inlineAxisLength(value) { style.paddingRight = l }
         case "padding-bottom": if let l = CSSLengthResolver.parse(value) { style.paddingBottom = l }
@@ -1256,7 +1855,7 @@ enum ComputedStylePropertyApplier {
             // `border: <width> <style> <color>` shorthand. Width + color + style.
             // A colour left out resets to `currentColor`, as a shorthand resets
             // every longhand it omits.
-            var color: UIColor? = nil
+            var color: PlatformColor? = nil
             for part in components(value) {
                 if let length = borderLength(part) {
                     style.pendingBorderTopWidth = length; style.pendingBorderRightWidth = length
@@ -1284,7 +1883,7 @@ enum ComputedStylePropertyApplier {
             let tokens = components(value).map(borderColorToken)
             guard (1...4).contains(tokens.count), tokens.allSatisfy({ $0 != nil }) else { break }
             let colors = tokens.map { $0! }
-            func c(_ i: Int) -> UIColor? { colors[i] }
+            func c(_ i: Int) -> PlatformColor? { colors[i] }
             switch colors.count {
             case 1: style.borderTopColor = c(0); style.borderRightColor = c(0); style.borderBottomColor = c(0); style.borderLeftColor = c(0)
             case 2: style.borderTopColor = c(0); style.borderRightColor = c(1); style.borderBottomColor = c(0); style.borderLeftColor = c(1)
@@ -1311,33 +1910,41 @@ enum ComputedStylePropertyApplier {
     }
 
     fileprivate static func applyMarginShorthand(_ value: String, to style: inout ComputedStyle) {
-        let parts = value.split(separator: " ").map(String.init).map(CSSLengthResolver.parse)
+        // A function's arguments stay one component: `calc(1em + 2px) 0` is two values. Each
+        // side reads its value as its longhand does: left and right take a `calc()`.
+        let components = components(value)
+        let parts = components.map(CSSLengthResolver.parse)
+        let sides = components.map(inlineAxisLength)
         switch parts.count {
-        case 1: if let v = parts[0] { style.marginTop = v; style.marginRight = v; style.marginBottom = v; style.marginLeft = v }
+        case 1:
+            if let v = parts[0] { style.marginTop = v; style.marginBottom = v }
+            if let v = sides[0] { style.marginRight = v; style.marginLeft = v }
         case 2:
             if let v = parts[0] { style.marginTop = v; style.marginBottom = v }
-            if let v = parts[1] { style.marginLeft = v; style.marginRight = v }
+            if let v = sides[1] { style.marginLeft = v; style.marginRight = v }
         case 3:
             if let v = parts[0] { style.marginTop = v }
-            if let v = parts[1] { style.marginLeft = v; style.marginRight = v }
+            if let v = sides[1] { style.marginLeft = v; style.marginRight = v }
             if let v = parts[2] { style.marginBottom = v }
         case 4:
             if let v = parts[0] { style.marginTop = v }
-            if let v = parts[1] { style.marginRight = v }
+            if let v = sides[1] { style.marginRight = v }
             if let v = parts[2] { style.marginBottom = v }
-            if let v = parts[3] { style.marginLeft = v }
+            if let v = sides[3] { style.marginLeft = v }
         default: break
         }
     }
 
-    fileprivate static func assignPadding(_ parts: [CSSLength?], to style: inout ComputedStyle) {
+    /// `parts` read as top and bottom read a length, `sides` as left and right do.
+    fileprivate static func assignPadding(_ parts: [CSSLength?], sides: [CSSLength?], to style: inout ComputedStyle) {
         guard !parts.isEmpty else { return }
         func value(_ i: Int) -> CSSLength { if let v = parts[i] { return v }; return .px(0) }
+        func side(_ i: Int) -> CSSLength { if let v = sides[i] { return v }; return .px(0) }
         switch parts.count {
-        case 1: style.paddingTop = value(0); style.paddingRight = value(0); style.paddingBottom = value(0); style.paddingLeft = value(0)
-        case 2: style.paddingTop = value(0); style.paddingRight = value(1); style.paddingBottom = value(0); style.paddingLeft = value(1)
-        case 3: style.paddingTop = value(0); style.paddingRight = value(1); style.paddingBottom = value(2); style.paddingLeft = value(1)
-        default: style.paddingTop = value(0); style.paddingRight = value(1); style.paddingBottom = value(2); style.paddingLeft = value(3)
+        case 1: style.paddingTop = value(0); style.paddingRight = side(0); style.paddingBottom = value(0); style.paddingLeft = side(0)
+        case 2: style.paddingTop = value(0); style.paddingRight = side(1); style.paddingBottom = value(0); style.paddingLeft = side(1)
+        case 3: style.paddingTop = value(0); style.paddingRight = side(1); style.paddingBottom = value(2); style.paddingLeft = side(1)
+        default: style.paddingTop = value(0); style.paddingRight = side(1); style.paddingBottom = value(2); style.paddingLeft = side(3)
         }
     }
 
@@ -1361,6 +1968,17 @@ enum ComputedStylePropertyApplier {
     /// (`BrowserLayoutCapabilityScanner.takesCalc`).
     fileprivate static func inlineAxisLength(_ value: String) -> CSSLength? {
         CSSLengthResolver.parse(value) ?? CSSLengthResolver.parseCalc(value)
+    }
+
+    /// A `min-`/`max-` size: `.some(nil)` lifts the limit (`none`, a minimum's `auto`, the
+    /// initial value), nil ignores a value it cannot read.
+    fileprivate static func sizeLimit(_ value: String, none: String, inherited: CSSLength?,
+                                      parse: (String) -> CSSLength?) -> CSSLength?? {
+        switch value {
+        case none, "initial", "unset", "revert", "revert-layer": return .some(nil)
+        case "inherit": return .some(inherited)
+        default: return parse(value).map { .some($0) }
+        }
     }
 
     /// A `gap` value; `normal` is no gap in a flex container.
@@ -1390,7 +2008,7 @@ enum ComputedStylePropertyApplier {
         default:
             var numbers: [CGFloat] = []
             var basis: (length: CSSLength?, isAuto: Bool)?
-            for part in value.split(separator: " ").map(String.init) {
+            for part in components(value) {
                 // A unitless number is a factor until two are read; then `0` is the basis.
                 if let number = Double(part), number >= 0, numbers.count < 2 {
                     numbers.append(CGFloat(number))
@@ -1436,7 +2054,7 @@ enum ComputedStylePropertyApplier {
         _ value: String,
         to style: inout ComputedStyle
     ) {
-        let widths = value.split(separator: " ").map(String.init).map(borderLength)
+        let widths = components(value).map(borderLength)
         guard !widths.isEmpty else { return }
         func w(_ i: Int) -> CSSLength? { widths[min(i, widths.count - 1)] }
         switch widths.count {
@@ -1448,8 +2066,7 @@ enum ComputedStylePropertyApplier {
     }
 
     fileprivate static func shorthandBackgroundColor(_ value: String) -> String {
-        value.split(separator: " ")
-            .map(String.init)
+        components(value)
             .first { $0.hasPrefix("#") || $0.hasPrefix("rgb") || $0.hasPrefix("hsl") }
             ?? ""
     }
@@ -1467,21 +2084,21 @@ enum ComputedStylePropertyApplier {
 
     /// A decoration colour: `.some(nil)` for `currentColor`, clear for
     /// `transparent`, nil for a token that is not a colour.
-    fileprivate static func decorationColorToken(_ part: String) -> UIColor?? {
+    fileprivate static func decorationColorToken(_ part: String) -> PlatformColor?? {
         if part == "transparent" { return .some(.clear) }
         return borderColorToken(part)
     }
 
     /// A border colour: `.some(nil)` for `currentColor`, nil for a token that
     /// is not a colour.
-    fileprivate static func borderColorToken(_ part: String) -> UIColor?? {
+    fileprivate static func borderColorToken(_ part: String) -> PlatformColor?? {
         if part.lowercased() == "currentcolor" { return .some(nil) }
         return parseColor(part).map { .some($0) }
     }
 
     /// A value's space-separated components, keeping a function's arguments
     /// (`rgb(0, 0, 0)`) in one.
-    fileprivate static func components(_ value: String) -> [String] {
+    static func components(_ value: String) -> [String] {
         var result: [String] = []
         var current = ""
         var depth = 0
@@ -1543,7 +2160,7 @@ enum ComputedStylePropertyApplier {
         side: String
     ) {
         // The side's colour alone; one left out resets to `currentColor`.
-        var color: UIColor? = nil
+        var color: PlatformColor? = nil
         defer {
             switch side {
             case "top": style.borderTopColor = color
@@ -1758,6 +2375,9 @@ enum ComputedStylePropertyApplier {
         }
     }
 
+    /// `start` stays `.natural`, which each line resolves against its block's direction.
+    /// `end` is the right until `resolveEndAlignments` gives it the side the element's own
+    /// direction does; the keyword is what a child inherits (`textAlignIsEnd`).
     fileprivate static func cssAlignment(_ raw: String) -> NSTextAlignment {
         switch raw {
         case "left": return .left
@@ -1768,7 +2388,7 @@ enum ComputedStylePropertyApplier {
         }
     }
 
-    fileprivate static func parseColor(_ raw: String) -> UIColor? {
+    fileprivate static func parseColor(_ raw: String) -> PlatformColor? {
         if raw == "transparent" { return nil }
         if raw == "currentcolor" { return nil }
         if raw.hasPrefix("#") {
@@ -1779,12 +2399,12 @@ enum ComputedStylePropertyApplier {
                 let r = CGFloat((value >> 8) & 0xF) / 15
                 let g = CGFloat((value >> 4) & 0xF) / 15
                 let b = CGFloat(value & 0xF) / 15
-                return UIColor(red: r, green: g, blue: b, alpha: 1)
+                return PlatformColor(red: r, green: g, blue: b, alpha: 1)
             case 6:
                 let r = CGFloat((value >> 16) & 0xFF) / 255
                 let g = CGFloat((value >> 8) & 0xFF) / 255
                 let b = CGFloat(value & 0xFF) / 255
-                return UIColor(red: r, green: g, blue: b, alpha: 1)
+                return PlatformColor(red: r, green: g, blue: b, alpha: 1)
             default: return nil
             }
         }
@@ -1792,18 +2412,18 @@ enum ComputedStylePropertyApplier {
             let inner = raw.dropFirst(4).dropLast()
             let comps = inner.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             guard comps.count == 3 else { return nil }
-            return UIColor(red: comps[0]/255, green: comps[1]/255, blue: comps[2]/255, alpha: 1)
+            return PlatformColor(red: comps[0]/255, green: comps[1]/255, blue: comps[2]/255, alpha: 1)
         }
         if raw.hasPrefix("rgba(") {
             let inner = raw.dropFirst(5).dropLast()
             let comps = inner.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             guard comps.count == 4 else { return nil }
-            return UIColor(red: comps[0]/255, green: comps[1]/255, blue: comps[2]/255, alpha: comps[3])
+            return PlatformColor(red: comps[0]/255, green: comps[1]/255, blue: comps[2]/255, alpha: comps[3])
         }
         // CSS's values, not UIKit's: `UIColor.gray` is 127.5 and
         // `UIColor.green` is #00FF00 where CSS has 128 and #008000.
         guard let named = CSSNamedColors.table[raw] else { return nil }
-        return UIColor(red: CGFloat(named.red) / 255, green: CGFloat(named.green) / 255,
+        return PlatformColor(red: CGFloat(named.red) / 255, green: CGFloat(named.green) / 255,
                        blue: CGFloat(named.blue) / 255, alpha: 1)
     }
 }

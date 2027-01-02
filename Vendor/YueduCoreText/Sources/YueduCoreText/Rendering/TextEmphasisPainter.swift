@@ -1,5 +1,9 @@
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// Draws a text item's emphasis marks as WebKit does (`FontCascade::drawEmphasisMarks`):
@@ -17,7 +21,7 @@ enum TextEmphasisPainter {
     /// `cellWidth` and `cellMiddle` place a 縦中横 cell's one mark: the
     /// item's width, and its middle from its baseline.
     static func draw(
-        _ paint: TextEmphasisPaint, textColor: UIColor, vertical: Bool,
+        _ paint: TextEmphasisPaint, textColor: PlatformColor, vertical: Bool,
         line: CTLine, string: NSAttributedString, cellWidth: CGFloat = 0, cellMiddle: CGFloat = 0,
         in context: CGContext
     ) {

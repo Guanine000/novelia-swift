@@ -1,5 +1,9 @@
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// Selection, annotations and narration all consume the shaped display text.
@@ -10,22 +14,31 @@ public enum BrowserTextGeometry {
             guard case .text(let text) = item else { return nil }
             let part = NSIntersectionRange(text.sourceRange, range)
             guard part.length > 0 else { return nil }
-            guard case .linear(let shapedRange) = text.sourceMapping,
-                  let line = text.ctLine else { return text.rect.rawValue }
-            let start = shapedRange.location + part.location - text.sourceRange.location
-            let end = start + part.length
-            let lineRange = CTLineGetStringRange(line)
-            guard start >= lineRange.location, end <= lineRange.location + lineRange.length else { return nil }
-            let origin = physicalOrigin(line, shapedRange: shapedRange)
-            let a = GlyphBoundary.offset(line, at: start) - origin
-            let b = GlyphBoundary.offset(line, at: end) - origin
-            if text.writingMode == .verticalRTL {
-                return CGRect(x: text.rect.minX, y: text.rect.minY + min(a, b),
-                              width: text.rect.width, height: max(1, abs(b - a)))
-            }
-            return CGRect(x: text.rect.minX + min(a, b), y: text.rect.minY,
-                          width: max(1, abs(b - a)), height: text.rect.height)
+            // A 縦中横 cell reads as one character of its column: any of it is the cell, as
+            // wide as the column.
+            if let column = text.columnOfCell { return column }
+            return glyphRect(of: text, part: part)
         }
+    }
+
+    /// The glyphs of `part`, a range inside `text`: as tall as the text's line and as long as
+    /// the glyphs along it.
+    private static func glyphRect(of text: DisplayTextItem, part: NSRange) -> CGRect? {
+        guard case .linear(let shapedRange) = text.sourceMapping,
+              let line = text.ctLine else { return text.rect.rawValue }
+        let start = shapedRange.location + part.location - text.sourceRange.location
+        let end = start + part.length
+        let lineRange = CTLineGetStringRange(line)
+        guard start >= lineRange.location, end <= lineRange.location + lineRange.length else { return nil }
+        let origin = physicalOrigin(line, shapedRange: shapedRange)
+        let a = GlyphBoundary.offset(line, at: start) - origin
+        let b = GlyphBoundary.offset(line, at: end) - origin
+        if text.writingMode == .verticalRTL {
+            return CGRect(x: text.rect.minX, y: text.rect.minY + min(a, b),
+                          width: text.rect.width, height: max(1, abs(b - a)))
+        }
+        return CGRect(x: text.rect.minX + min(a, b), y: text.rect.minY,
+                      width: max(1, abs(b - a)), height: text.rect.height)
     }
 
     public static func range(at point: CGPoint, in list: DisplayList, source: NSString, nearest: Bool = false) -> NSRange? {
@@ -33,14 +46,19 @@ public enum BrowserTextGeometry {
             guard case .text(let text) = item, text.sourceRange.length > 0 else { return nil }
             return text
         }
-        let target = texts.reversed().first { $0.rect.contains(point) } ?? (nearest ? texts.min {
-            distance(point, to: $0.rect.rawValue) < distance(point, to: $1.rect.rawValue)
+        let target = texts.reversed().first { $0.hitRect.contains(point) } ?? (nearest ? texts.min {
+            distance(point, to: $0.hitRect) < distance(point, to: $1.hitRect)
         } : nil)
         guard let text = target else { return nil }
         guard case .linear(let shapedRange) = text.sourceMapping,
               let line = text.ctLine else { return text.sourceRange }
         let origin = physicalOrigin(line, shapedRange: shapedRange)
-        let shaped = GlyphBoundary.index(line, at: (text.writingMode == .horizontal ? point.x - text.rect.minX : point.y - text.rect.minY) + origin)
+        // Across a 縦中横 cell's column, the cell's glyphs are what is under the finger.
+        let column = text.columnOfCell
+        let finger = column == nil ? point
+            : CGPoint(x: min(max(point.x, text.rect.minX), text.rect.maxX), y: text.rect.midY)
+        let along = text.writingMode == .horizontal ? finger.x - text.rect.minX : finger.y - text.rect.minY
+        let shaped = GlyphBoundary.index(line, at: along + origin)
         guard shaped != kCFNotFound else { return nil }
         let offset = min(NSMaxRange(text.sourceRange) - 1,
                          max(text.sourceRange.location, text.sourceRange.location + shaped - shapedRange.location))
@@ -51,7 +69,14 @@ public enum BrowserTextGeometry {
         let candidate = source.rangeOfComposedCharacterSequence(at: offset)
         let previous = source.rangeOfComposedCharacterSequence(at: max(0, offset - 1))
         for range in [candidate, previous] {
-            if rects(in: list, range: range).contains(where: { $0.contains(point) }) { return range }
+            if column != nil {
+                // A cell's every character is selected as the whole column: which one is under
+                // the finger is told by its glyphs.
+                let part = NSIntersectionRange(text.sourceRange, range)
+                if part.length > 0, glyphRect(of: text, part: part)?.contains(finger) == true { return range }
+            } else if rects(in: list, range: range).contains(where: { $0.contains(point) }) {
+                return range
+            }
         }
         return candidate
     }
@@ -64,6 +89,12 @@ public enum BrowserTextGeometry {
                   case .linear(let shapedRange) = text.sourceMapping,
                   let line = text.ctLine else { continue }
             let index = shapedRange.location + offset - text.sourceRange.location
+            if let column = text.columnOfCell {
+                // A caret in a 縦中横 cell is one of its column's: across it, at the cell's
+                // characters' share of its height.
+                let share = CGFloat(offset - text.sourceRange.location) / CGFloat(max(1, text.sourceRange.length))
+                return CGPoint(x: isEnd ? column.minX : column.maxX, y: column.minY + share * column.height)
+            }
             if text.writingMode == .verticalRTL {
                 return CGPoint(x: isEnd ? text.rect.minX : text.rect.maxX,
                     y: text.rect.minY + GlyphBoundary.offset(line, at: index) - physicalOrigin(line, shapedRange: shapedRange))
@@ -86,4 +117,15 @@ public enum BrowserTextGeometry {
         let dy = max(r.minY - p.y, 0, p.y - r.maxY)
         return dx * dx + dy * dy
     }
+}
+
+extension DisplayTextItem {
+    /// A 縦中横 cell's column (`CombinedUprightColumn`); nil for any other text.
+    var columnOfCell: CGRect? {
+        guard let rect = combinedUpright?.rect, !rect.isNull else { return nil }
+        return rect
+    }
+
+    /// Where the text is found and selected: a 縦中横 cell's column, the text's rect otherwise.
+    var hitRect: CGRect { columnOfCell ?? rect.rawValue }
 }

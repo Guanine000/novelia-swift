@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// A chapter's html/body background. CSS propagates it to the canvas — for a
 /// reader, the whole screen, margins included — instead of painting it inside
@@ -6,7 +11,7 @@ import UIKit
 /// (`BrowserLayoutSession.injectBodyBackground`); a continuous chapter has no
 /// page to inject it into, so its scroll host draws it behind the chapter.
 public struct BrowserPageBackground: @unchecked Sendable, Equatable {
-    public let color: UIColor?
+    public let color: PlatformColor?
     public let imageSource: String?
     /// `background-attachment: fixed`: placed against the screen and still
     /// while the text scrolls over it.

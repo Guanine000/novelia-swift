@@ -102,6 +102,23 @@ public enum BrowserLayoutCapabilityScanner {
         "width", "max-width", "margin-left", "margin-right", "padding-left", "padding-right", "left", "right",
     ]
 
+    /// Whether a `margin` or `padding` shorthand holds a function only where it gives the left
+    /// or right side, each a sum `parseCalc` reads: the shorthand then sets each side as its
+    /// longhand would (`ComputedStylePropertyApplier.applyMarginShorthand`, `assignPadding`).
+    static func calcOnlyOnTheSides(_ value: String) -> Bool {
+        let components = ComputedStylePropertyApplier.components(value)
+        let sides: Set<Int>
+        switch components.count {
+        case 2, 3: sides = [1]
+        case 4: sides = [1, 3]
+        default: return false
+        }
+        return components.indices.allSatisfy { index in
+            !components[index].contains("(")
+                || (sides.contains(index) && CSSLengthResolver.parseCalc(components[index]) != nil)
+        }
+    }
+
     public static func scan(input: CSSFrontendInput, writingMode: ReaderWritingMode = .horizontal) -> BrowserLayoutCapabilityResult {
         scan(input: input, writingMode: writingMode, configuration: .init())
     }
@@ -144,17 +161,8 @@ public enum BrowserLayoutCapabilityScanner {
             if ["writing-mode", "-webkit-writing-mode", "-epub-writing-mode"].contains(k) {
                 return v == "vertical-rl" || v == "inherit" ? nil : .verticalWritingMode
             }
-            if ["text-combine-upright", "-webkit-text-combine-upright", "-epub-text-combine-horizontal",
-                "-ms-text-combine-horizontal"].contains(k) {
-                return ["inherit", "initial", "unset"].contains(v) || TextCombineUpright.parse(v).isSupported
-                    ? nil : .verticalWritingMode
-            }
-            if ["-webkit-text-combine", "-epub-text-combine"].contains(k) {
-                return ["inherit", "initial", "unset"].contains(v) || TextCombineUpright.parseLegacy(v).isSupported
-                    ? nil : .verticalWritingMode
-            }
-            if k.contains("text-combine"), v != "none" { return .verticalWritingMode }
-            if k.contains("text-orientation"), v != "mixed" { return .verticalWritingMode }
+            // `text-combine-upright`, `text-orientation` and their spellings: the cascade
+            // drops a value it does not know, as WKWebView does, and a spelling it does not read.
         }
         return layoutAffectingDeclaration(key: key, value: value)
     }
@@ -206,8 +214,8 @@ public enum BrowserLayoutCapabilityScanner {
         if k == "display" {
             // A flex container is admitted by what it holds (`FlexSupport`).
             if v.contains("grid") { return .unknownBlockDisplay }
-            // Table roles are admitted structurally by TableSupport; the column,
-            // caption and inline-table roles are not in the subset.
+            // Table roles are admitted structurally by TableSupport (an
+            // inline-table only around plain content).
             if v.contains("table"), !TableSupport.supportedDisplayValues.contains(v) { return .table }
         }
         // Flex containers are laid out (`FlexLayout`) and admitted by what
@@ -217,9 +225,10 @@ public enum BrowserLayoutCapabilityScanner {
         if k.hasPrefix("grid-") { return .flexGrid }
         if v.contains("calc(") || v.contains("min(") || v.contains("max(") || v.contains("clamp(") {
             // A sum of lengths and percentages on a property measured across the page is laid
-            // out (`CSSLengthResolver.parseCalc`); in vertical text those properties run down
-            // the column, and admission turns the chapter away there (`CalcSupport`).
+            // out (`CSSLengthResolver.parseCalc`), in vertical text too, where those properties
+            // run on the block axis (`VerticalTextSupport`).
             if takesCalc.contains(k), CSSLengthResolver.parseCalc(v) != nil { return nil }
+            if k == "margin" || k == "padding", calcOnlyOnTheSides(v) { return nil }
             return .calcOrModernFunctions
         }
         if k == "writing-mode"

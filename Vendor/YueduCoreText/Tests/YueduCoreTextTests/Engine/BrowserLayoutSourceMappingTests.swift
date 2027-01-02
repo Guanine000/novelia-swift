@@ -70,6 +70,26 @@ struct BrowserLayoutSourceMappingTests {
         #expect(visiblePrefix == "")
     }
 
+    /// An id whose element holds no text before a block resolves to where the next content
+    /// starts: a block of blocks (Project Gutenberg's `<div class="chapter" id="…"><p>…`),
+    /// an empty block, and an empty inline element (`<p><a id="…"></a></p><h2>…`).
+    @Test func idWithoutTextOfItsOwnResolvesToTheNextContent() async throws {
+        let html = """
+        <html><body><p>Intro.</p>\
+        <div id="sec"><p>Section text.</p><p>More.</p></div>\
+        <div id="empty"></div><p>Tail.</p>\
+        <p><a id="mark"></a></p><h2>Heading</h2>\
+        <p>End <span id="last"></span></p>\
+        </body></html>
+        """
+        let (_, doc) = try await BrowserLayoutTestSupport.layout(html)
+        let source = doc.lastSourceText as NSString
+        #expect(doc.lastAnchorOffsets["sec"] == source.range(of: "Section text.").location)
+        #expect(doc.lastAnchorOffsets["empty"] == source.range(of: "Tail.").location)
+        #expect(doc.lastAnchorOffsets["mark"] == source.range(of: "Heading").location)
+        #expect(doc.lastAnchorOffsets["last"] == source.length)
+    }
+
     @Test func linkSpanningLinesAndPagesKeepsTarget() async throws {
         let inner = String(repeating: "linked ", count: 30)  // spans multiple lines/pages
         let html = """

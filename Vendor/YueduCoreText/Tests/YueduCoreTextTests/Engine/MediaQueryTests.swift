@@ -127,7 +127,8 @@ struct MediaQueryTests {
         let html = "<html><head><script src=\"../Misc/main.js\" type=\"text/javascript\"></script></head><body><p>x</p><script>1</script></body></html>"
         let result = BrowserLayoutCapabilityScanner.scan(html: html, cssTexts: [])
         #expect(result.supported, "\(result.unsupportedFeatures)")
+        // Nor is what the script would have drawn on: a canvas is an empty box (EmbeddedContentTests).
         let canvas = "<html><body><p>x</p><canvas></canvas><script>draw()</script></body></html>"
-        #expect(BrowserLayoutCapabilityScanner.scan(html: canvas, cssTexts: []).unsupportedFeatures == [.scriptedInteractive])
+        #expect(BrowserLayoutCapabilityScanner.scan(html: canvas, cssTexts: []).supported)
     }
 }

@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 extension CJKTypography {
     static let language = NSAttributedString.Key(kCTLanguageAttributeName as String)
@@ -70,7 +74,7 @@ extension CJKTypography {
         // that style's language, and `slot * 2 + 1` also draws it in that style's stand-in.
         // Integers, not structs, because this runs on every paragraph a layout shapes.
         let styleSlot = RunCoverage.slot(style)
-        struct Change { let range: NSRange; let tag: String; let font: UIFont?; let replaced: UIFont? }
+        struct Change { let range: NSRange; let tag: String; let font: PlatformFont?; let replaced: PlatformFont? }
         var changes: [Change] = []
         text.enumerateAttribute(.font, in: whole) { value, run, _ in
             let start = run.location - whole.location
@@ -78,16 +82,16 @@ extension CJKTypography {
             guard (start..<end).contains(where: { kinds[$0].isCJK || kinds[$0] == .shared || kinds[$0] == .neutral })
             else { return }
             let current = value.flatMap(ctFont)
-            let replaced = current.map { $0 as UIFont }
+            let replaced = current.map { $0 as PlatformFont }
             var coverage = RunCoverage(units: Array(units[start..<end]), font: current)
-            var standIns: [UIFont?] = [nil, nil, nil, nil]
+            var standIns: [PlatformFont?] = [nil, nil, nil, nil]
             var decided = -1
             var segmentStart = start
             func flush(upTo index: Int) {
                 guard decided >= 0, index > segmentStart else { return }
                 let slot = decided / 2
                 let target = RunCoverage.styles[slot]
-                var font: UIFont? = nil
+                var font: PlatformFont? = nil
                 if decided & 1 == 1 {
                     font = standIns[slot] ?? CJKFontLookup.standIn(for: target, like: current)
                     standIns[slot] = font
@@ -255,7 +259,7 @@ private struct RunCoverage {
     private let stack: CJKFontLookup.Stack
     /// Whether the run's own fonts have each character.
     let covered: [Bool]
-    private var standIns: [UIFont?] = [nil, nil, nil, nil]
+    private var standIns: [PlatformFont?] = [nil, nil, nil, nil]
     private var standInGlyphs: [[CGGlyph]] = [[], [], [], []]
 
     static let styles: [CJKTypographyStyle] = [.traditional, .simplified, .japanese, .korean]
@@ -304,7 +308,7 @@ enum CJKFontLookup {
         let bold: Bool
         let a: CGFloat, b: CGFloat, c: CGFloat, d: CGFloat
     }
-    nonisolated(unsafe) private static var standIns: [StandInKey: UIFont] = [:]
+    nonisolated(unsafe) private static var standIns: [StandInKey: PlatformFont] = [:]
     nonisolated(unsafe) private static var stacks: [String: Stack] = [:]
     private static let lock = NSLock()
 
@@ -347,7 +351,7 @@ enum CJKFontLookup {
     /// The style's font at `font`'s size, bold when it is bold, slanted as it is
     /// slanted. An italic face without a slant of its own gets the 0.2 shear the
     /// engines synthesize for faces without italics (`FontTraits.synthesizedObliqueFont`).
-    static func standIn(for style: CJKTypographyStyle, like font: CTFont?) -> UIFont {
+    static func standIn(for style: CJKTypographyStyle, like font: CTFont?) -> PlatformFont {
         let size = font.map(CTFontGetSize) ?? 17
         let traits = font.map(CTFontGetSymbolicTraits) ?? []
         var matrix = font.map(CTFontGetMatrix) ?? .identity
@@ -367,7 +371,7 @@ enum CJKFontLookup {
         let standIn: CTFont = matrix.isIdentity
             ? CTFontCreateWithFontDescriptor(descriptor, size, nil)
             : CTFontCreateWithFontDescriptor(descriptor, size, &matrix)
-        let font = standIn as UIFont
+        let font = standIn as PlatformFont
         lock.withLock { standIns[key] = font }
         return font
     }

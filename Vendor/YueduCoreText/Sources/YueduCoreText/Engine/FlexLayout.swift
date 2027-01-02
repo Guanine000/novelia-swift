@@ -1,6 +1,10 @@
 import CoreGraphics
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// Flex layout (CSS Flexbox Level 1), in horizontal text.
@@ -17,7 +21,8 @@ import YueduCoreTextTypography
 ///   `min-width`/`max-width` and the content-based minimum of §4.5;
 /// - `justify-content`, `align-items`, `align-self`, and `auto` margins;
 /// - in a column, `justify-content` and `flex-grow` when the container has a
-///   height of its own to share out.
+///   height of its own to share out, and `flex-basis` as an item's size, its
+///   content the least.
 ///
 /// What is not: reversed directions and `order` (admission turns them away),
 /// baseline alignment (items are aligned to the line's start), `align-content`
@@ -37,7 +42,7 @@ enum FlexLayout {
         let rootFontSize: CGFloat
         let textWritingMode: ReaderWritingMode?
         let sourceText: String
-        let fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)?
+        let fontResolver: (([String], Int, Bool, CGFloat) -> PlatformFont?)?
         let cjkTypographyStyle: CJKTypographyStyle?
         let fragmentHeight: CGFloat?
         let viewportHeight: CGFloat?
@@ -62,6 +67,8 @@ enum FlexLayout {
         var shrink: CGFloat = 1
         var align = FlexAlignment.stretch
         var hasAutoHeight = true
+        /// `flex-basis` along a column, content box: nil when auto or a percentage.
+        var columnBasis: CGFloat? = nil
         var isPicture = false
         var isFlexContainer = false
         /// Used content width.
@@ -286,6 +293,11 @@ enum FlexLayout {
             let size = item.specifiedWidth ?? (stretches ? available : min(item.base, available))
             item.main = max(item.minimum ?? 0, min(size, item.maximum), 0)
             item.height = layOut(item, forcedContentHeight: nil, env: env)
+            // A basis is the item's size along the column, its content the least it takes
+            // (§4.5, §9.2); the column has no height of its own here to grow or shrink it into.
+            if let basis = item.columnBasis, item.hasAutoHeight, basis > item.box.contentSize.height {
+                stretch(&item, by: basis - item.box.contentSize.height, env: env)
+            }
             total += item.outerHeight
             items[index] = item
         }
@@ -489,8 +501,13 @@ enum FlexLayout {
         } else {
             item.base = item.specifiedWidth ?? state.maxContentWidth
         }
-        if !parent.style.flexIsColumn, let basis = style.flex.basis, let used = length(basis) {
-            item.base = max(0, used - extras)
+        if let basis = style.flex.basis, let used = length(basis) {
+            if !parent.style.flexIsColumn {
+                item.base = max(0, used - extras)
+            } else if !basis.containsPercentage {
+                // Along a column, of a height it does not know, a percentage is auto.
+                item.columnBasis = max(0, used - (style.boxSizingBorderBox ? item.padding.vertical + item.borders.vertical : 0))
+            }
         }
         return item
     }
@@ -498,8 +515,9 @@ enum FlexLayout {
     // MARK: - Content-based minimum
 
     /// The narrowest the box's content can be set without overflowing: its
-    /// longest unbreakable piece. Content box.
-    private static func minContentWidth(of box: BlockBox, containerWidth: CGFloat, env: Environment) -> CGFloat {
+    /// longest unbreakable piece. Content box. A table's caption is measured
+    /// with it too (`BoxTreeBuilder.tableWrapper`).
+    static func minContentWidth(of box: BlockBox, containerWidth: CGFloat, env: Environment) -> CGFloat {
         if let attachment = box.imageAttachment { return attachment.usedSize.width }
         let style = box.flexItem?.authored ?? box.style
         var widest = minContentWidth(of: box.inlineRuns, env: env)
@@ -563,6 +581,12 @@ enum FlexLayout {
                 widest = max(widest, content)
                 continue
             }
+            if run.decorationEdge != nil {
+                // Joined to the word beside it (U+2060), so it widens that word.
+                token.append(InlineLayout.measuredText(of: run, rootFontSize: env.rootFontSize,
+                                                       percentBase: 0, resolver: env.fontResolver))
+                continue
+            }
             let attributes = InlineLayout.textAttributes(for: run.style, resolver: env.fontResolver)
             if run.style.whiteSpace == .nowrap || run.style.whiteSpace == .pre {
                 token.append(NSAttributedString(string: run.shapedText, attributes: attributes))
@@ -584,7 +608,7 @@ enum FlexLayout {
     }
 }
 
-private extension Character {
+extension Character {
     /// Han, kana, hangul and their full-width punctuation: a line may break
     /// before and after each (UAX #14 class ID and its neighbours).
     var breaksOnEitherSide: Bool {

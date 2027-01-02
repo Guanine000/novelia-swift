@@ -1,6 +1,11 @@
 import Foundation
 import SwiftSoup
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// One chapter's markup and stylesheets, parsed once.
 ///
@@ -45,14 +50,14 @@ public final class BrowserChapterDocument {
         parsed = try CurrentCSSFrontend.parse(input: input, metrics: &metrics)
     }
 
-    /// Parses `input` on the global concurrent executor and hands the document to the
+    /// Parses `input` on a layout thread (`LayoutStack`) and hands the document to the
     /// caller's isolation domain. Same result as `init(input:)`, without blocking the
     /// caller's actor.
     public static func parse(input: CSSFrontendInput) async throws -> sending BrowserChapterDocument {
-        try BrowserChapterDocument(input: input)
+        try await LayoutStack.run(input) { try BrowserChapterDocument(input: $0) }
     }
 
-    /// Evaluates `document` on the global concurrent executor and hands the evaluation
+    /// Evaluates `document` on a layout thread (`LayoutStack`) and hands the evaluation
     /// to the caller's isolation domain. Same result as `document.evaluate(…)`.
     ///
     /// The document and the configuration move into the evaluation (it keeps both), so
@@ -62,7 +67,9 @@ public final class BrowserChapterDocument {
     public static func evaluate(_ document: sending BrowserChapterDocument,
                                 configuration: sending BrowserLayoutConfig,
                                 writingMode: ReaderWritingMode? = nil) async -> sending BrowserChapterEvaluation {
-        document.evaluate(configuration: configuration, writingMode: writingMode)
+        await LayoutStack.perform((document, configuration)) {
+            $0.0.evaluate(configuration: $0.1, writingMode: writingMode)
+        }
     }
 
     /// Styles the chapter for `configuration` and judges it for the browser engine.
@@ -80,14 +87,27 @@ public final class BrowserChapterDocument {
         configuration.writingMode = mode
         var metrics = LayoutMetrics()
         let cascade = try? CurrentCSSFrontend.cascade(parsed, config: configuration, metrics: &metrics)
-        let capabilities = BrowserChapterAdmission.judge(parsed: parsed, cascade: cascade, writingMode: mode,
-                                                         media: configuration.mediaEnvironment)
+        let embeds = cascade.map {
+            ExternalEmbeds.collect(in: $0.result.rootNode, sources: $0.result.externalEmbedSources,
+                                   config: configuration)
+        }
+        let externalRequests = embeds?.requests ?? []
+        let capabilities = BrowserChapterAdmission.judge(
+            parsed: parsed, cascade: cascade, writingMode: mode, media: configuration.mediaEnvironment,
+            externalEmbeds: configuration.supportedExternalEmbeds.subtracting(embeds?.unplaceable ?? []),
+            externalRequests: Dictionary(uniqueKeysWithValues: externalRequests.map { ($0.nodeID, $0.request) }),
+            mediaKinds: configuration.supportedMediaKinds)
         let prepared = cascade.map {
             BrowserLayoutDocument.PreparedFrontend(result: $0.result,
                                                    stages: parsed.parseStages.merging(metrics.stages) { $0 + $1 })
         }
         return BrowserChapterEvaluation(document: self, configuration: configuration, writingMode: mode,
-                                        capabilities: capabilities, preparedFrontend: prepared)
+                                        capabilities: capabilities, preparedFrontend: prepared,
+                                        backgroundImageSources: prepared.map {
+                                            BoxBackgroundLayer.sources(rootElement: $0.result.rootElementStyle,
+                                                                       in: $0.result.rootNode)
+                                        } ?? [],
+                                        externalRenderRequests: externalRequests.map(\.request))
     }
 }
 
@@ -108,13 +128,29 @@ public final class BrowserChapterEvaluation {
     /// `nil` when the markup has no `<body>`.
     let preparedFrontend: BrowserLayoutDocument.PreparedFrontend?
 
+    /// Every `background-image` source the chapter's displayed elements name,
+    /// once each, in document order: the page's and the elements' own. The host
+    /// loads them with the chapter's pictures, before layout: a page or a scroll
+    /// document looks each one up in the image loader it was made with, and draws
+    /// what it finds. Collected with the style tree, so reading it costs nothing.
+    public let backgroundImageSources: [String]
+
+    /// What the host draws before layout, in document order: every displayed element
+    /// of a kind `configuration.supportedExternalEmbeds` lists (`BrowserExternalRenderRequest`).
+    /// Empty when the configuration lists none. Equal elements in the same style share
+    /// a key and appear once for each element.
+    public let externalRenderRequests: [BrowserExternalRenderRequest]
+
     init(document: BrowserChapterDocument, configuration: BrowserLayoutConfig, writingMode: ReaderWritingMode,
-         capabilities: BrowserLayoutCapabilityResult, preparedFrontend: BrowserLayoutDocument.PreparedFrontend?) {
+         capabilities: BrowserLayoutCapabilityResult, preparedFrontend: BrowserLayoutDocument.PreparedFrontend?,
+         backgroundImageSources: [String], externalRenderRequests: [BrowserExternalRenderRequest]) {
         self.document = document
         self.configuration = configuration
         self.writingMode = writingMode
         self.capabilities = capabilities
         self.preparedFrontend = preparedFrontend
+        self.backgroundImageSources = backgroundImageSources
+        self.externalRenderRequests = externalRenderRequests
     }
 
     /// A configuration a session may use this evaluation's style tree with: the same
@@ -129,7 +165,9 @@ public final class BrowserChapterEvaluation {
     public func rebound(to configuration: BrowserLayoutConfig) -> BrowserChapterEvaluation? {
         guard accepts(configuration) else { return nil }
         return BrowserChapterEvaluation(document: document, configuration: configuration, writingMode: writingMode,
-                                        capabilities: capabilities, preparedFrontend: preparedFrontend)
+                                        capabilities: capabilities, preparedFrontend: preparedFrontend,
+                                        backgroundImageSources: backgroundImageSources,
+                                        externalRenderRequests: externalRenderRequests)
     }
 }
 
@@ -139,23 +177,34 @@ extension BrowserLayoutConfig {
     struct CascadeInputs: Equatable {
         let rootFontSize: CGFloat
         let fontFamilies: [String]
-        let textColor: UIColor
-        let backgroundColor: UIColor
+        let textColor: PlatformColor
+        let backgroundColor: PlatformColor
         let lineHeight: CGFloat?
         let lineSpacing: CGFloat
         let paragraphSpacing: CGFloat
         let letterSpacing: CGFloat
+        let letterSpacesTextIndent: Bool
         let isBold: Bool
         let defaultTextAlignment: NSTextAlignment
         /// Logical properties resolve to physical sides by writing mode.
         let writingMode: ReaderWritingMode
+        /// The style tree holds the converted text.
+        let textConversion: String?
+        /// Admission and the drawn elements follow it.
+        let supportedExternalEmbeds: Set<BrowserExternalEmbedKind>
+        /// Which media elements become cards.
+        let supportedMediaKinds: Set<EPUBMediaKind>
     }
 
     var cascadeInputs: CascadeInputs {
         CascadeInputs(rootFontSize: rootFontSize, fontFamilies: fontFamilies, textColor: textColor,
                       backgroundColor: backgroundColor, lineHeight: lineHeight, lineSpacing: lineSpacing,
-                      paragraphSpacing: paragraphSpacing, letterSpacing: letterSpacing, isBold: isBold,
-                      defaultTextAlignment: defaultTextAlignment, writingMode: writingMode)
+                      paragraphSpacing: paragraphSpacing, letterSpacing: letterSpacing,
+                      letterSpacesTextIndent: letterSpacesTextIndent, isBold: isBold,
+                      defaultTextAlignment: defaultTextAlignment, writingMode: writingMode,
+                      textConversion: textConversion?.identifier,
+                      supportedExternalEmbeds: supportedExternalEmbeds,
+                      supportedMediaKinds: supportedMediaKinds)
     }
 }
 
@@ -165,14 +214,16 @@ extension BrowserLayoutConfig {
 enum BrowserChapterAdmission {
     static func judge(parsed: ParsedChapter,
                       cascade: (result: CSSFrontendResult, builder: ComputedStyleTreeBuilder)?,
-                      writingMode: ReaderWritingMode, media: CSSMediaEnvironment) -> BrowserLayoutCapabilityResult {
+                      writingMode: ReaderWritingMode, media: CSSMediaEnvironment,
+                      externalEmbeds: Set<BrowserExternalEmbedKind> = [],
+                      externalRequests: [Int: BrowserExternalRenderRequest] = [:],
+                      mediaKinds: Set<EPUBMediaKind> = [.video]) -> BrowserLayoutCapabilityResult {
         func declaration(key: String, value: String) -> UnsupportedFeature? {
-            // In a vertical chapter `writing-mode` is judged once, by what the
-            // cascade leaves each element with (`hasHorizontalElement` below),
-            // not by every declaration that matched: one that is overridden
-            // changes nothing. A value the cascade cannot read still rejects.
-            if writingMode == .verticalRTL, PrincipalWritingMode.keys.contains(key.lowercased()),
-               PrincipalWritingMode.understands(value) {
+            // `writing-mode` is judged once, by what the cascade leaves each element
+            // with (`hasElement(otherThan:)` below), not by every declaration: one that
+            // is overridden, or that no element matches, changes nothing. A value the
+            // cascade cannot read still rejects.
+            if PrincipalWritingMode.keys.contains(key.lowercased()), PrincipalWritingMode.understands(value) {
                 return nil
             }
             return BrowserLayoutCapabilityScanner.declaration(key: key, value: value, writingMode: writingMode)
@@ -186,19 +237,29 @@ enum BrowserChapterAdmission {
         func hasAny(_ selector: String) -> Bool {
             ((try? doc.select(selector).isEmpty()) ?? true) == false
         }
+        // The tree layout builds: each element the host draws is the picture it becomes,
+        // so a structure check (vertical text, ruby) judges what layout will meet. Without
+        // one the cascade failed, and so will layout.
+        let styleTree = cascade.map { ExternalEmbeds.replacing(in: $0.result.rootNode, requests: externalRequests) }
         // A script is never run, here or by a host's fallback, and its element
-        // displays nothing: it is no reason to turn a chapter away. What a
-        // script would have drawn into (`canvas`) or loaded (`iframe`, `object`,
-        // `embed`) still is, and so is an `audio` that shows its controls: one
-        // without them displays nothing (html.css).
-        if hasAny("iframe, object, embed, canvas, audio[controls]") {
+        // displays nothing: it is no reason to turn a chapter away. Nor is what it
+        // would have drawn on or loaded: a `canvas` is an empty box, an `object` or
+        // `embed` its picture, its fallback or an empty box. A card the reader
+        // starts (a `video`, an `audio` with controls, a frame's video or web page)
+        // needs a host that plays it (`EmbeddedContent`).
+        if let styleTree, !EmbeddedContent.requiredMediaKinds(in: styleTree).isSubset(of: mediaKinds) {
             reasons.append(.scriptedInteractive)
         }
-        if hasAny("math") {
+        // MathML and vector svg are drawn by the host when it says it can
+        // (`BrowserLayoutConfig.supportedExternalEmbeds`). A prefixed `<m:math>` is
+        // MathML too: the HTML parser keeps the prefix in the element's name.
+        if !externalEmbeds.contains(.mathML),
+           ((try? doc.getAllElements().array()) ?? []).contains(where: ExternalEmbeds.isMath) {
             reasons.append(.mathML)
         }
         let svgs = (try? doc.select("svg").array()) ?? []
-        if svgs.contains(where: { SwiftSoupHTMLSemanticAdapter.snapshot($0).svgRenderability == .unsupportedVector }) {
+        if !externalEmbeds.contains(.vectorSVG),
+           svgs.contains(where: { SwiftSoupHTMLSemanticAdapter.snapshot($0).svgRenderability == .unsupportedVector }) {
             reasons.append(.unsupportedSVG)
         }
 
@@ -237,7 +298,7 @@ enum BrowserChapterAdmission {
             }
         }
 
-        if writingMode == .verticalRTL, PrincipalWritingMode.hasHorizontalElement(in: doc, rules: rules) {
+        if PrincipalWritingMode.hasElement(otherThan: writingMode, in: doc, rules: rules) {
             reasons.append(.verticalWritingMode)
         }
 
@@ -260,7 +321,7 @@ enum BrowserChapterAdmission {
         // Ruby, Float and text-indent classification use the SAME resolved cascade
         // as layout. Replaying raw declarations here gets overrides, specificity
         // and !important wrong.
-        if let styleTree = cascade?.result.rootNode {
+        if let styleTree {
             fontRequests = BrowserLayoutCapabilityScanner.referencedFonts(in: styleTree)
             let hasRubyMarkup = hasAny("ruby, rp, rt, rb, rtc")
             if hasRubyMarkup,
@@ -274,10 +335,9 @@ enum BrowserChapterAdmission {
             // Table structure is judged on the resolved style tree: display
             // roles, not tag names, decide what counts as a table (author CSS
             // can assign table roles to divs, and stray cells must fall back).
-            reasons.append(contentsOf: TableSupport.validate(root: styleTree, writingMode: writingMode))
+            reasons.append(contentsOf: TableSupport.validate(root: styleTree))
             if !FlexSupport.accepts(styleTree, writingMode: writingMode) { reasons.append(.flexGrid) }
             if !PositionSupport.accepts(styleTree, writingMode: writingMode) { reasons.append(.positioned) }
-            if !CalcSupport.accepts(styleTree, writingMode: writingMode) { reasons.append(.calcOrModernFunctions) }
             textIndentUsage = HorizontalTextIndentSupport.usage(in: styleTree)
             if textIndentUsage == .unsupported {
                 reasons.append(.textIndent)

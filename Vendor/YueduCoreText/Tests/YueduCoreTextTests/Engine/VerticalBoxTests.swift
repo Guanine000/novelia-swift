@@ -41,9 +41,10 @@ struct VerticalBoxTests {
         let css = ".f { float: left; height: 50%; } .ib { display: inline-block; height: 4em; } .m { min-width: 10em; max-height: 12em; }"
         let result = scan("<div class=\"m\"><img class=\"f\" src=\"a.png\"/><p>前<span class=\"ib\">中</span>後</p></div>", css: css)
         #expect(result.supported, "\(result.unsupportedFeatures)")
-        // Across the page is the block axis: a limit or a percentage of it is still not resolved.
-        #expect(scan("<div class=\"v\">字</div>", css: ".v { max-width: 10em; }").unsupportedFeatures == [.verticalWritingMode])
-        #expect(scan("<div class=\"v\">字</div>", css: ".v { width: 50%; }").unsupportedFeatures == [.verticalWritingMode])
+        // Across the page is the block axis: a limit or a percentage of it is laid out too (S034).
+        for css in [".v { max-width: 10em; }", ".v { width: 50%; }", ".v { width: 50vw; }", ".v { width: calc(50% - 1em); }"] {
+            #expect(scan("<div class=\"v\">字</div>", css: css).supported, "\(css)")
+        }
     }
 
     /// `float: left` is the top of the column; text runs below it, beside it across the page.

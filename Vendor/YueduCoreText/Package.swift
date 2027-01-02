@@ -5,6 +5,7 @@ let package = Package(
     name: "YueduCoreText",
     platforms: [
         .iOS(.v15),
+        .macOS(.v14),
     ],
     products: [
         .library(

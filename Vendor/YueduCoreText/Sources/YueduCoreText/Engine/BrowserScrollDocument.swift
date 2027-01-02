@@ -1,6 +1,11 @@
 import CoreGraphics
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// One chapter laid out as a CONTINUOUS flow — the scroll reader's counterpart
 /// to `PageFragmentation`.
@@ -57,8 +62,10 @@ public struct BrowserScrollDocument {
     static func make(
         pipeline: BrowserLayoutDocument.BrowserLayoutPipelineResult,
         contentWidth: CGFloat,
-        contentInsets: UIEdgeInsets,
-        writingMode: ReaderWritingMode = .horizontal
+        contentInsets: PlatformEdgeInsets,
+        writingMode: ReaderWritingMode = .horizontal,
+        imageLoader: ((String) -> PlatformImage?)? = nil,
+        rootFontSize: CGFloat = 16
     ) -> BrowserScrollDocument {
         let logicalInsets = LogicalFlow.insets(contentInsets, mode: writingMode)
         let inlineExtent = writingMode == .horizontal ? contentWidth : pipeline.contentSize.height
@@ -72,6 +79,9 @@ public struct BrowserScrollDocument {
         var fragments: [Fragment] = []
         while let page = walker.layoutNextPage() {
             fragments.append(contentsOf: page.fragments)
+        }
+        if let imageLoader {
+            fragments = BoxBackgroundLayer.resolvingImages(fragments, imageLoader: imageLoader, remBase: rootFontSize)
         }
 
         let list = DisplayListBuilder.build(
@@ -87,7 +97,8 @@ public struct BrowserScrollDocument {
         let contentBottom = list.items.reduce(CGFloat(0)) { acc, item in
             switch item {
             case .text(let t): return max(acc, t.rect.maxY)
-            case .fill(let f): return max(acc, f.rect.maxY)
+            // What a client paints past a box (`BrowserHostDecoration.inkOutset`) is content.
+            case .fill(let f): return max(acc, f.inkRect.maxY)
             case .image(let i): return max(acc, i.rect.maxY)
             }
         }
@@ -145,12 +156,20 @@ public struct BrowserScrollDocument {
     /// jump and a link target all land here.
     public func documentY(forCharOffset charOffset: Int) -> CGFloat {
         var best: CGFloat?
+        var last: (end: Int, y: CGFloat)?
         for item in displayList.items {
             guard let (range, rect) = Self.sourceGeometry(item) else { continue }
             if NSLocationInRange(charOffset, range) || (range.length == 0 && range.location == charOffset) { return rect.minY }
-            if range.location >= charOffset { best = min(best ?? rect.minY, rect.minY) }
+            if range.location >= charOffset {
+                best = min(best ?? rect.minY, rect.minY)
+            } else if NSMaxRange(range) > last?.end ?? -1 {
+                last = (NSMaxRange(range), rect.minY)
+            }
         }
-        return best ?? 0
+        // Past every item — the chapter's end, where an id with nothing after it sits — is
+        // shown where the last character is: the first item that ends last, as the search
+        // above finds for that character (a ruby's base, not its reading under it).
+        return best ?? last?.y ?? 0
     }
 
     /// The source offset at a document-space y — the inverse of
@@ -159,13 +178,23 @@ public struct BrowserScrollDocument {
     public func charOffset(atDocumentY y: CGFloat) -> Int {
         var best: (distance: CGFloat, offset: Int)?
         for item in displayList.items {
-            guard let (range, rect) = Self.sourceGeometry(item) else { continue }
+            guard let (offset, rect) = Self.place(of: item) else { continue }
             let distance = y < rect.minY ? rect.minY - y : max(0, y - rect.maxY)
             if best == nil || distance < best!.distance {
-                best = (distance, range.location)
+                best = (distance, offset)
             }
         }
         return best?.offset ?? 0
+    }
+
+    /// The place in the source an item shows: its first character. Text the client added
+    /// shows the last character of the unit it stands with (`BrowserTextSupplement`), so a
+    /// place read off the text scrolls back to the unit, not past its text to the next unit.
+    private static func place(of item: DisplayItem) -> (Int, CGRect)? {
+        if case .text(let text) = item, text.isAddedContent {
+            return (max(0, text.sourceRange.location - 1), text.rect.rawValue)
+        }
+        return sourceGeometry(item).map { ($0.0.location, $0.1) }
     }
     private static func sourceGeometry(_ item: DisplayItem) -> (NSRange, CGRect)? {
         switch item {
@@ -186,7 +215,8 @@ extension DisplayList {
         for item in items {
             switch item {
             case .text(let t):
-                guard !filteringItems || t.rect.rawValue.intersects(documentRect) else { continue }
+                // A 縦中横 cell is selected over its column: a tile its column reaches holds it.
+                guard !filteringItems || t.hitRect.intersects(documentRect) else { continue }
                 var translated = DisplayTextItem(
                     sourceRange: t.sourceRange, nodeID: t.nodeID, linkTarget: t.linkTarget,
                     writingMode: t.writingMode,
@@ -199,12 +229,17 @@ extension DisplayList {
                     renderedTextOverride: t.renderedTextOverride
                 )
                 translated.preparedDrawing = t.preparedDrawing
+                translated.isListCounter = t.isListCounter
+                translated.isAddedContent = t.isAddedContent
+                translated.combinedUpright = t.combinedUpright.map {
+                    CombinedUprightColumn(rect: $0.rect.offsetBy(dx: -documentRect.minX, dy: -documentRect.minY))
+                }
                 translated.textDecorations = t.textDecorations
                 translated.textEmphasis = t.textEmphasis
                 result.append(.text(translated))
             case .fill(let f):
-                guard !filteringItems || f.rect.rawValue.intersects(documentRect) else { continue }
-                result.append(.fill(DisplayFillItem(
+                guard !filteringItems || f.inkRect.intersects(documentRect) else { continue }
+                var item = DisplayFillItem(
                     rect: PageLocalRect(rawValue: f.rect.rawValue.offsetBy(
                         dx: -documentRect.minX, dy: -documentRect.minY
                     )),
@@ -215,7 +250,11 @@ extension DisplayList {
                     fragmentPosition: f.fragmentPosition,
                     isBackgroundPaint: f.isBackgroundPaint,
                     followsTextColor: f.followsTextColor
-                )))
+                )
+                item.backgroundImage = f.backgroundImage
+                item.backgroundTiling = f.backgroundTiling?.offsetBy(dx: -documentRect.minX, dy: -documentRect.minY)
+                item.hostDecoration = f.hostDecoration
+                result.append(.fill(item))
             case .image(let i):
                 guard !filteringItems || (i.tiling?.clip ?? i.rect.rawValue).intersects(documentRect) else { continue }
                 var item = DisplayImageItem(

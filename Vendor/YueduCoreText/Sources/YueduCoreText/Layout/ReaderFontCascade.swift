@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// Keeps the authored or reader-selected font as the primary face while supplying fallbacks for
 /// characters it cannot draw. Replacing a CJK primary font with Georgia makes every ASCII digit
@@ -23,20 +28,20 @@ public enum ReaderFontCascade {
     /// which resolves to CoreText's 12pt default. That is why switching 粗體 on once
     /// shrank every CJK glyph to 12pt while Latin text — drawn by the primary font
     /// itself — stayed at the reader size.
-    public static func descriptors(size: CGFloat, isBoldRequested: Bool = false) -> [UIFontDescriptor] {
+    public static func descriptors(size: CGFloat, isBoldRequested: Bool = false) -> [PlatformFontDescriptor] {
         fallbackFontNames.map { name in
-            let descriptor = UIFontDescriptor(name: name, size: size)
+            let descriptor = PlatformFontDescriptor(name: name, size: size)
             guard isBoldRequested else { return descriptor }
             // An explicit Regular cascade entry can remain Regular even when
             // the primary is Georgia-Bold. Resolve the same family-preserving
             // bold face as the primary, retaining the concrete cascade size.
             return FontTraits.boldVersion(
-                of: UIFont(descriptor: descriptor, size: size), size: size
+                of: PlatformFont.resolving(descriptor, size: size), size: size
             ).fontDescriptor
         }
     }
 
-    public static func attributes(size: CGFloat, isBoldRequested: Bool = false) -> [UIFontDescriptor.AttributeName: Any] {
+    public static func attributes(size: CGFloat, isBoldRequested: Bool = false) -> [PlatformFontDescriptor.AttributeName: Any] {
         [.cascadeList: descriptors(size: size, isBoldRequested: isBoldRequested)]
     }
 
@@ -46,33 +51,33 @@ public enum ReaderFontCascade {
     /// emphasis marks, which Georgia would otherwise draw (a 17px PingFang
     /// paragraph's filled dot is Helvetica's in WebKit, 11 tall, not
     /// Georgia's 10).
-    static func withoutReaderFallbacks(_ font: UIFont) -> UIFont {
-        guard let cascade = font.fontDescriptor.object(forKey: .cascadeList) as? [UIFontDescriptor] else { return font }
+    static func withoutReaderFallbacks(_ font: PlatformFont) -> PlatformFont {
+        guard let cascade = font.fontDescriptor.object(forKey: .cascadeList) as? [PlatformFontDescriptor] else { return font }
         let authored = cascade.filter { descriptor in
-            let name = descriptor.postscriptName
+            let name = descriptor.platformPostscriptName
             return !fallbackFontNames.contains { name == $0 || name.hasPrefix($0 + "-") }
         }
         guard authored.count != cascade.count else { return font }
-        return UIFont(descriptor: font.fontDescriptor.addingAttributes([.cascadeList: authored]), size: font.pointSize)
+        return PlatformFont.resolving(font.fontDescriptor.addingAttributes([.cascadeList: authored]), size: font.pointSize)
     }
 
-    public static func preservingPrimary(_ font: UIFont, size: CGFloat, isBoldRequested: Bool = false) -> UIFont {
+    public static func preservingPrimary(_ font: PlatformFont, size: CGFloat, isBoldRequested: Bool = false) -> PlatformFont {
         // Publication CSS fallbacks precede the reader's last-resort coverage.
         // Preparation runs in the resolver and again in layout; replacing this
         // list loses author-selected faces on every missing primary glyph.
-        let existing = font.fontDescriptor.object(forKey: .cascadeList) as? [UIFontDescriptor] ?? []
+        let existing = font.fontDescriptor.object(forKey: .cascadeList) as? [PlatformFontDescriptor] ?? []
         let authored = existing.map { descriptor in
             guard isBoldRequested else { return descriptor.withSize(size) }
             return FontTraits.boldVersion(
-                of: UIFont(descriptor: descriptor, size: size), size: size
+                of: PlatformFont.resolving(descriptor, size: size), size: size
             ).fontDescriptor
         }
         var names: Set<String> = [font.fontName]
         let cascade = (authored + descriptors(size: size, isBoldRequested: isBoldRequested))
-            .filter { names.insert($0.postscriptName).inserted }
+            .filter { names.insert($0.platformPostscriptName).inserted }
             .map { $0.withSize(size) }
-        return UIFont(
-            descriptor: font.fontDescriptor.addingAttributes(
+        return PlatformFont.resolving(
+            font.fontDescriptor.addingAttributes(
                 [.cascadeList: cascade]
             ),
             size: size

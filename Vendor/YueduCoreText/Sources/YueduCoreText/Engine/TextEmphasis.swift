@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// The marks a text run draws: one per character that takes one, centred on
@@ -9,9 +13,9 @@ struct TextEmphasisPaint {
     let mark: String
     /// Half the text's size, in the font the text's own cascade draws the
     /// mark in (WebKit `emphasisMarkFontData`).
-    let font: UIFont
+    let font: PlatformFont
     /// nil is the text's own colour, which a theme change recolours with it.
-    let color: UIColor?
+    let color: PlatformColor?
     /// From the baseline toward the under side (down; left in vertical-rl):
     /// horizontally the mark's baseline, vertically the line through its centre.
     let offset: CGFloat
@@ -21,7 +25,7 @@ struct TextEmphasisPaint {
     /// `123` and `!?` cells each one, where `傍點` takes them).
     var cell = false
 
-    func recolored(_ color: UIColor?) -> TextEmphasisPaint {
+    func recolored(_ color: PlatformColor?) -> TextEmphasisPaint {
         TextEmphasisPaint(mark: mark, font: font, color: color, offset: offset, cell: cell)
     }
 }
@@ -47,7 +51,7 @@ enum TextEmphasisLayout {
         let paint: TextEmphasisPaint
     }
 
-    static func placement(style: ComputedStyle, font: UIFont, vertical: Bool, fonts: InlineFontCache) -> Placement? {
+    static func placement(style: ComputedStyle, font: PlatformFont, vertical: Bool, fonts: InlineFontCache) -> Placement? {
         guard let emphasis = style.textEmphasisStyle else { return nil }
         let mark = emphasis.mark(vertical: vertical)
         guard !mark.isEmpty else { return nil }
@@ -85,7 +89,7 @@ enum TextEmphasisLayout {
 
     /// `runs` with the marks their styles ask for (`placement`).
     static func mark(_ runs: [LineRun], writingMode: ReaderWritingMode,
-                     font resolveFont: (ComputedStyle) -> UIFont, fonts: InlineFontCache) -> [LineRun] {
+                     font resolveFont: (ComputedStyle) -> PlatformFont, fonts: InlineFontCache) -> [LineRun] {
         guard runs.contains(where: { $0.style.textEmphasisStyle != nil }) else { return runs }
         let vertical = writingMode != .horizontal
         return runs.map { run in
@@ -104,7 +108,7 @@ enum TextEmphasisLayout {
 
     /// The font `text`'s cascade draws `mark` in at half `text`'s size, the
     /// publication's fallbacks and then the system's, as in WebKit.
-    static func markFont(_ mark: String, text: UIFont, language: String?) -> UIFont {
+    static func markFont(_ mark: String, text: PlatformFont, language: String?) -> PlatformFont {
         let half = ReaderFontCascade.withoutReaderFallbacks(text).withSize(text.pointSize / 2)
         var attributes: [NSAttributedString.Key: Any] = [.font: half]
         if let language { attributes[kCTLanguageAttributeName as NSAttributedString.Key] = language }
@@ -112,6 +116,6 @@ enum TextEmphasisLayout {
         guard let run = (CTLineGetGlyphRuns(line) as? [CTRun])?.first,
               let value = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName]
         else { return half }
-        return value as! CTFont as UIFont
+        return value as! CTFont as PlatformFont
     }
 }

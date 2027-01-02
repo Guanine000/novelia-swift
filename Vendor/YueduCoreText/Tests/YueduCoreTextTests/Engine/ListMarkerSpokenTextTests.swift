@@ -56,6 +56,17 @@ struct ListMarkerSpokenTextTests {
         #expect(plain.spokenPages == ["Fruit:\nApple\nBanana"])
     }
 
+    /// An inside counter is read as an outside one is; an inside bullet and a ruby's reading
+    /// laid out on the line are generated text too, and say nothing.
+    @Test func onlyCountersOfTheGeneratedTextAreRead() async throws {
+        let numbered = try await Self.chapter("<ol style=\"list-style-position: inside\"><li>Apple</li><li>Banana</li></ol>")
+        #expect(numbered.spokenPages == ["1. Apple\n2. Banana"])
+        let bulleted = try await Self.chapter("<ul style=\"list-style-position: inside\"><li>Apple</li></ul>")
+        #expect(bulleted.spokenPages == ["Apple"])
+        let reading = try await Self.chapter("<p><ruby>漢<rt style=\"display: block\">かん</rt></ruby>字</p>")
+        #expect(reading.spokenPages == ["漢字"])
+    }
+
     /// The source runs blocks together; speech puts each paragraph on a line.
     @Test func eachParagraphIsReadOnALineOfItsOwn() async throws {
         let chapter = try await Self.chapter("\n  <h2>第一章 序幕</h2>\n  <p>Fruit:</p>\n  <p>那天<b>下雨</b>。<br/>次行</p>\n")

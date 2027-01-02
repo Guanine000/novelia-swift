@@ -32,7 +32,8 @@ enum HorizontalTextIndentSupport {
     ) {
         guard !foundUnsupported else { return }
 
-        if [.block, .tableCell, .inlineBlock].contains(node.style.display),
+        // A caption is laid out as a block (`BoxTreeBuilder.buildTableCaption`).
+        if [.block, .tableCell, .tableCaption, .inlineBlock].contains(node.style.display),
            ownsInlineFormattingContent(node.children, whiteSpace: node.style.whiteSpace) {
             switch node.style.textIndent {
             case .unsupported:

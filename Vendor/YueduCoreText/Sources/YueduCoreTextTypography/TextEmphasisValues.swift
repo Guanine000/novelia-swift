@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// The shape keywords of `text-emphasis-style` (CSS Text Decoration 3 §3.1).
 public enum TextEmphasisShape: Equatable, Sendable {
@@ -106,10 +110,10 @@ public enum TextEmphasisValue {
     /// The `text-emphasis` shorthand: a style, a colour, or both, in either
     /// order; what it leaves out resets. `color` is `.some(nil)` for
     /// `currentColor`.
-    public static func shorthand(_ components: [String], color parseColor: (String) -> UIColor??)
-        -> (style: TextEmphasisStyle?, color: UIColor?)? {
+    public static func shorthand(_ components: [String], color parseColor: (String) -> PlatformColor??)
+        -> (style: TextEmphasisStyle?, color: PlatformColor?)? {
         var styleTokens: [String] = []
-        var color: UIColor??
+        var color: PlatformColor??
         for component in components {
             if let string = style(component), case .some(.string) = string {
                 guard styleTokens.isEmpty else { return nil }

@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// The CJK typography pass both of Yuedu Reader's engines run over text they are
 /// about to shape, so a chapter looks the same whichever engine lays it out
@@ -113,7 +117,7 @@ public enum CJKTypography {
     static let centredByInk: Set<UInt32> = [0x2014, 0x2015, 0x2025, 0x2026, 0x2E3A, 0x2E3B]
 
     static func ctFont(_ value: Any) -> CTFont? {
-        if let font = value as? UIFont { return font as CTFont }
+        if let font = value as? PlatformFont { return font as CTFont }
         guard CFGetTypeID(value as CFTypeRef) == CTFontGetTypeID() else { return nil }
         return (value as! CTFont)
     }

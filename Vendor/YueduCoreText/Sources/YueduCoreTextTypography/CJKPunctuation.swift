@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 extension CJKTypography {
     /// Fonts, then punctuation positions, then the squeeze between adjacent marks: the
@@ -202,7 +206,7 @@ enum PunctuationPlacement {
     }
 
     private static func measure(_ character: String, _ font: CTFont, _ language: String, _ vertical: Bool) -> Position? {
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black.cgColor]
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: PlatformColor.black.cgColor]
         if !language.isEmpty { attributes[CJKTypography.language] = language }
         if vertical { attributes[CJKTypography.verticalForms] = true }
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: "田" + character + "田", attributes: attributes))

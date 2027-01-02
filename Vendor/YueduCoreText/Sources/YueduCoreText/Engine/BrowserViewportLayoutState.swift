@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Resource ownership for demand-driven continuous layout. Box layout still
 /// resolves all margins, borders and float positions through BlockLayout.
@@ -15,6 +19,11 @@ final class BrowserViewportLayoutState {
         let start: InlineLayoutCheckpoint
         let end: InlineLayoutCheckpoint
         let source: NSRange
+        /// The place in the source the line shows: where its source starts. A line of nothing
+        /// but text the client added shows the last character of the unit the text stands with
+        /// (`BrowserTextSupplement`), so a place read off it goes back to the unit, not past
+        /// its text to the next unit.
+        let place: Int
 
         init(start: InlineLayoutCheckpoint, end: InlineLayoutCheckpoint, line: LayoutLine) {
             self.start = start; self.end = end
@@ -22,6 +31,7 @@ final class BrowserViewportLayoutState {
             let lower = ranges.map(\.location).min() ?? 0
             let upper = ranges.map { NSMaxRange($0) }.max() ?? lower
             source = NSRange(location: lower, length: upper - lower)
+            place = upper == lower && line.runs.contains(where: \.isAddedText) ? max(0, lower - 1) : lower
         }
     }
     final class Entry {
@@ -68,6 +78,12 @@ final class BrowserViewportLayoutState {
                     result.insert(ObjectIdentifier(ruby.base.line))
                     result.insert(ObjectIdentifier(ruby.annotation.line))
                     for inner in ruby.inner { result.insert(ObjectIdentifier(inner.line.line)) }
+                    // A 縦中横 cell in the base or a reading draws its own line.
+                    for line in [ruby.base, ruby.annotation] + ruby.inner.map(\.line) {
+                        for piece in line.pieces {
+                            if let combined = piece.combined { result.insert(ObjectIdentifier(combined.line)) }
+                        }
+                    }
                 }
                 if let combined = run.combined { result.insert(ObjectIdentifier(combined.line)) }
                 if let unit = run.inlineBlock { insertAll(unit) }
@@ -151,12 +167,16 @@ final class BrowserViewportLayoutState {
         if !entry.complete {
             let remaining = max(0, count - measuredEnd.characterIndex)
             entry.height = measuredEnd.y + ceil(CGFloat(remaining) / max(1, context.containingInlineSize / max(1, box.style.fontSize * 0.7))) * lineHeight
+                + Self.pictureExtent(of: box.inlineRuns, from: entry.geometry.last.map { NSMaxRange($0.source) } ?? 0,
+                                     lineHeight: lineHeight, lineWidth: context.containingInlineSize)
             if entry.geometry.isEmpty {
                 // A list marker grows the first line before it is measured too,
                 // or the box jumps when that line is shaped. Horizontal only, as
                 // viewport sessions are (`makeViewportSessionImpl`).
                 let markerLine = box.listMarkers.map { $0.above + $0.below }.max() ?? 0
                 entry.height = max(lineHeight, estimatedLines * lineHeight) + max(0, markerLine - lineHeight)
+                    + Self.pictureExtent(of: box.inlineRuns, from: 0, lineHeight: lineHeight,
+                                         lineWidth: context.containingInlineSize)
             }
         }
         let old = geometry[id]
@@ -218,8 +238,51 @@ final class BrowserViewportLayoutState {
         if !entry.complete {
             let end = entry.geometry.last?.end ?? measuredEnd
             entry.height = end.y + ceil(CGFloat(max(0, count - end.characterIndex)) / max(1, context.containingInlineSize / max(1, box.style.fontSize * 0.7))) * lineHeight
+                + Self.pictureExtent(of: box.inlineRuns, from: entry.geometry.last.map { NSMaxRange($0.source) } ?? 0,
+                                     lineHeight: lineHeight, lineWidth: context.containingInlineSize)
         }
         return output
+    }
+
+    /// What the pictures among a box's unmeasured runs, those whose text starts at or after
+    /// `sourceStart`, add to its estimated height: a picture taller than a line makes its
+    /// line as tall as itself. Counted as one character each, a cover's 784-point picture
+    /// was a line tall, and a first window inside the cover never reached it. Pictures that
+    /// fit side by side in `lineWidth` share a line and count its tallest; a forced break
+    /// starts a new one. The text between them is not measured: this is an estimate.
+    @inline(never)
+    static func pictureExtent(of runs: [InlineRun], from sourceStart: Int, lineHeight: CGFloat,
+                              lineWidth: CGFloat) -> CGFloat {
+        var extent: CGFloat = 0
+        var rowWidth: CGFloat = 0
+        var rowExtent: CGFloat = 0
+        for run in runs where run.sourceRange.location >= sourceStart {
+            if let size = run.atomic?.usedSize ?? Self.rubyPictureSize(run.ruby) {
+                if rowWidth > 0, rowWidth + size.width > lineWidth {
+                    extent += rowExtent; rowWidth = 0; rowExtent = 0
+                }
+                rowWidth += size.width
+                rowExtent = max(rowExtent, size.height - lineHeight)
+            } else if run.isHardBreak
+                        || (run.text as NSString).rangeOfCharacter(from: Self.forcedBreaks).location != NSNotFound {
+                extent += rowExtent; rowWidth = 0; rowExtent = 0
+            }
+        }
+        return extent + rowExtent
+    }
+
+    private static let forcedBreaks = CharacterSet(charactersIn: "\n\r\u{2028}\u{2029}")
+
+    /// A ruby holding pictures, as one picture: its base's pictures side by side, the tallest
+    /// of its readings' pictures over them. Nil for a ruby of text.
+    private static func rubyPictureSize(_ ruby: RubyInlineUnit?) -> CGSize? {
+        guard let ruby else { return nil }
+        let base = ruby.base.compactMap { $0.atomic?.usedSize }
+        let readings = ([ruby.annotation] + ruby.inner.map(\.annotation))
+            .flatMap(\.pieces).compactMap { $0.atomic?.usedSize.height }
+        guard !base.isEmpty || !readings.isEmpty else { return nil }
+        return CGSize(width: base.reduce(0) { $0 + $1.width },
+                      height: (base.map(\.height).max() ?? 0) + (readings.max() ?? 0))
     }
 
     func updateGeometry(root: BlockBox, origin: CGPoint) {

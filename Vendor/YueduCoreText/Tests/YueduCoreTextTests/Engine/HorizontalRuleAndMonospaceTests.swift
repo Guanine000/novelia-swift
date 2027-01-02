@@ -118,12 +118,16 @@ struct HorizontalRuleAndMonospaceTests {
         #expect(abs(around - (25.5 + 17 + 17)) < 0.01, "\(around)")
     }
 
-    /// An authored percentage width is still one vertical-rl does not take.
-    @Test func aPercentageWidthHrStillSendsAVerticalChapterToTheLegacyEngine() {
-        let features = BrowserLayoutCapabilityScanner.scan(
-            html: "<html><head></head><body><p>甲。</p><hr/></body></html>",
-            cssTexts: ["hr { width: 50% }"], writingMode: .verticalRTL).unsupportedFeatures
-        #expect(features == [.verticalWritingMode])
+    /// A percentage width runs across the page in vertical-rl, against a body whose width
+    /// is indefinite there: auto, the same column (WKWebView iOS 27.2, the app's S034).
+    @Test func aPercentageWidthHrInAVerticalChapterIsTheSameColumn() async throws {
+        let body = "<p>甲。</p><hr/><p>乙。</p>"
+        #expect(BrowserLayoutCapabilityScanner.scan(html: "<html><head></head><body>\(body)</body></html>",
+                                                    cssTexts: ["hr { width: 50% }"], writingMode: .verticalRTL).supported)
+        let plain = try #require(Self.fills(try await Self.layout(body, mode: .verticalRTL).pages).first { $0.hasVisibleBorder })
+        let half = try #require(Self.fills(try await Self.layout(body, css: "hr { width: 50% }", mode: .verticalRTL).pages)
+            .first { $0.hasVisibleBorder })
+        #expect(half.rect.rawValue == plain.rect.rawValue, "\(half.rect.rawValue) \(plain.rect.rawValue)")
     }
 
     // MARK: - inset and outset colours
@@ -146,10 +150,16 @@ struct HorizontalRuleAndMonospaceTests {
         let outset = Self.edge(128, .outset)
         #expect(Self.rgb(outset.paintedBevel(topOrLeft: true).color) == [212, 212, 212, 255])
         #expect(Self.rgb(outset.paintedBevel(topOrLeft: false).color) == [44, 44, 44, 255])
-        // At or below rgb(32,32,32) nothing darkens; black lightens to 84.
-        #expect(Self.rgb(Self.edge(0, .inset).paintedBevel(topOrLeft: true).color) == [0, 0, 0, 255])
-        #expect(Self.rgb(Self.edge(32, .inset).paintedBevel(topOrLeft: true).color) == [32, 32, 32, 255])
-        #expect(Self.rgb(Self.edge(0, .inset).paintedBevel(topOrLeft: false).color) == [84, 84, 84, 255])
+        // At or below rgb(32,32,32) a colour is too dark to darken: it lightens once for
+        // the dark side and twice for the light side (WKWebView iOS 27.2).
+        for (white, darkSide, lightSide) in [(0, 84, 168), (20, 104, 188), (32, 116, 200), (33, 0, 117)] {
+            let edge = Self.edge(CGFloat(white), .inset)
+            #expect(Self.rgb(edge.paintedBevel(topOrLeft: true).color) == [darkSide, darkSide, darkSide, 255], "\(white)")
+            #expect(Self.rgb(edge.paintedBevel(topOrLeft: false).color) == [lightSide, lightSide, lightSide, 255], "\(white)")
+        }
+        let darkRed = BorderEdge(width: 1, color: UIColor(red: 40 / 255, green: 0, blue: 0, alpha: 1), style: .outset)
+        #expect(Self.rgb(darkRed.paintedBevel(topOrLeft: true).color) == [208, 0, 0, 255])
+        #expect(Self.rgb(darkRed.paintedBevel(topOrLeft: false).color) == [124, 0, 0, 255])
         // At or above rgb(235,235,235) nothing lightens; white darkens to 171.
         #expect(Self.rgb(Self.edge(235, .inset).paintedBevel(topOrLeft: false).color) == [235, 235, 235, 255])
         #expect(Self.rgb(Self.edge(255, .inset).paintedBevel(topOrLeft: false).color) == [255, 255, 255, 255])

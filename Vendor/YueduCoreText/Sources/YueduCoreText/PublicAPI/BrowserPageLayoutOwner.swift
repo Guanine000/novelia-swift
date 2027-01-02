@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 // Novelia 的 iOS 15 兼容修改。排版期间 actor 可能持续占用执行器，取消方必须能从其他线程发信号。
 // 会话和所有者共享同一实例，唯一可变状态的读写都在锁内，不持锁调用排版代码。
@@ -24,12 +29,15 @@ private final class LayoutCancellationFlag: @unchecked Sendable {
 /// Every session step runs on this actor: the chapter pipeline (box tree and
 /// block layout, the expensive part: seconds for a chapter of a few MB) and
 /// each page. A host never touches the session; it reads the chapter facts
-/// `prepare()` returns and the pages the other steps return.
+/// `prepare()` returns and the pages the other steps return. The steps run on
+/// layout threads (`LayoutStack`), whose stack holds a chapter nested as deeply as
+/// markup is allowed to reach; between steps the owner has no thread.
 ///
 /// Cancelling the task that awaits a step stops it: a page step at its next
 /// page, `prepare()` at its next block, and the owner is finished from then on.
 /// `cancel()` does the same for a step running in a task the host does not hold.
 public actor BrowserPageLayoutOwner {
+    private let executor = LayoutStackExecutor()
     private let session: BrowserLayoutSession
     public nonisolated let generation: Int
     private let cancelled: LayoutCancellationFlag
@@ -39,7 +47,7 @@ public actor BrowserPageLayoutOwner {
     public init(
         evaluation: sending BrowserChapterEvaluation,
         configuration: sending BrowserLayoutConfig? = nil,
-        imageLoader: @escaping @Sendable (String) -> UIImage?,
+        imageLoader: @escaping @Sendable (String) -> PlatformImage?,
         generation: Int,
         diagnosticSpine: Int = -1
     ) throws {
@@ -54,6 +62,10 @@ public actor BrowserPageLayoutOwner {
         self.cancelled = cancelled
         self.generation = generation
     }
+
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
+    deinit { executor.stop() }
 
     /// Builds the chapter pipeline without laying out a page (see
     /// `BrowserLayoutSession.prepare()`), and returns the chapter's facts.
@@ -70,6 +82,7 @@ public actor BrowserPageLayoutOwner {
             mediaAttachments: session.pipelineMediaAttachments,
             pronunciationHints: session.pipelinePronunciationHints,
             paragraphRanges: session.pipelineParagraphRanges,
+            textUnits: session.pipelineTextUnits,
             nodeCount: session.pipelineNodeCount,
             boxCount: session.pipelineBoxCount
         )
@@ -125,6 +138,9 @@ public struct BrowserPageChapterFacts: @unchecked Sendable {
     public let mediaAttachments: [Int: EPUBMediaAttachment]
     public let pronunciationHints: [TTSPronunciationHint]
     public let paragraphRanges: [NSRange]
+    /// The units of the chapter's text (`BrowserTextUnit`): what `textSupplements` was offered;
+    /// none for a layout without a supplier.
+    public let textUnits: [BrowserTextUnit]
     /// Lifecycle accounting: style-tree and box-tree sizes.
     public let nodeCount: Int
     public let boxCount: Int

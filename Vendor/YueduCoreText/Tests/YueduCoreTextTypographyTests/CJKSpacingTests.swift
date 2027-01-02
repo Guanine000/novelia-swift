@@ -184,4 +184,99 @@ struct CJKSpacingTests {
         #expect(squeezed < 0)
         #expect(abs((spaced.attribute(.kern, at: 1, effectiveRange: nil) as? CGFloat ?? 0) - (squeezed + 3)) < 0.001)
     }
+
+    // MARK: Shortening a line
+
+    private func line(_ string: String, style: CJKTypographyStyle) -> NSMutableAttributedString {
+        let text = NSMutableAttributedString(string: string, attributes: [.font: UIFont.systemFont(ofSize: Self.size)])
+        CJKTypography.apply(to: text, style: style, vertical: false)
+        return text
+    }
+
+    private func width(_ text: NSAttributedString) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
+    }
+
+    @Test("A line gives up exactly the overflow from its punctuation, ink never touching",
+          arguments: [CJKTypographyStyle.simplified, .traditional, .japanese])
+    func compressionTakesTheOverflow(style: CJKTypographyStyle) {
+        let text = line("国家，人民。天下「太平」，好。", style: style)
+        let before = width(text)
+        let overflow = Self.size * 0.6
+        #expect(CJKTypography.compressPunctuation(in: text, range: NSRange(location: 0, length: text.length),
+                                                  by: overflow, style: style, vertical: false))
+        #expect(abs(before - width(text) - overflow) < 0.01, "\(style): \(before) → \(width(text))")
+        for index in 0..<(text.length - 1) {
+            #expect(!inkOverlaps(text, at: index, vertical: false), "\(style): ink overlaps at \(index)")
+        }
+    }
+
+    @Test("A line that cannot give enough is left as it was")
+    func compressionRefusesWhole() {
+        let text = line("国家，人民。", style: .simplified)
+        let copy = NSAttributedString(attributedString: text)
+        #expect(!CJKTypography.compressPunctuation(in: text, range: NSRange(location: 0, length: text.length),
+                                                   by: Self.size * 1.2, style: .simplified, vertical: false))
+        #expect(text.isEqual(to: copy))
+    }
+
+    @Test("Each mark gives at most half an em and keeps some of each blank; a range's first character keeps its leading blank")
+    func compressionLimits() {
+        // One full stop gives no more than half an em, whatever its blank.
+        let stop = line("国家。", style: .simplified)
+        #expect(!CJKTypography.compressPunctuation(in: stop, range: NSRange(location: 0, length: stop.length),
+                                                   by: Self.size * 0.51, style: .simplified, vertical: false))
+        #expect(CJKTypography.compressPunctuation(in: stop, range: NSRange(location: 0, length: stop.length),
+                                                  by: Self.size * 0.3, style: .simplified, vertical: false))
+        // An opening bracket's leading blank is the character before it's to give; at the
+        // range's start there is none in the range.
+        let opening = line("「国家」", style: .simplified)
+        let atStart = NSMutableAttributedString(attributedString: opening)
+        #expect(!CJKTypography.compressPunctuation(in: atStart, range: NSRange(location: 0, length: 3),
+                                                   by: Self.size * 0.3, style: .simplified, vertical: false))
+    }
+
+    @Test("A box the client sized gives no room: its kern would not shorten the line")
+    func compressionSkipsSizedBoxes() {
+        final class Box { let width: CGFloat = 20 }
+        var callbacks = CTRunDelegateCallbacks(
+            version: kCTRunDelegateVersion1, dealloc: { Unmanaged<Box>.fromOpaque($0).release() },
+            getAscent: { _ in 16 }, getDescent: { _ in 4 },
+            getWidth: { Unmanaged<Box>.fromOpaque($0).takeUnretainedValue().width })
+        let delegate = CTRunDelegateCreate(&callbacks, Unmanaged.passRetained(Box()).toOpaque())!
+        let text = line("国\u{FFFC}「国家」，好。", style: .simplified)
+        text.addAttribute(NSAttributedString.Key(kCTRunDelegateAttributeName as String), value: delegate,
+                          range: NSRange(location: 1, length: 1))
+        let before = width(text)
+        let overflow = Self.size * 0.5
+        #expect(CJKTypography.compressPunctuation(in: text, range: NSRange(location: 0, length: text.length),
+                                                  by: overflow, style: .simplified, vertical: false))
+        #expect(text.attribute(.kern, at: 1, effectiveRange: nil) == nil, "no kern on the box")
+        #expect(abs(before - width(text) - overflow) < 0.01, "\(before) → \(width(text))")
+    }
+
+    @Test("Blank a pair across the range's edge took is not given again")
+    func compressionSeesPairsAcrossItsEdge() {
+        // 「？ took 「's leading blank; the range holds 國「 only.
+        let text = line("國「？國", style: .traditional)
+        let before = NSAttributedString(attributedString: text)
+        #expect(!CJKTypography.compressPunctuation(in: text, range: NSRange(location: 0, length: 2),
+                                                   by: Self.size * 0.6, style: .traditional, vertical: false))
+        #expect(text.isEqual(to: before))
+        _ = CJKTypography.compressPunctuation(in: text, range: NSRange(location: 0, length: 2),
+                                              by: Self.size * 0.3, style: .traditional, vertical: false)
+        #expect(!inkOverlaps(text, at: 0, vertical: false), "國 and 「 touch")
+    }
+
+    @Test("Blank an adjacent pair already took is not given again, and fixed marks give none")
+    func compressionSpendsEachBlankOnce() {
+        // 。」 already lost half an em between the marks; only 」's far blank is left.
+        let pair = line("国。」", style: .simplified)
+        #expect(!CJKTypography.compressPunctuation(in: pair, range: NSRange(location: 0, length: pair.length),
+                                                   by: Self.size * 0.6, style: .simplified, vertical: false))
+        // Taiwan's horizontal ？ is fixed.
+        let question = line("國家？", style: .traditional)
+        #expect(!CJKTypography.compressPunctuation(in: question, range: NSRange(location: 0, length: question.length),
+                                                   by: Self.size * 0.05, style: .traditional, vertical: false))
+    }
 }

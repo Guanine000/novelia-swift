@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Result of the CSS frontend pipeline stage.
 /// Encapsulates the resolved style tree, document footnotes, and link anchors.
@@ -12,6 +16,9 @@ struct CSSFrontendResult {
     /// when it does not. In an array because this value is copied on layout's stack, where
     /// a style inline costs a kilobyte a copy.
     var rootElementStyle: [ComputedStyle] = []
+    /// The displayed MathML and vector svg elements, by node: what the host may draw
+    /// (`ExternalEmbeds`). Kept whatever the configuration supports; admission decides.
+    var externalEmbedSources: [Int: ExternalEmbedSource] = [:]
     /// Value-only evidence for differential/cutover gates. Production remains Current.
     let capabilityFacts: FrontendCapabilityFacts
     let diagnostics: [CSSFrontendDiagnostic]

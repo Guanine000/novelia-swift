@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// A chapter's content facts that no layout transaction changes. Taken once
 /// when the viewport session is created, on whichever thread creates it.
@@ -11,6 +15,9 @@ public struct BrowserViewportChapterFacts: @unchecked Sendable {
     public let pronunciationHints: [TTSPronunciationHint]
     public let mediaAttachments: [Int: EPUBMediaAttachment]
     public let paragraphRanges: [NSRange]
+    /// The units of the chapter's text (`BrowserTextUnit`): what `textSupplements` was offered;
+    /// none for a layout without a supplier.
+    public let textUnits: [BrowserTextUnit]
     /// Not part of the published documents: the host draws it (see the type).
     public let pageBackground: BrowserPageBackground?
     public var backgroundImageSource: String? { pageBackground?.imageSource }
@@ -96,7 +103,7 @@ struct BrowserViewportPositions {
         // Preserve the existing zero-height candidate and unresolved result
         // when the nearest inline box does not yet have a layout entry.
         guard let height = g.height else { return 0 }
-        if let line = g.lines.first(where: { $0.end.y + g.originY >= y }) { return line.source.location }
+        if let line = g.lines.first(where: { $0.end.y + g.originY >= y }) { return line.place }
         let fraction = min(1, max(0, (y - g.originY) / max(1, height)))
         return g.range.location + Int(fraction * CGFloat(g.range.length))
     }

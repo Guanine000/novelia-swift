@@ -134,7 +134,9 @@ struct ConsumerTests {
     }
 
     @Test func unsupportedIsDistinctFromEmptySuccess() throws {
-        let doc = HTMLLayoutDocument(html: "<table><caption>Outside the subset</caption><tr><td>Unsupported</td></tr></table>")
+        // Tables three deep: outside the subset.
+        let cell = "<table><tr><td>", close = "</td></tr></table>"
+        let doc = HTMLLayoutDocument(html: cell + cell + cell + "Unsupported" + close + close + close)
         do { _ = try doc.makePageSession(); Issue.record("Unsupported table accepted") }
         catch HTMLLayoutError.unsupported(let reasons) { #expect(reasons.contains(.table)) }
     }
@@ -190,10 +192,13 @@ extension ConsumerTests {
             bytes[$0] < 100 && bytes[$0 + 1] < 100 && bytes[$0 + 2] < 100
         }.count > 100)
         let vertical = BrowserLayoutConfig(writingMode: .verticalRTL)
-        // (A float is laid out in vertical text since 0.29.0; a `max-width` is not.)
-        for html in ["<p style='max-width:30px'>限寬</p>",
+        // (A float is laid out in vertical text since 0.29.0, an unknown `text-combine-upright`
+        // value is dropped since 0.41.0, `max-width` is laid out since 0.42.0 and 縦中横 in a
+        // ruby's reading since 0.44.0; vector SVG with no host to draw it is not, nor a ruby
+        // element that combines.)
+        for html in ["<p><svg width='10' height='10'><circle cx='5' cy='5' r='5'/></svg></p>",
                      "<p style='writing-mode:vertical-lr'>未支援</p>",
-                     "<p style='text-combine-upright:unknown'>12</p>"] {
+                     "<p><ruby style='text-combine-upright:all'>12<rt>じゅうに</rt></ruby></p>"] {
             do { _ = try HTMLLayoutDocument(html: html, configuration: vertical).makePageSession(); Issue.record("Unsupported vertical subset accepted") }
             catch HTMLLayoutError.unsupported(let reasons) { #expect(reasons.contains(.verticalWritingMode)) }
         }

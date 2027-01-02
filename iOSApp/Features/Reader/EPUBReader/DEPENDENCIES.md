@@ -6,7 +6,7 @@
 
 | 包 | 锁定版本 | 许可证 | 来源 | 用途 |
 | --- | --- | --- | --- | --- |
-| YueduCoreText | **基于 0.30.1 的本地兼容修改版（[`Vendor/YueduCoreText/`](../../../../Vendor/YueduCoreText/README.md)，上游提交 `e23db26`）** | MPL-2.0 | https://github.com/CHANG-JUI-LIN/YueduCoreText | HTML/CSS 排版、分页（`BrowserLayoutSession`）、页面绘制（`DisplayListBuilder`）、CJK 排版 |
+| YueduCoreText | **基于 0.55.3 的本地兼容修改版（[`Vendor/YueduCoreText/`](../../../../Vendor/YueduCoreText/README.md)，上游提交 `48b8e66`）** | MPL-2.0 | https://github.com/CHANG-JUI-LIN/YueduCoreText | HTML/CSS 排版、分页（`BrowserLayoutSession`）、页面绘制（`DisplayListBuilder`）、CJK 排版 |
 | ReadiumZIPFoundation | 3.0.1（解析版本以锁定文件为准） | MIT | https://github.com/readium/ZIPFoundation | 自写 EPUB 容器解析所用的 ZIP 读取（该 fork 由 readium/ZIPFoundation 仓库发布，模块名 `ReadiumZIPFoundation`） |
 | SwiftSoup | 2.13.7（由本地 `Vendor/YueduCoreText` 精确依赖；书库的 Kindle 导入也直接使用同一版本） | MIT | https://github.com/scinfu/SwiftSoup | YueduCoreText 的 HTML 解析后端；Kindle 导入用于整理旧版 MOBI 的 HTML |
 | Readium swift-toolkit | 3.11.0 | BSD-3-Clause | https://github.com/readium/swift-toolkit | EPUB／TXT／在线分页阅读器（`ReadiumEPUBReaderModel/View.swift`、`ReadiumTextPublication.swift`，WKWebView + ReadiumCSS）；传递依赖 CryptoSwift、DifferenceKit、Fuzi、GCDWebServer、SQLite.swift、Zip，许可见 `iOSApp/Resources/ThirdPartyLicenses/INDEX.md` |
@@ -24,8 +24,8 @@
   - `ReadiumEPUBReaderModel.swift`、`ReadiumEPUBReaderSupport.swift`、`ReadiumEPUBReaderView.swift` — Readium 导航、界面和阅读进度连接。
   - `ReadiumTextPublication.swift` — 惰性文本 Publication 与导航索引。
   - `EPUBSampleBook.swift` — 可复现样例 EPUB 生成器，仅在 Debug 构建中编译。
-- **上游依赖与本地兼容版**：远程包（Readium swift-toolkit、ReadiumZIPFoundation、SwiftSoup 等）通过 Swift Package Manager 引入，未修改上游源码；YueduCoreText 以本地 Swift Package 形式收录于 `Vendor/YueduCoreText/`（基于上游 0.30.1 提交 `e23db26946f11f4d6b103dea46733b8717de5377`），未复制或嵌入 Yuedu-reader 应用源码。
-- **修改的上游文件**：`Vendor/YueduCoreText/` 相对上游 0.30.1 修改了三处——`Package.swift`（最低部署版本改为 iOS 15）、`BrowserPageLayoutOwner`（以 `NSLock` 保护取消标记，允许从排版 actor 外停止后续页面）以及 `BrowserPageLayoutOwnerTests`（补充跨线程取消与新实例隔离测试），详见 [`Vendor/YueduCoreText/README.md`](../../../../Vendor/YueduCoreText/README.md)。其余上游依赖无修改。
+- **上游依赖与本地兼容版**：远程包（Readium swift-toolkit、ReadiumZIPFoundation、SwiftSoup 等）通过 Swift Package Manager 引入，未修改上游源码；YueduCoreText 以本地 Swift Package 形式收录于 `Vendor/YueduCoreText/`（基于上游 0.55.3 提交 `48b8e660e413ca83f8c89157899ef11c7882b2c4`），未复制或嵌入 Yuedu-reader 应用源码。
+- **修改的上游文件**：`Vendor/YueduCoreText/` 相对上游 0.55.3 修改了四处——`Package.swift`（最低部署版本改为 iOS 15）、`BrowserPageLayoutOwner`（以 `NSLock` 保护取消标记，替代 `OSAllocatedUnfairLock`，允许从排版 actor 外停止后续页面）、`LayoutStack`（以 `NSLock` 封装替代 `OSAllocatedUnfairLock`，显式实现 `UnownedJob` 与 `asUnownedSerialExecutor()` 并用 `#available(iOS 17.0, macOS 14.0, *)` 保护 `job.priority`）以及 `BrowserPageLayoutOwnerTests`（补充跨线程取消与新实例隔离测试），详见 [`Vendor/YueduCoreText/README.md`](../../../../Vendor/YueduCoreText/README.md)。其余上游依赖无修改。
 - **iOS 15 对照目标**：`NoveliaLegacy` 不链接 YueduCoreText，也不编译 `EPUBLayoutCoordinator.swift`、`EPUBPageBook.swift`、`EPUBPagerView.swift`、`EPUBReaderModel.swift`、`EPUBReaderNavigationSupport.swift`，分页固定使用 Readium。`EPUBSharedTypes.swift` 里的字体与阅读样式两个目标都编译；`Novelia` 与 `NoveliaLegacy` 均链接本地 `CLibMobi` 以支持 AZW3／MOBI 导入。
 
 ## 许可合规说明（分发 IPA 时）

@@ -140,7 +140,10 @@ struct LogicalGeometry {
     /// and a physical declaration of the same side meet in one field and the
     /// later one wins, as CSS has it. `max-inline-size` and `min-inline-size`
     /// are not listed: their `none`/`auto` values are handled where they apply.
-    static func physicalProperty(forLogical property: String, mode: ReaderWritingMode) -> String? {
+    /// A right-to-left element's horizontal inline-start is its right edge; the element's
+    /// direction as far as the cascade has it when the declaration applies.
+    static func physicalProperty(forLogical property: String, mode: ReaderWritingMode,
+                                 rightToLeft: Bool = false) -> String? {
         let side: String
         let prefix: String
         switch property {
@@ -155,7 +158,8 @@ struct LogicalGeometry {
             let parts = property.split(separator: "-").map(String.init)
             guard (3...4).contains(parts.count), ["start", "end"].contains(parts[2]) else { return nil }
             if parts.count == 4, !["width", "style", "color"].contains(parts[3]) { return nil }
-            let mapped = physicalProperty(forLogical: "margin-\(parts[1])-\(parts[2])", mode: mode).map {
+            let mapped = physicalProperty(forLogical: "margin-\(parts[1])-\(parts[2])", mode: mode,
+                                          rightToLeft: rightToLeft).map {
                 "border-" + $0.dropFirst("margin-".count)
             }
             return parts.count == 4 ? mapped.map { "\($0)-\(parts[3])" } : mapped
@@ -164,8 +168,8 @@ struct LogicalGeometry {
         }
         let physical: String
         switch (side, mode) {
-        case ("inline-start", .horizontal): physical = "left"
-        case ("inline-end", .horizontal): physical = "right"
+        case ("inline-start", .horizontal): physical = rightToLeft ? "right" : "left"
+        case ("inline-end", .horizontal): physical = rightToLeft ? "left" : "right"
         case ("block-start", .horizontal): physical = "top"
         case ("block-end", .horizontal): physical = "bottom"
         case ("inline-start", .verticalRTL): physical = "top"

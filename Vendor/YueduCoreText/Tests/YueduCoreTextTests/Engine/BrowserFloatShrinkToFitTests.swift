@@ -57,6 +57,26 @@ struct BrowserFloatShrinkToFitTests {
         #expect(abs(floatBox.frame.width - 100) < 0.5)
     }
 
+    @Test func autoWidthFloatHoldsAPictureAndTheTextBesideItOnOneLine() throws {
+        // A picture is on the line with the text either side: the line that does not wrap
+        // is all of it, and a box's margins around the picture with it.
+        let image = BrowserLayoutTestSupport.makeImage(size: CGSize(width: 100, height: 50), color: .gray)
+        let framed = try makeLayout("""
+            <html><body>
+            <div style="float: left;"><span style="margin: 0 10px;"><img src="a.jpg"/></span></div>
+            </body></html>
+            """, imageLoader: { _ in image })
+        #expect(abs(framed.rootBox.children[0].frame.width - 120) < 0.5)
+        let plain = try makeLayout("""
+            <html><body><div style="float: left;">短</div></body></html>
+            """, imageLoader: { _ in image })
+        let beside = try makeLayout("""
+            <html><body><div style="float: left;">短<img src="a.jpg"/>短</div></body></html>
+            """, imageLoader: { _ in image })
+        let text = plain.rootBox.children[0].frame.width
+        #expect(abs(beside.rootBox.children[0].frame.width - (100 + 2 * text)) < 0.5)
+    }
+
     @Test func rightFloatedColumnsStackRightToLeft() throws {
         let layout = try makeLayout("""
             <html><body style="margin: 0;">

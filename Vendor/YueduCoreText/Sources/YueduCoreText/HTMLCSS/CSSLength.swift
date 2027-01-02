@@ -122,6 +122,13 @@ public enum CSSLengthResolver {
     /// `percentBase` is the containing-block width for margins/padding/width.
     /// `vh`/`vw` resolve only where the caller knows the viewport size; elsewhere
     /// they fall back to nil (the property's initial value), like `calc()`.
+    /// The longest length a box resolves to, either way: WebKit's (a
+    /// `LayoutUnit`, 1/64 px in 32 bits). A browser clamps an authored length
+    /// beyond it to it; so does the engine, which keeps every position finite
+    /// and countable in pages (`height: 1e24px` would otherwise overflow the
+    /// page index of whatever follows it).
+    static let maximumLength: CGFloat = 33_554_431
+
     public static func resolve(
         _ length: CSSLength,
         emBase: CGFloat,
@@ -129,6 +136,20 @@ public enum CSSLengthResolver {
         percentBase: CGFloat,
         viewportHeight: CGFloat? = nil,
         viewportWidth: CGFloat? = nil
+    ) -> CGFloat? {
+        guard let value = unclamped(length, emBase: emBase, remBase: remBase, percentBase: percentBase,
+                                    viewportHeight: viewportHeight, viewportWidth: viewportWidth),
+              !value.isNaN else { return nil }
+        return min(max(value, -maximumLength), maximumLength)
+    }
+
+    private static func unclamped(
+        _ length: CSSLength,
+        emBase: CGFloat,
+        remBase: CGFloat,
+        percentBase: CGFloat,
+        viewportHeight: CGFloat?,
+        viewportWidth: CGFloat?
     ) -> CGFloat? {
         switch length {
         case .px(let v): return v

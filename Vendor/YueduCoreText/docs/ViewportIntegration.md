@@ -48,5 +48,21 @@ with `imageRect(for:onPageOf:)` against the visible page, and honor `isFixed` by
 keeping the background attached to the viewport. Do not size a cover background
 image against the estimated height of the entire chapter.
 
+## Element backgrounds
+
+An element's own `background-image` is part of the display list: its fill
+carries the bitmap and its tiling, placed in the element's padding box and
+clipped to its border box. The bitmap comes from the session's `imageLoader`
+when a snapshot is made, so load every source in
+`BrowserChapterEvaluation.backgroundImageSources` (the `html` element's
+included) before creating the session. A source the loader does not return
+leaves the element its color.
+
+A continuous chapter places an element's `background-attachment: fixed` image
+against the element's own box, as `scroll` does: the display list is made
+before there is a screen to fix it to. On a page it is placed against the page.
+An inline element that wraps starts its image again on each line; a block
+that a page break slices keeps one image, cut at the break.
+
 This release does not add EPUB container parsing, a scroll view, a raster cache,
 or full CSS support. Hosts continue to own those integration decisions.

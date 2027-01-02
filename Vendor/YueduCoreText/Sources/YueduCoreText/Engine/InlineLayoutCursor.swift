@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// A checkpoint contains no CoreText objects. Recreating an evicted paragraph's
 /// typesetter can resume here without rebreaking its preceding lines.
@@ -34,8 +39,8 @@ struct InlineFontKey: Hashable {
 /// base font. A cursor may be evicted without rebuilding identical fonts in the
 /// next paragraph. Access is serialized with the session's layout operations.
 final class InlineFontCache {
-    private var fonts: [InlineFontKey: UIFont] = [:]
-    private var markFonts: [MarkFontKey: UIFont] = [:]
+    private var fonts: [InlineFontKey: PlatformFont] = [:]
+    private var markFonts: [MarkFontKey: PlatformFont] = [:]
     var count: Int { fonts.count }
 
     private struct MarkFontKey: Hashable {
@@ -44,7 +49,7 @@ final class InlineFontCache {
         let language: String?
     }
 
-    func resolve(_ style: ComputedStyle, make: () -> UIFont) -> UIFont {
+    func resolve(_ style: ComputedStyle, make: () -> PlatformFont) -> PlatformFont {
         let key = InlineFontKey(style)
         if let font = fonts[key] { return font }
         let font = make()
@@ -55,7 +60,7 @@ final class InlineFontCache {
     /// The font `style`'s emphasis `mark` is drawn in, `text` being its
     /// final font (`TextEmphasisLayout.markFont`): a Core Text fallback
     /// lookup, which every candidate line's metrics would otherwise repeat.
-    func markFont(_ mark: String, style: ComputedStyle, text: UIFont) -> UIFont {
+    func markFont(_ mark: String, style: ComputedStyle, text: PlatformFont) -> PlatformFont {
         let key = MarkFontKey(text: InlineFontKey(style), mark: mark, language: style.language)
         if let font = markFonts[key] { return font }
         let font = TextEmphasisLayout.markFont(mark, text: text, language: style.language)

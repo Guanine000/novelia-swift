@@ -154,6 +154,8 @@ public enum HTMLPresentationalHintValue: Equatable {
     /// A `font-family` list as written.
     case fontFamily(String)
     case solidBorderStyle
+    /// `border-style: none` on all four sides.
+    case noBorderStyle
     case auto
 }
 
@@ -179,10 +181,21 @@ public enum HTMLPresentationalHintExtractor {
             return [HTMLPresentationalHint(property: .listStyleType, value: .listStyleType(type))]
         case "font": return fontHints(element)
         case "hr": return horizontalRuleHints(element)
-        case "img": break
+        case "img", "object", "embed": break
+        case "iframe":
+            // `HTMLIFrameElement`: `frameborder` 0 or `no` takes the UA border off.
+            if let raw = element.attribute(named: "frameborder")?.trimmingCharacters(in: .whitespaces).lowercased(),
+               raw == "0" || raw == "no" {
+                return dimensionHints(element) + [HTMLPresentationalHint(property: .borderStyle, value: .noBorderStyle)]
+            }
+            return dimensionHints(element)
         default: return []
         }
+        return dimensionHints(element)
+    }
 
+    /// `width` and `height` of a replaced element (`HTMLElement::applyDimensionAttribute`).
+    private static func dimensionHints(_ element: HTMLSemanticElement) -> [HTMLPresentationalHint] {
         var result: [HTMLPresentationalHint] = []
         if let raw = element.attribute(named: "width"),
            let dimension = HTMLPresentationalDimension.parse(raw) {

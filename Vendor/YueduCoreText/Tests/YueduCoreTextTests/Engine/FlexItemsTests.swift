@@ -42,6 +42,29 @@ struct FlexItemsTests {
 
     private func close(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.5 }
 
+    /// Vertical text lays the container out on the canonical axes: a row runs down the
+    /// column and a column from right to left (CSS Flexbox §2).
+    @Test func aRowRunsDownTheColumnInVerticalText() async throws {
+        let body = "<div class=\"f\"><span>甲乙</span>丙<p>丁戊己</p></div><div class=\"f c\"><p>一</p><p>二</p></div>"
+        let css = reset + ".f { display: flex; gap: 20px; } .c { flex-direction: column; }"
+        #expect(BrowserLayoutCapabilityScanner.scan(html: "<html><head></head><body>\(body)</body></html>", cssTexts: [css],
+                                                    writingMode: .verticalRTL).supported)
+        var config = BrowserLayoutConfig(renderWidth: 400, renderHeight: 800, rootFontSize: 20,
+                                         fontFamilies: ["PingFangSC-Regular"], textColor: .black, backgroundColor: .white)
+        config.writingMode = .verticalRTL
+        let doc = BrowserLayoutDocument(html: "<html><body>\(body)</body></html>", cssTexts: [css], config: config)
+        let pages = try await doc.renderPages(containerSize: CGSize(width: 400, height: 800))
+        let found = BrowserLayoutTestSupport.allTextFragments(pages).map(\.rect.rawValue)
+        #expect(found.count == 5, "\(found)")
+        guard found.count == 5 else { return }
+        // The row: one column at the right edge, the items down it, 20 apart.
+        #expect(found[0...2].allSatisfy { close($0.maxX, 400) }, "\(found)")
+        #expect(found[0...2].map(\.minY).elementsEqual([0, 60, 100], by: close), "\(found)")
+        // The column: its items side by side from right to left, the next column left of the row.
+        #expect(close(found[3].minY, 0) && close(found[4].minY, 0), "\(found)")
+        #expect(close(found[3].maxX, 380) && close(found[4].maxX, 340), "\(found)")
+    }
+
     @Test func itemsSitSideBySideInSourceOrder() async throws {
         let found = try await rects("<div class=\"f\"><span>甲乙</span>丙<p>丁戊己</p></div>", css: ".f { display: flex; }")
         #expect(found.count == 3)

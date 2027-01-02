@@ -136,9 +136,9 @@ def main() -> None:
     assert "OpenCC-LICENSE.txt" in (ROOT / "iOSApp/Features/Settings/AboutAndDiagnosticsView.swift").read_text(), "In-app license list must include OpenCC"
     # 本地包不再有远程 pin。上游基线与本地修改必须可追溯，不能依赖旧检出缓存。
     engine = ROOT / "Vendor/YueduCoreText"
-    revision = "e23db26946f11f4d6b103dea46733b8717de5377"
+    revision = "48b8e660e413ca83f8c89157899ef11c7882b2c4"
     assert revision in index and revision in (engine / "README.md").read_text()
-    assert "| YueduCoreText | 0.30.1 | MPL-2.0 |" in index and "Vendor/YueduCoreText" in index
+    assert "| YueduCoreText | 0.55.3 | MPL-2.0 |" in index and "Vendor/YueduCoreText" in index
     for name in ("LICENSE", "NOTICE"):
         assert (engine / name).read_bytes() == (NOTICES / f"YueduCoreText-{name}.txt").read_bytes(), name
     assert (engine / "ENGINE-NOTICE.md").stat().st_size > 0

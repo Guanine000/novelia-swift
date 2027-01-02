@@ -1,5 +1,9 @@
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// The legacy renderer's punctuation post-processor.
 ///
@@ -244,7 +248,7 @@ public enum CJKTypographyProcessor {
         for (scalar, utf16Offset) in zip(scalars, utf16Offsets) {
             guard isSmartQuoteScalar(scalar) else { continue }
 
-            let currentFont = result.attribute(.font, at: utf16Offset, effectiveRange: nil) as? UIFont
+            let currentFont = result.attribute(.font, at: utf16Offset, effectiveRange: nil) as? PlatformFont
             let size = currentFont?.pointSize ?? 17
             guard let quoteFont = latinQuoteFont(matching: currentFont, size: size) else { continue }
 
@@ -261,12 +265,12 @@ public enum CJKTypographyProcessor {
         }
     }
 
-    private static func latinQuoteFont(matching font: UIFont?, size: CGFloat) -> UIFont? {
-        let base = UIFont(name: "Georgia", size: size)
+    private static func latinQuoteFont(matching font: PlatformFont?, size: CGFloat) -> PlatformFont? {
+        let base = PlatformFont(name: "Georgia", size: size)
         guard let base else { return nil }
         guard let font else { return base }
 
-        var traits: UIFontDescriptor.SymbolicTraits = []
+        var traits: PlatformFontDescriptor.SymbolicTraits = []
         if font.fontDescriptor.symbolicTraits.contains(.traitBold) {
             traits.insert(.traitBold)
         }
@@ -274,8 +278,8 @@ public enum CJKTypographyProcessor {
             traits.insert(.traitItalic)
         }
         guard !traits.isEmpty else { return base }
-        guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return base }
-        return UIFont(descriptor: descriptor, size: size)
+        guard let descriptor = base.fontDescriptor.withSymbolicTraitsIfAvailable(traits) else { return base }
+        return PlatformFont.resolving(descriptor, size: size)
     }
 
     // MARK: - Private helpers

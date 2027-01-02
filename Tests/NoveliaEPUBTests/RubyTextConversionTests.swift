@@ -211,11 +211,22 @@ extension RubyTextConversionTests {
             list.items.contains { if case .image(let item) = $0 { return !item.isBackgroundPaint }; return false }
         }, "原生排版孤立 table-cell 必须正确绘制插图")
 
-        // 含 display: table-caption 的伪表格仍触发降级，降级后须保留原插图。
-        let fallbackSource = UpgradedLayoutSource(html: "<div class='page'><div class='cap'>图注</div><div class='cell'><img src='a.png'/></div></div>",
-                                                  css: [".page { display: table; width: 100% } .cap { display: table-caption } .cell { display: table-cell }"],
+        // YueduCoreText 0.35.0+ 原生支持 display: table-caption，不再触发伪表格降级。
+        let captionSource = UpgradedLayoutSource(html: "<div class='page'><div class='cap'>图注</div><div class='cell'><img src='a.png'/></div></div>",
+                                                 css: [".page { display: table; width: 100% } .cap { display: table-caption } .cell { display: table-cell }"],
+                                                 images: ["a.png": image])
+        let captionBook = EPUBPageBook(generation: 2)
+        try await captionBook.layoutChapter(0, container: captionSource, config: EPUBLayoutTests.readerConfig(workarounds: true))
+        XCTAssertEqual(captionBook.tableFallbackChapterCount, 0)
+        XCTAssertTrue(captionBook.displayLists(spineIndex: 0).contains { list in
+            list.items.contains { if case .image(let item) = $0 { return !item.isBackgroundPaint }; return false }
+        }, "原生排版 display: table-caption 伪表格必须正确绘制插图")
+
+        // YueduCoreText 0.55.3 仍拒绝将 body 根元素作为 table 角色，无真实 <table> 时触发降级并保留插图。
+        let fallbackSource = UpgradedLayoutSource(html: "<div class='cell'><img src='a.png'/></div>",
+                                                  css: ["body { display: table; width: 100% } .cell { display: table-cell }"],
                                                   images: ["a.png": image])
-        let fallbackBook = EPUBPageBook(generation: 1)
+        let fallbackBook = EPUBPageBook(generation: 3)
         try await fallbackBook.layoutChapter(0, container: fallbackSource, config: EPUBLayoutTests.readerConfig(workarounds: true))
         XCTAssertEqual(fallbackBook.tableFallbackChapterCount, 1)
         XCTAssertTrue(fallbackBook.displayLists(spineIndex: 0).contains { list in

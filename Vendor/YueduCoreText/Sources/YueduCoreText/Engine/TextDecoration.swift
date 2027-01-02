@@ -1,5 +1,10 @@
 import CoreText
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// `text-decoration-line` (CSS Text Decoration 4 §2.1).
 struct TextDecorationLines: OptionSet, Hashable, Sendable {
@@ -44,7 +49,7 @@ final class TextDecorationAnchor {
 struct AppliedTextDecoration: Equatable {
     let lines: TextDecorationLines
     /// nil is the originating box's `color`, nil as well.
-    let color: UIColor?
+    let color: PlatformColor?
     let style: TextDecorationStyle
     let thickness: TextDecorationThickness
     let anchor: TextDecorationAnchor?
@@ -122,11 +127,11 @@ enum TextDecorationValue {
     /// The `text-decoration` shorthand: line, style, colour and thickness in
     /// any order, each at most once; what it leaves out resets. nil drops an
     /// invalid declaration. `color` is `.some(nil)` for `currentColor`.
-    static func shorthand(_ components: [String], color parseColor: (String) -> UIColor??)
-        -> (lines: TextDecorationLines, style: TextDecorationStyle, color: UIColor?, thickness: TextDecorationThickness)? {
+    static func shorthand(_ components: [String], color parseColor: (String) -> PlatformColor??)
+        -> (lines: TextDecorationLines, style: TextDecorationStyle, color: PlatformColor?, thickness: TextDecorationThickness)? {
         var lines: TextDecorationLines?
         var style: TextDecorationStyle?
-        var color: UIColor??
+        var color: PlatformColor??
         var thickness: TextDecorationThickness?
         for component in components {
             let token = component.lowercased()
@@ -190,7 +195,7 @@ extension ComputedStyle {
 struct TextDecorationPaint {
     enum Line: Equatable { case underline, overline, lineThrough }
     let line: Line
-    let color: UIColor
+    let color: PlatformColor
     let style: TextDecorationStyle
     /// From the line's baseline toward its under side (down; left in
     /// vertical-rl), the decoration's over edge with both thicknesses auto.
@@ -211,7 +216,7 @@ struct TextDecorationPaint {
     /// glyph it avoids.
     let inkDilationLimit: CGFloat
 
-    func recolored(_ color: UIColor) -> TextDecorationPaint {
+    func recolored(_ color: PlatformColor) -> TextDecorationPaint {
         TextDecorationPaint(line: line, color: color, style: style, position: position, thickness: thickness,
                             autoThickness: autoThickness, waveAmplitude: waveAmplitude, waveStep: waveStep,
                             skipsInk: skipsInk, inkDilationLimit: inkDilationLimit)
@@ -238,7 +243,7 @@ enum TextDecorationLayout {
     /// whose root inline box is `root`.
     static func decorate(
         _ runs: [LineRun], root: ComputedStyle, writingMode: ReaderWritingMode,
-        font resolveFont: (ComputedStyle) -> UIFont
+        font resolveFont: (ComputedStyle) -> PlatformFont
     ) -> [LineRun] {
         guard runs.contains(where: { !$0.style.textDecorationsInEffect.isEmpty }) else { return runs }
         let vertical = writingMode != .horizontal
@@ -260,7 +265,7 @@ enum TextDecorationLayout {
 
     private static func paints(
         _ decoration: AppliedTextDecoration, run: LineRun, runs: [LineRun], root: ComputedStyle,
-        vertical: Bool, inkDilationLimit: CGFloat, font resolveFont: (ComputedStyle) -> UIFont
+        vertical: Bool, inkDilationLimit: CGFloat, font resolveFont: (ComputedStyle) -> PlatformFont
     ) -> [TextDecorationPaint] {
         let anchorStyle = decoration.anchor?.style ?? root
         let font = resolveFont(anchorStyle)

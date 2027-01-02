@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 /// One list item's outside marker, built once with the box tree. A marker is
@@ -25,7 +29,7 @@ final class ListMarker {
     /// The list item's, never the anchoring line's: WebKit's `computeMarkerStyle`
     /// inherits the marker from the list item (measured: a 25.5px li around a
     /// 17px p draws a 25.5px marker).
-    let font: UIFont
+    let font: PlatformFont
     /// `font`'s ascent and descent rounded up, as WebKit rounds every inline
     /// box's: the bullet's size and place, and the marker's content area across
     /// a vertical line (design §10).
@@ -34,7 +38,7 @@ final class ListMarker {
     /// The chapter's: a vertical marker is set as the line's text is and placed
     /// by the vertical rules.
     let writingMode: ReaderWritingMode
-    let color: UIColor
+    let color: PlatformColor
     let nodeID: Int
     /// Where the list item's content starts in the chapter's source text: the
     /// marker's zero-length place when it has no line to sit on.
@@ -71,7 +75,7 @@ final class ListMarker {
         return (extent / 2, extent / 2)
     }
 
-    init(content: Content, text: ListMarkerText, font: UIFont, color: UIColor, nodeID: Int,
+    init(content: Content, text: ListMarkerText, font: PlatformFont, color: PlatformColor, nodeID: Int,
          sourceLocation: Int, listItem: BlockBox, writingMode: ReaderWritingMode, above: CGFloat, below: CGFloat) {
         self.content = content; self.text = text; self.font = font; self.color = color
         self.nodeID = nodeID; self.sourceLocation = sourceLocation; self.listItem = listItem
@@ -81,9 +85,8 @@ final class ListMarker {
     }
 
     /// The marker of `listItem`, or nil when it draws none. Only outside
-    /// markers are drawn yet: an inside marker takes room on the line, which
-    /// nothing here reserves (design §4), and a chapter with one is admitted
-    /// to the legacy engine instead (`ListMarkerSupport`).
+    /// markers are drawn here: an inside marker takes room on the line, and is
+    /// generated text opening the item's first line (`BoxTreeBuilder.insideMarkerText`).
     static func make(
         for listItem: BlockBox, ordinal: Int?, nodeID: Int, sourceLocation: Int, config: BrowserLayoutConfig
     ) -> ListMarker? {
@@ -126,6 +129,9 @@ final class ListMarker {
             // Latin numerals and ". " lie on their side, ideographs stand, and
             // 「、」 takes its vertical form, as on the line (measured).
             if vertical { InlineLayout.applyVerticalOrientation(to: attributed) }
+            // A right-to-left item's marker reads from the right, as its lines do: `1. `
+            // puts its period between the number and the text.
+            if style.isRightToLeft { InlineLayout.setRightToLeftBase(of: attributed) }
             let line = CTLineCreateWithAttributedString(attributed)
             content = .text(line: line, string: string,
                             width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
@@ -135,12 +141,12 @@ final class ListMarker {
                           above: box.above, below: box.below)
     }
 
-    private static func tabularFigures(_ font: UIFont) -> UIFont {
+    private static func tabularFigures(_ font: PlatformFont) -> PlatformFont {
         let descriptor = font.fontDescriptor.addingAttributes([.featureSettings: [[
-            UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
-            UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+            PlatformFontDescriptor.FeatureKey.type: kNumberSpacingType,
+            PlatformFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
         ]]])
-        return UIFont(descriptor: descriptor, size: font.pointSize)
+        return PlatformFont.resolving(descriptor, size: font.pointSize)
     }
 
     /// Hands `marker` to the line it sits on: the first line of the first
@@ -186,12 +192,12 @@ final class ListMarker {
 /// layout uses, so an `inside` declared and then overridden, or one on a list
 /// of `list-style-type: none`, never counts.
 ///
-/// Fallback: a chapter in which some list item would draw an inside marker is
-/// laid out by the legacy engine, whole (`UnsupportedFeature.listMarker`). An
-/// inside marker takes room on its line and breaks with it; nothing here lays
-/// that out, so the marker would silently go missing (`ListMarker.make`).
-/// None of the 19 books in the corpus uses one (design §3, §4). Delete this
-/// check, and the reason with it, once inside markers are drawn.
+/// A chapter in which some list item draws an inside marker is reported
+/// (`UnsupportedFeature.listMarker`): the marker is laid out as text opening the
+/// item's first line (`BoxTreeBuilder.insideMarkerText`), a bullet as a character
+/// where WebKit draws its own shape. None of the 19 books in the corpus uses one
+/// (design §3, §4). Delete this check, and the reason with it, once the bullet is
+/// WebKit's shape and the marker measures as WebKit's.
 enum ListMarkerSupport {
     static func drawsInsideMarker(in node: ComputedStyleNode) -> Bool {
         let style = node.style
@@ -237,11 +243,13 @@ extension ListMarker {
         case shape(rect: CGRect, isFilled: Bool, cornerRadius: CGFloat)
     }
 
-    func paint(borderStart: CGFloat, baseline: CGFloat) -> Paint {
+    /// `borderStart` is the item's border box edge on its start side: the left, or the
+    /// right of a right-to-left item, where the marker sits as far out on that side.
+    func paint(borderStart: CGFloat, baseline: CGFloat, rightToLeft: Bool = false) -> Paint {
         switch content {
         case .text(_, _, let width):
             // The marker box, its suffix's space included, ends at the border box.
-            return .text(x: borderStart - width, width: width)
+            return .text(x: rightToLeft ? borderStart : borderStart - width, width: width)
         case .bullet(let bullet):
             // A square of side (A × 2/3 + 1) / 2, unrounded, its start
             // floor(A × 2/3) + 7 out from the border box and its top A / 2 into
@@ -251,8 +259,9 @@ extension ListMarker {
             // 14-disc-large).
             let side = (ascent * 2 / 3 + 1) / 2
             let contentStart = writingMode == .verticalRTL ? baseline - (ascent + descent) / 2 : baseline - ascent
-            let shape = CGRect(x: borderStart - (floor(ascent * 2 / 3) + 7), y: contentStart + ascent / 2,
-                               width: side, height: side)
+            let out = floor(ascent * 2 / 3) + 7
+            let shape = CGRect(x: rightToLeft ? borderStart + out - side : borderStart - out,
+                               y: contentStart + ascent / 2, width: side, height: side)
             switch bullet {
             case .disc: return .shape(rect: shape, isFilled: true, cornerRadius: side / 2)
             case .square: return .shape(rect: shape, isFilled: true, cornerRadius: 0)

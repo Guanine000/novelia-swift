@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Applies the shared rule engine once to chapter text before shaping. Inline
 /// element boundaries do not split regex matches. Paragraph separators exist
@@ -22,7 +26,8 @@ enum BrowserReaderTextStyling {
                     collect(unit)
                 } else if let ruby = run.ruby {
                     pieces += ruby.base.map {
-                        Piece(range: $0.sourceRange, style: $0.style, owner: ObjectIdentifier(box))
+                        Piece(range: $0.sourceRange, style: $0.style, owner: ObjectIdentifier(box),
+                              isAttachment: $0.atomic != nil)
                     }
                 } else if run.atomic != nil {
                     pieces.append(Piece(range: run.sourceRange, style: run.style,

@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 import CoreText
 
 public enum HTMLLayoutError: Error {
@@ -13,12 +18,12 @@ public enum HTMLLayoutError: Error {
 public final class HTMLLayoutDocument {
     private let input: CSSFrontendInput
     private let configuration: BrowserLayoutConfig
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> PlatformImage?
     /// The chapter's admission evaluation, when layout starts from its style tree.
     private let evaluation: BrowserChapterEvaluation?
 
     public init(input: CSSFrontendInput, configuration: BrowserLayoutConfig,
-                imageLoader: @escaping (String) -> UIImage? = { _ in nil }) {
+                imageLoader: @escaping (String) -> PlatformImage? = { _ in nil }) {
         self.input = input
         self.configuration = configuration
         self.imageLoader = imageLoader
@@ -31,7 +36,7 @@ public final class HTMLLayoutDocument {
     /// those, and a session must never lay out a stale tree under a changed font size.
     /// Defaults to the evaluation's own configuration.
     public init(evaluation: BrowserChapterEvaluation, configuration: BrowserLayoutConfig? = nil,
-                imageLoader: @escaping (String) -> UIImage? = { _ in nil }) throws {
+                imageLoader: @escaping (String) -> PlatformImage? = { _ in nil }) throws {
         let configuration = configuration ?? evaluation.configuration
         guard evaluation.accepts(configuration) else {
             assertionFailure("layout configuration differs from the evaluation's cascade inputs")
@@ -50,7 +55,7 @@ public final class HTMLLayoutDocument {
 
     public convenience init(html: String, css: [String] = [], baseURL: URL? = nil,
                             configuration: BrowserLayoutConfig = .init(),
-                            images: [String: UIImage] = [:]) {
+                            images: [String: PlatformImage] = [:]) {
         self.init(input: .currentCompatibility(html: html, cssTexts: css), configuration: configuration) { source in
             images[source] ?? baseURL.flatMap { base in
                 URL(string: source, relativeTo: base).flatMap { images[$0.absoluteURL.absoluteString] }
@@ -61,7 +66,8 @@ public final class HTMLLayoutDocument {
     /// Same capability parser/cascade as production; reports facts without choosing a fallback.
     public func capabilities() -> BrowserLayoutCapabilityResult {
         evaluation?.capabilities
-            ?? BrowserLayoutCapabilityScanner.scan(input: input, writingMode: configuration.writingMode)
+            ?? BrowserLayoutCapabilityScanner.scan(input: input, writingMode: configuration.writingMode,
+                                                   configuration: configuration)
     }
 
     private func validate() throws {
@@ -69,7 +75,7 @@ public final class HTMLLayoutDocument {
         if let failure = input.stylesheets.first(where: \.loadFailed) {
             throw HTMLLayoutError.resourceFailure(failure.identity.label)
         }
-        for source in try HTMLResourceReferences.imageSources(in: input.html) {
+        for source in try HTMLResourceReferences.imageSources(in: input.html, includingFallbackPictures: false) {
             guard imageLoader(source) != nil else { throw HTMLLayoutError.resourceFailure(source) }
         }
         let result = capabilities()
@@ -116,7 +122,7 @@ public final class HTMLLayoutDocument {
 public final class BrowserContinuousLayout {
     private let pipeline: BrowserLayoutDocument.BrowserLayoutPipelineResult
     private let configuration: BrowserLayoutConfig
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> PlatformImage?
     public var backgroundImageSource: String? { BrowserLayoutDocument.bodyBackground(rootBox: pipeline.rootBox).image?.source }
     public var pageBackground: BrowserPageBackground? {
         BrowserPageBackground(BrowserLayoutDocument.bodyBackground(rootBox: pipeline.rootBox),
@@ -125,12 +131,15 @@ public final class BrowserContinuousLayout {
     public var footnotes: [String: String] { pipeline.footnotes }
     public var mediaAttachments: [Int: EPUBMediaAttachment] { pipeline.mediaAttachments }
     public var pronunciationHints: [TTSPronunciationHint] { pipeline.pronunciationHints }
-    public var paragraphRanges: [NSRange] { BrowserLayoutSemanticContent.paragraphRanges(in: pipeline.rootBox) }
+    public var paragraphRanges: [NSRange] { pipeline.paragraphRanges }
+    /// The units of the chapter's text (`BrowserTextUnit`): what `textSupplements` was offered;
+    /// none for a layout without a supplier.
+    public var textUnits: [BrowserTextUnit] { pipeline.textUnits }
     /// The pictures' characters in the source text, and the map for offsets saved before 0.11.
     public var pictureOffsets: BrowserPictureOffsets { BrowserPictureOffsets(pipeline.pictureOffsets) }
 
     init(pipeline: BrowserLayoutDocument.BrowserLayoutPipelineResult,
-         configuration: BrowserLayoutConfig, imageLoader: @escaping (String) -> UIImage?) {
+         configuration: BrowserLayoutConfig, imageLoader: @escaping (String) -> PlatformImage?) {
         self.pipeline = pipeline; self.configuration = configuration; self.imageLoader = imageLoader
     }
 
@@ -142,7 +151,8 @@ public final class BrowserContinuousLayout {
         let config = configuration
         let background = BrowserLayoutDocument.bodyBackground(rootBox: pipeline.rootBox)
         let flow = BrowserScrollDocument.make(pipeline: pipeline, contentWidth: config.renderWidth,
-                                             contentInsets: config.contentInsets, writingMode: config.writingMode)
+                                             contentInsets: config.contentInsets, writingMode: config.writingMode,
+                                             imageLoader: imageLoader, rootFontSize: config.rootFontSize)
         let hasBackdrop = background.color != nil || background.image != nil
         let extent = max(flow.contentHeight, estimatedContentHeight ?? 0)
         let height = hasBackdrop ? max(config.renderHeight, extent) : extent
@@ -171,14 +181,17 @@ public final class BrowserContinuousLayout {
 extension DisplayList {
     /// CGContext uses top-left, y-down coordinates. The caller establishes scale/translation.
     /// No layout or parsing occurs here. A scroll tile uses items(in:) then this method.
+    /// `hostDecoration` paints each fill that carries a `BrowserHostDecoration`, in the same
+    /// coordinates, after the fill's own background and borders and before the text over it.
     public func draw(in context: CGContext, skipAuthoredBackgroundPaint: Bool = false,
                      textPaintPhase: TextPaintPhase = .all,
-                     textDecoration: ((CTLine, NSAttributedString, CGContext) -> Void)? = nil) {
-        UIGraphicsPushContext(context)
-        defer { UIGraphicsPopContext() }
-        DisplayListDrawer.draw(self, in: context, skipAuthoredBackgroundPaint: skipAuthoredBackgroundPaint,
-                               textPaintPhase: textPaintPhase,
-                               textDecoration: textDecoration)
+                     textDecoration: ((CTLine, NSAttributedString, CGContext) -> Void)? = nil,
+                     hostDecoration: ((DisplayFillItem, CGContext) -> Void)? = nil) {
+        PlatformGraphics.withCurrentContext(context) {
+            DisplayListDrawer.draw(self, in: context, skipAuthoredBackgroundPaint: skipAuthoredBackgroundPaint,
+                                   textPaintPhase: textPaintPhase,
+                                   textDecoration: textDecoration, hostDecoration: hostDecoration)
+        }
     }
     public func selectionRects(for range: NSRange) -> [CGRect] { BrowserTextGeometry.rects(in: self, range: range) }
     public func sourceRange(at point: CGPoint, sourceText: String) -> NSRange? {

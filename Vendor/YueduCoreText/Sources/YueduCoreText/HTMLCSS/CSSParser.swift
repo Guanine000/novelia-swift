@@ -1,6 +1,11 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import Foundation
 import SwiftSoup
+import YueduCoreTextTypography
 
 public struct CSSRule {
     public let selector: CSSSelector
@@ -470,6 +475,25 @@ public enum CSSParser {
         return out
     }
 
+    /// A declaration whose value its property does not take is dropped as the block is
+    /// read, so an earlier declaration of the property in the same block stands, as in
+    /// WKWebView: `text-orientation: upright; text-orientation: bogus` stays upright.
+    static func dropsDeclaration(key: String, value: String) -> Bool {
+        let folded = value.lowercased()
+        guard !["inherit", "initial", "unset", "revert", "revert-layer"].contains(folded) else { return false }
+        switch key {
+        case "text-indent": return CSSTextIndent.declaration(value) == nil
+        case "text-combine-upright", "-webkit-text-combine-upright", "-epub-text-combine-horizontal",
+             "-ms-text-combine-horizontal":
+            return !TextCombineUpright.parse(folded).isSupported
+        case "-webkit-text-combine", "-epub-text-combine": return !TextCombineUpright.parseLegacy(folded).isSupported
+        case "text-orientation": return CSSTextOrientation.parse(folded) == nil
+        case "-webkit-text-orientation", "-epub-text-orientation":
+            return CSSTextOrientation.parse(folded, prefixed: true) == nil
+        default: return false
+        }
+    }
+
     public static func parseDeclarationBlock(_ css: String) -> DeclarationBlock {
         var normal: [String: String] = [:]
         var important: [String: String] = [:]
@@ -486,7 +510,7 @@ public enum CSSParser {
             let value = importantRange.map {
                 String(rawValue[..<$0.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             } ?? rawValue
-            if key == "text-indent", !["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()), CSSTextIndent.declaration(value) == nil { continue }
+            if dropsDeclaration(key: key, value: value) { continue }
             if !key.isEmpty && !value.isEmpty {
                 if importantRange != nil {
                     important[key] = value

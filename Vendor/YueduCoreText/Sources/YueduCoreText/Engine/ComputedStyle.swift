@@ -1,6 +1,10 @@
 import CoreGraphics
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import YueduCoreTextTypography
 
 struct EdgeSizes: Equatable {
@@ -71,6 +75,9 @@ enum CSSPosition: Equatable, Sendable {
 enum CSSDisplay: Equatable {
     case block, inline, inlineBlock, none
     case table, tableRowGroup, tableHeaderGroup, tableFooterGroup, tableRow, tableCell
+    /// A table's caption, column and column group (CSS 2.1 §17.2). Only a
+    /// table's own children take these roles in layout (`BoxTreeBuilder.buildTable`).
+    case tableCaption, tableColumn, tableColumnGroup
 
     /// Roles inside a table box (everything but the table box itself). A cell is
     /// a block container; groups and rows are pure structure.
@@ -174,6 +181,36 @@ enum CSSVerticalAlign: Equatable {
 /// admission rejection, so layout never sees it.
 enum CSSBorderCollapse: Equatable {
     case separate, collapse
+}
+
+/// CSS Writing Modes 3 `text-orientation`: how a vertical line sets its characters.
+/// Inherited; initial `mixed`.
+enum CSSTextOrientation: String, Equatable {
+    /// By UAX #50: Han and kana stand, Latin letters and digits lie on their side.
+    case mixed
+    /// Every character stands, Latin letters and digits too, one after another.
+    case upright
+    /// Every character lies on its side, as a horizontal line turned.
+    case sideways
+
+    /// nil for a value it drops. WKWebView (iOS 27.2) takes these three; under the
+    /// prefixed spellings (`prefixed`) also an earlier draft's `sideways-right`, as
+    /// `sideways`, and `vertical-right`, as `mixed`, which `text-orientation` drops.
+    static func parse(_ value: String, prefixed: Bool = false) -> CSSTextOrientation? {
+        switch value {
+        case "mixed": return .mixed
+        case "upright": return .upright
+        case "sideways": return .sideways
+        case "sideways-right" where prefixed: return .sideways
+        case "vertical-right" where prefixed: return .mixed
+        default: return nil
+        }
+    }
+}
+
+/// CSS Images 3 `object-fit`: how a picture's content fills its box. Not inherited.
+enum CSSObjectFit: Equatable {
+    case fill, contain, cover, none, scaleDown
 }
 
 /// CSS Lists 3 `list-style-type`. Inherited; initial `disc`.
@@ -300,6 +337,16 @@ struct Positioning: Equatable {
     var insetLeft: CSSLength? = nil
     var zIndex: Int? = nil
     var boxSizingBorderBox = false
+    var captionSideBottom = false
+    var objectFit: CSSObjectFit = .fill
+    var heightIsPresentational = false
+    var isRightToLeft = false
+    var textAlignIsEnd = false
+    var textAlignLastIsEnd = false
+    var paragraphIsRightToLeft = false
+    var textOrientation: CSSTextOrientation = .mixed
+    var breaksPageBefore = false
+    var breaksPageAfter = false
 }
 
 struct ComputedStyle: Equatable {
@@ -312,10 +359,12 @@ struct ComputedStyle: Equatable {
     /// browser renders those as ordinary blocks. Anything that dispatches on the
     /// CLASS NAME instead of this computed value floats 89% of them wrongly.
     var cssFloat: CSSFloat = .none
-    /// `position`, the four insets, `z-index` and `box-sizing`: almost no element declares
-    /// one, so they are kept out of line (an empty array is one word). The style is copied
-    /// by value throughout layout, deep in recursion on 512 KB stacks, and every stored field
-    /// is paid for in each of those copies.
+    /// `position`, the four insets, `z-index`, `box-sizing`, `caption-side` and `object-fit`:
+    /// almost no element declares one, so they are kept out of line (an empty array is one word). The
+    /// style is copied by value throughout layout, deep in recursion on 512 KB stacks, and
+    /// every stored field is paid for in each of those copies: `caption-side` stored here
+    /// grew each function that copies an inline run by a kilobyte in CI's unoptimized build
+    /// (Xcode 16.4), though the style's size did not change, and overflowed `NestingStackTests`.
     private var positioningStorage: [Positioning] = []
     private var positioning: Positioning {
         get { positioningStorage.first ?? Positioning() }
@@ -366,6 +415,20 @@ struct ComputedStyle: Equatable {
         get { positioning.boxSizingBorderBox }
         set { positioning.boxSizingBorderBox = newValue }
     }
+    /// `object-fit` (CSS Images 3 §5.5). Not inherited. Out of line (`positioningStorage`).
+    var objectFit: CSSObjectFit {
+        get { positioning.objectFit }
+        set { positioning.objectFit = newValue }
+    }
+    /// `height` came from an HTML attribute (`<img height>`), not from CSS. The reader's
+    /// own defaults, which the WebKit reference states as `img { height: auto }`, set
+    /// such a height aside, so a picture whose width is clamped keeps its proportions;
+    /// a height from CSS stays (`BlockLayout.resolveReplacedSize`). Not inherited. Out
+    /// of line (`positioningStorage`).
+    var heightIsPresentational: Bool {
+        get { positioning.heightIsPresentational }
+        set { positioning.heightIsPresentational = newValue }
+    }
     /// Out of the flow at a place of its own (CSS 2.1 §9.6).
     var isAbsolutelyPositioned: Bool { position == .absolute }
     /// Used `clear`. Same strict rule.
@@ -382,6 +445,58 @@ struct ComputedStyle: Equatable {
 
     /// Table `border-collapse`; layout only ever runs on `.separate`.
     var borderCollapse: CSSBorderCollapse = .separate
+    /// `break-before` (or `page-break-before`) forces a page break before the box: `page`,
+    /// `always`, `left`, `right`, `recto`, `verso`. Not inherited. Honoured only where the host
+    /// asks for it (`BrowserLayoutConfig.honorsPageBreaks`). Out of line (`positioningStorage`).
+    var breaksPageBefore: Bool {
+        get { positioning.breaksPageBefore }
+        set { positioning.breaksPageBefore = newValue }
+    }
+    /// `break-after` (or `page-break-after`) forces a page break after the box, as
+    /// `breaksPageBefore` does before it.
+    var breaksPageAfter: Bool {
+        get { positioning.breaksPageAfter }
+        set { positioning.breaksPageAfter = newValue }
+    }
+    /// `caption-side: bottom`. Inherited. Out of line (`positioningStorage`).
+    var captionSideBottom: Bool {
+        get { positioning.captionSideBottom }
+        set { positioning.captionSideBottom = newValue }
+    }
+    /// `direction: rtl`, from CSS or the HTML `dir` attribute. Inherited. A block's
+    /// value sets its lines' base direction and which side they start from
+    /// (`InlineLayout`); inline elements do not open bidi embeddings of their own.
+    /// Out of line (`positioningStorage`).
+    var isRightToLeft: Bool {
+        get { positioning.isRightToLeft }
+        set { positioning.isRightToLeft = newValue }
+    }
+    /// `text-align: end` and `text-align-last: end`: inherited as the keyword, and turned
+    /// into a side by each element's own direction once its cascade is done
+    /// (`ComputedStyleTreeBuilder.resolveEndAlignments`). Out of line.
+    var textAlignIsEnd: Bool {
+        get { positioning.textAlignIsEnd }
+        set { positioning.textAlignIsEnd = newValue }
+    }
+    var textAlignLastIsEnd: Bool {
+        get { positioning.textAlignLastIsEnd }
+        set { positioning.textAlignLastIsEnd = newValue }
+    }
+    /// The direction of the block whose lines an inline box sits on: its own for a block
+    /// container, its parent's for an inline box. A line's runs follow its paragraph's
+    /// direction (an inline box opens no bidi embedding of its own), and so do an inline
+    /// box's start and end edges (`InlineLayout.edgeIsLeft`). Set once the element's
+    /// display is known (`ComputedStyleTreeBuilder.resolveParagraphDirection`). Out of line.
+    var paragraphIsRightToLeft: Bool {
+        get { positioning.paragraphIsRightToLeft }
+        set { positioning.paragraphIsRightToLeft = newValue }
+    }
+    /// `text-orientation`, read by vertical lines (`InlineLayout.applyVerticalOrientation`).
+    /// Inherited. Out of line (`positioningStorage`).
+    var textOrientation: CSSTextOrientation {
+        get { positioning.textOrientation }
+        set { positioning.textOrientation = newValue }
+    }
     /// `display: inline-table`. The box is laid out as an inline-block
     /// (`display` says so); `TableSupport` uses this to turn away one that
     /// holds table rows or cells of its own. Not inherited.
@@ -420,8 +535,8 @@ struct ComputedStyle: Equatable {
     var fontFamilies: [String]
     var fontWeight: Int
     var isItalic: Bool
-    var color: UIColor?
-    var backgroundColor: UIColor?
+    var color: PlatformColor?
+    var backgroundColor: PlatformColor?
     /// Authored `background-image` source; nil = none.
     var backgroundImageSource: String? = nil
     /// The background layer's size, position, repeat and attachment. Kept
@@ -480,7 +595,7 @@ struct ComputedStyle: Equatable {
     /// and its ancestors set together is `textDecorationsInEffect`.
     var textDecorationLine: TextDecorationLines = []
     /// nil is `currentColor`.
-    var textDecorationColor: UIColor? = nil
+    var textDecorationColor: PlatformColor? = nil
     var textDecorationStyle: TextDecorationStyle = .solid
     var textDecorationThickness: TextDecorationThickness = .auto
     /// `text-underline-offset`, inherited.
@@ -495,7 +610,7 @@ struct ComputedStyle: Equatable {
     /// `text-emphasis-style`, inherited: nil is `none`.
     var textEmphasisStyle: TextEmphasisStyle? = nil
     /// `text-emphasis-color`, inherited: nil is `currentColor`.
-    var textEmphasisColor: UIColor? = nil
+    var textEmphasisColor: PlatformColor? = nil
     /// `text-emphasis-position`, inherited.
     var textEmphasisPosition = TextEmphasisPosition()
     var overflowWrap: String = "normal"
@@ -538,10 +653,10 @@ struct ComputedStyle: Equatable {
     var borderLeftStyle: BorderStyle = .solid
     /// Per-side border colours. nil is `currentColor`, the initial value: the
     /// side paints the element's own `color`.
-    var borderTopColor: UIColor?
-    var borderRightColor: UIColor?
-    var borderBottomColor: UIColor?
-    var borderLeftColor: UIColor?
+    var borderTopColor: PlatformColor?
+    var borderRightColor: PlatformColor?
+    var borderBottomColor: PlatformColor?
+    var borderLeftColor: PlatformColor?
     var borderRadius: CGFloat = 0
     var pendingBorderRadius: CSSLength? = nil
     /// Authored `transform: rotate(<angle>)` in degrees (paint-only; layout is
@@ -558,8 +673,8 @@ struct ComputedStyle: Equatable {
         fontFamilies: [String] = [],
         fontWeight: Int = 400,
         isItalic: Bool = false,
-        color: UIColor? = nil,
-        backgroundColor: UIColor? = nil,
+        color: PlatformColor? = nil,
+        backgroundColor: PlatformColor? = nil,
         textAlign: NSTextAlignment = .natural,
         lineHeight: CGFloat? = nil,
         whiteSpace: WhiteSpaceMode = .normal
@@ -612,6 +727,13 @@ extension ComputedStyle {
         pendingLetterSpacingLength = nil
     }
 
+    /// After `finalizeLetterSpacing`: only text in the host's spacing indents by it.
+    mutating func finalizeTextIndent(rootFontSize: CGFloat, countsLetterSpacing: Bool) {
+        textIndent = textIndent.resolvedAtElement(
+            fontSize: fontSize, rootFontSize: rootFontSize,
+            characterSpacing: countsLetterSpacing && letterSpacing == nil ? configLetterSpacing : 0)
+    }
+
     mutating func finalizeBorderLengths(rootFontSize: CGFloat) {
         func resolved(_ length: CSSLength?) -> CGFloat? {
             guard let length else { return nil }
@@ -660,6 +782,7 @@ extension ComputedStyle {
         style.rubyPosition = parent.rubyPosition
         style.rubyMerge = parent.rubyMerge
         style.textCombineUpright = parent.textCombineUpright
+        style.textOrientation = parent.textOrientation
         style.textIndent = parent.textIndent
         style.hyphens = parent.hyphens
         style.language = parent.language
@@ -684,6 +807,12 @@ extension ComputedStyle {
         style.letterSpacing = parent.letterSpacing
         style.listStyleType = parent.listStyleType
         style.listStylePosition = parent.listStylePosition
+        style.captionSideBottom = parent.captionSideBottom
+        style.isRightToLeft = parent.isRightToLeft
+        style.textAlignIsEnd = parent.textAlignIsEnd
+        style.textAlignLastIsEnd = parent.textAlignLastIsEnd
+        // An anonymous box made from its parent is a block of the parent's direction.
+        style.paragraphIsRightToLeft = parent.isRightToLeft
         style.pendingLineHeightLength = nil
         return style
     }
@@ -720,17 +849,26 @@ enum UserAgentStyle {
             style.borderSpacingVertical = .px(2)
         case "thead":
             style.display = .tableHeaderGroup
+            style.verticalAlign = .middle
         case "tbody":
             style.display = .tableRowGroup
+            style.verticalAlign = .middle
         case "tfoot":
             style.display = .tableFooterGroup
-        case "tr":
-            style.display = .tableRow
-            // HTML UA: rows are middle-aligned and cells inherit that alignment.
             style.verticalAlign = .middle
+        case "tr":
+            // HTML UA: row groups are middle-aligned; rows and cells inherit
+            // their alignment (`ComputedStyleTreeBuilder.resolvedStyle`).
+            style.display = .tableRow
         case "td", "th":
             style.display = .tableCell
-            if tag == "th" { style.fontWeight = 700; style.textAlign = .center }
+            if tag == "th" { style.fontWeight = 700; style.textAlign = .center; style.textAlignIsEnd = false }
+        case "caption":
+            style.display = .tableCaption
+        case "colgroup":
+            style.display = .tableColumnGroup
+        case "col":
+            style.display = .tableColumn
         case "img", "svg", "canvas":
             style.display = .inlineBlock
         case "head", "script", "style", "title", "meta", "link", "template",
@@ -823,6 +961,7 @@ enum UserAgentStyle {
             return block("0.5em") + inline("auto") + [
                 ("color", "gray"), ("border-width", "1px"), ("border-style", "inset"),
             ]
+        case "iframe": return [("border-width", "2px"), ("border-style", "inset")]
         case "dd": return [("margin-inline-start", "40px")]
         case "big": return [("font-size", "larger")]
         case "small": return [("font-size", "smaller")]
@@ -830,7 +969,7 @@ enum UserAgentStyle {
         case "sup": return [("vertical-align", "super"), ("font-size", "smaller")]
         case "cite", "var", "dfn", "address": return [("font-style", "italic")]
         case "nobr": return [("white-space", "nowrap")]
-        case "center": return [("text-align", "-webkit-center")]
+        case "center", "caption": return [("text-align", "-webkit-center")]
         case "u", "ins": return [("text-decoration", "underline")]
         case "s", "strike", "del": return [("text-decoration", "line-through")]
         case "dl": return block(nestedInList ? "0" : "1em")

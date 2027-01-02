@@ -38,8 +38,8 @@ enum ReferenceCapabilityScanner {
                 if ["writing-mode", "-webkit-writing-mode", "-epub-writing-mode"].contains(k) {
                     return v == "vertical-rl" || v == "inherit" ? nil : .verticalWritingMode
                 }
-                if k.contains("text-combine"), v != "none" { return .verticalWritingMode }
-                if k.contains("text-orientation"), v != "mixed" { return .verticalWritingMode }
+                // `text-combine-upright` and `text-orientation`: the cascade drops a value it
+                // does not know, as WKWebView does.
             }
             return BrowserLayoutCapabilityScanner.declaration(key: key, value: value, writingMode: .horizontal)
         }
@@ -53,7 +53,15 @@ enum ReferenceCapabilityScanner {
             func hasAny(_ selector: String) -> Bool {
                 ((try? doc.select(selector).isEmpty()) ?? true) == false
             }
-            if hasAny("iframe, object, embed, canvas, audio[controls]") {
+            let styleTree = doc.body().map { body -> ComputedStyleNode in
+                let parsed = LegacyCSSFrontendSupport.parseStylesheets(in: fullCSS)
+                return ComputedStyleTreeBuilder(
+                    rules: parsed.regular,
+                    config: configuration, firstLetterRules: parsed.firstLetter
+                ).buildTree(body: body)
+            }
+            if let styleTree,
+               !EmbeddedContent.requiredMediaKinds(in: styleTree).isSubset(of: configuration.supportedMediaKinds) {
                 reasons.append(.scriptedInteractive)
             }
             if hasAny("math") {
@@ -112,12 +120,7 @@ enum ReferenceCapabilityScanner {
             // Ruby, Float and text-indent classification must use the SAME resolved cascade
             // as layout. Replaying raw declarations here gets overrides,
             // specificity and !important wrong.
-            if let body = doc.body() {
-                let parsed = LegacyCSSFrontendSupport.parseStylesheets(in: fullCSS)
-                let styleTree = ComputedStyleTreeBuilder(
-                    rules: parsed.regular,
-                    config: configuration, firstLetterRules: parsed.firstLetter
-                ).buildTree(body: body)
+            if let styleTree {
                 fontRequests = referencedFonts(in: styleTree)
                 let hasRubyMarkup = hasAny("ruby, rp, rt, rb, rtc")
                 if hasRubyMarkup,
@@ -131,7 +134,7 @@ enum ReferenceCapabilityScanner {
                     reasons.append(.verticalWritingMode)
                 }
                 BrowserLayoutCapabilityScanner.validateFloats(in: styleTree, hasFloatedAncestor: false, reasons: &reasons)
-                reasons.append(contentsOf: TableSupport.validate(root: styleTree, writingMode: writingMode))
+                reasons.append(contentsOf: TableSupport.validate(root: styleTree))
                 textIndentUsage = HorizontalTextIndentSupport.usage(in: styleTree)
                 if textIndentUsage == .unsupported {
                     reasons.append(.textIndent)

@@ -1,4 +1,9 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 import CoreText
 
 /// One continuous document's content and estimated/measured geometry. Unlike a
@@ -11,7 +16,7 @@ import CoreText
 public final class BrowserViewportSession {
     let pipeline: BrowserLayoutDocument.BrowserLayoutPipelineResult
     private let config: BrowserLayoutConfig
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> PlatformImage?
     private let state = BrowserViewportLayoutState()
     public private(set) var geometryPassCount = 0
     public private(set) var retainedViewportReuseCount = 0
@@ -29,8 +34,8 @@ public final class BrowserViewportSession {
         let range: NSRange
         let node: Int
         let text: String
-        let font: UIFont
-        let color: UIColor
+        let font: PlatformFont
+        let color: PlatformColor
         let mappingKind: Int
         let mappingRange: NSRange
 
@@ -66,6 +71,7 @@ public final class BrowserViewportSession {
     public var pronunciationHints: [TTSPronunciationHint] { facts.pronunciationHints }
     public var mediaAttachments: [Int: EPUBMediaAttachment] { facts.mediaAttachments }
     public var paragraphRanges: [NSRange] { facts.paragraphRanges }
+    public var textUnits: [BrowserTextUnit] { facts.textUnits }
     public var backgroundImageSource: String? { facts.backgroundImageSource }
     public var shapedLineCount: Int { state.shapedLineCount }
     /// Updated at the resource commit boundary. Hosts query this every scroll
@@ -75,13 +81,14 @@ public final class BrowserViewportSession {
     public var estimatedBoxCount: Int { state.estimatedBoxCount }
 
     init(pipeline: BrowserLayoutDocument.BrowserLayoutPipelineResult, configuration: BrowserLayoutConfig,
-         imageLoader: @escaping (String) -> UIImage?) {
+         imageLoader: @escaping (String) -> PlatformImage?) {
         self.pipeline = pipeline; config = configuration; self.imageLoader = imageLoader
         facts = BrowserViewportChapterFacts(sourceText: pipeline.sourceText,
             pictureOffsets: BrowserPictureOffsets(pipeline.pictureOffsets), anchorOffsets: pipeline.anchorOffsets,
             footnotes: pipeline.footnotes, pronunciationHints: pipeline.pronunciationHints,
             mediaAttachments: pipeline.mediaAttachments,
-            paragraphRanges: BrowserLayoutSemanticContent.paragraphRanges(in: pipeline.rootBox),
+            paragraphRanges: pipeline.paragraphRanges,
+            textUnits: pipeline.textUnits,
             pageBackground: BrowserPageBackground(BrowserLayoutDocument.bodyBackground(rootBox: pipeline.rootBox),
                                                   rootFontSize: configuration.rootFontSize))
         resolveGeometry()
@@ -92,6 +99,8 @@ public final class BrowserViewportSession {
     }
 
     /// Resolve geometry without imposing the paged engine's image-fitting rules.
+    /// Viewport units resolve against the scroll column, as a paged layout resolves
+    /// them against its page: a cover's `height: 98vh` is a length here too.
     private func resolveGeometry() {
         geometryPassCount += 1
         let trace = ReaderPerfTrace.begin(.viewportGeometry, metadata: .init(generation: geometryPassCount))
@@ -99,11 +108,14 @@ public final class BrowserViewportSession {
         _ = BlockLayout.layOut(
             root: pipeline.rootBox,
             containerWidth: RootElementBox.contentWidth(for: pipeline.rootBox, pageWidth: config.renderWidth,
-                                                        rootFontSize: config.rootFontSize),
+                                                        rootFontSize: config.rootFontSize,
+                                                        viewportHeight: config.renderHeight),
             rootFontSize: config.rootFontSize, sourceText: pipeline.sourceText,
             fontResolver: config.fontResolver, cjkTypographyStyle: config.cjkTypographyStyle,
+            viewportHeight: config.renderHeight, viewportWidth: config.renderWidth,
             viewport: state)
-        RootElementBox.addInsets(to: pipeline.rootBox, pageWidth: config.renderWidth, rootFontSize: config.rootFontSize)
+        RootElementBox.addInsets(to: pipeline.rootBox, pageWidth: config.renderWidth, rootFontSize: config.rootFontSize,
+                                 viewportHeight: config.renderHeight)
         state.updateGeometry(root: pipeline.rootBox, origin: CGPoint(x: config.contentInsets.left, y: config.contentInsets.top))
     }
 

@@ -61,13 +61,14 @@ enum PrincipalWritingMode {
     /// engine lays out, or a keyword that defers to another declaration.
     static func understands(_ value: String) -> Bool { Value(css: value) != nil }
 
-    /// True when some element's own winning `writing-mode` is horizontal: a
-    /// horizontal block inside a vertical document, or a document the host
-    /// lays out vertically against its own declaration. A declaration that
-    /// loses the cascade does not count — the usual Japanese template writes
-    /// `html { writing-mode: horizontal-tb }` and then `.vrtl { writing-mode:
-    /// vertical-rl }` on the same `<html class="vrtl">`.
-    static func hasHorizontalElement(in document: Document, rules: [CSSRule]) -> Bool {
+    /// True when some element's own winning `writing-mode` is not `mode`, the one the
+    /// document is laid out in: a horizontal block inside a vertical document, a vertical
+    /// one inside a horizontal document, or a document the host lays out against its own
+    /// declaration. A declaration that loses the cascade, or that no element matches, does
+    /// not count — the usual Japanese template writes `html { writing-mode: horizontal-tb }`
+    /// and then `.vrtl { writing-mode: vertical-rl }` on the same `<html class="vrtl">`,
+    /// and a book's one stylesheet serves its horizontal colophon too.
+    static func hasElement(otherThan mode: ReaderWritingMode, in document: Document, rules: [CSSRule]) -> Bool {
         let deciding = rules.filter { rule in
             keys.contains { rule.declarations[$0] != nil || rule.importantDeclarations[$0] != nil }
         }
@@ -77,7 +78,8 @@ enum PrincipalWritingMode {
             guard inline || deciding.contains(where: { $0.selector.matches(element: element, parent: element.parent()) }) else {
                 return false
             }
-            return declared(on: element, rules: deciding) == .horizontal
+            guard let declared = declared(on: element, rules: deciding) else { return false }
+            return declared != mode
         }
     }
 

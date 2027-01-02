@@ -26,6 +26,8 @@ enum BrowserLayoutTestSupport {
     }
 
     /// Runs the full pipeline and returns pages + the document (for sourceText/anchors/metrics).
+    /// Runs in the caller's isolation, as `webKitReference` does: Swift 6.1 (Xcode 16.4, which
+    /// CI builds with) rejects sending the non-Sendable result into a `@MainActor` suite.
     static func layout(
         _ html: String,
         cssTexts: [String] = [],
@@ -33,7 +35,8 @@ enum BrowserLayoutTestSupport {
         height: CGFloat = 400,
         rootFontSize: CGFloat = 17,
         imageLoader: ((String) -> UIImage?)? = nil,
-        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)? = nil
+        fontResolver: (([String], Int, Bool, CGFloat) -> UIFont?)? = nil,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws -> (pages: [PageFragments], doc: BrowserLayoutDocument) {
         var config = BrowserLayoutConfig(
             renderWidth: width, renderHeight: height, rootFontSize: rootFontSize,

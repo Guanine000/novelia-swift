@@ -3,19 +3,36 @@ import Testing
 import UIKit
 @testable import YueduCoreText
 
-/// Layout recurses once per level of nesting, and the app lays chapters out on threads with
-/// a 512 KB stack. An unoptimized build copies a whole `ComputedStyle` (a kilobyte) for every
+/// Layout recurses once per level of nesting. It runs on `LayoutStack`'s 8 MB threads, and
+/// the parse bounds markup at `HTMLNestingLimit.maximumDepth` levels, so a level has to stay
+/// small enough for that many to fit: these depths on a 512 KB thread, the size of the Swift
+/// concurrency threads layout ran on before, keep it so. An unoptimized build copies a whole `ComputedStyle` (a kilobyte) for every
 /// `node.style.x` it reads and a whole `InlineRun` (2.4 KB) for every run it touches. Measured
 /// on Xcode 27, the innermost block's lines take about 190 KB and each level of nesting 20 KB
 /// more (the box-tree builder took 57 KB a level until its style reads moved out of it); the
 /// CI toolchain's frames are about half as large again. These depths fit both. The test
 /// process dies when one stops fitting: the first thing to check is what grew
-/// `ComputedStyle`, `InlineRun`, `BlockLayout.layOut` or `InlineLayout.layoutLines`.
+/// `ComputedStyle`, `InlineRun`, `BlockLayout.layOut` or `InlineLayout.layoutLines`. A stored
+/// field added to `ComputedStyle` can grow every function that copies a run on the CI
+/// toolchain alone, though the style's size stays the same (0.35.0's `caption-side`):
+/// compare the frames of CI's own object files, not a local build's.
 struct NestingStackTests {
     @Test(arguments: [
         ("<div>", "</div>", 4),
         // Two boxes a level, and the line that holds each inline-block is laid out in between.
         ("<span style=\"display:inline-block\"><div>", "</div></span>", 2),
+        // A table in a cell, as deep as admission takes them (`TableSupport.maximumTableNesting`):
+        // a table and a cell a level, and the table's own layout in between.
+        ("<table><tr><td>", "</td></tr></table>", 2),
+        // A third table in a cell is laid out as blocks (`TableSupport.flatteningTablesPastLimits`):
+        // the table and its cell a level each, as deep as its elements; its rows give way.
+        ("<table><tr><td>", "</td></tr></table>", 3),
+        // `display: table` boxes in one another, each in the anonymous row and cell CSS puts
+        // there: from the third on, the anonymous boxes give way and each is one block.
+        ("<div style=\"display:table\">", "</div>", 4),
+        // An inline-table with rows in a cell, laid out from its line.
+        ("<table><tr><td><span style=\"display:inline-table\"><span style=\"display:table-row\">"
+            + "<span style=\"display:table-cell\">", "</span></span></span></td></tr></table>", 1),
     ])
     func nestedBlocksFitASecondaryThreadsStack(open: String, close: String, depth: Int) {
         let html = "<html><body>" + String(repeating: open, count: depth) + "<p>x</p>"
@@ -43,8 +60,11 @@ struct NestingStackTests {
 /// half as large again; the limit leaves room for that and fails before a stack does.
 struct NestingStackCostTests {
     private static func stackUsed(open: String, close: String, depth: Int) -> Int {
-        let html = "<html><body>" + String(repeating: open, count: depth) + "<p>x</p>"
-            + String(repeating: close, count: depth) + "</body></html>"
+        stackUsed("<html><body>" + String(repeating: open, count: depth) + "<p>x</p>"
+            + String(repeating: close, count: depth) + "</body></html>")
+    }
+
+    private static func stackUsed(_ html: String) -> Int {
         let done = DispatchSemaphore(value: 0)
         let used = LockedCount()
         let thread = Thread {
@@ -77,6 +97,27 @@ struct NestingStackCostTests {
         print("stack use, \(open): \(Self.stackUsed(open: open, close: close, depth: 1) / 1024) KB at depth 1, \(Self.stackUsed(open: open, close: close, depth: 4) / 1024) KB at depth 4, \(perLevel / 1024) KB a level")
         #expect(perLevel > 0)
         #expect(perLevel < 40 * 1024, "\(open): \(perLevel / 1024) KB a level")
+    }
+
+    /// Inline elements in one another, in a paragraph, a ruby's reading and its base: the
+    /// box-tree builder collects each by recursing once per element. The CI toolchain gave the
+    /// reading's collector a 270 KB frame; two levels ran past a test thread's 512 KB stack and
+    /// its guard page, and the test went on to pass while another thread died later. A level
+    /// that adds nothing past the deepest point of laying the line out reads as 0 here.
+    @Test(arguments: [
+        ("<p>", "x", "</p>"),
+        ("<p><ruby>漢<rt>", "a", "</rt></ruby></p>"),
+        ("<p><ruby>", "漢", "<rt>かん</rt></ruby></p>"),
+    ])
+    func aLevelOfInlineNestingStaysWithinItsShare(before: String, text: String, after: String) {
+        func html(_ depth: Int) -> String {
+            "<html><body>" + before + String(repeating: "<span>", count: depth) + text
+                + String(repeating: "</span>", count: depth) + after + "</body></html>"
+        }
+        let perLevel = (Self.stackUsed(html(8)) - Self.stackUsed(html(4))) / 4
+        // In the log, so a toolchain's figures can be read off a run.
+        print("stack use, <span> in \(before): \(Self.stackUsed(html(1)) / 1024) KB at depth 1, \(Self.stackUsed(html(8)) / 1024) KB at depth 8, \(perLevel / 1024) KB a level")
+        #expect(perLevel < 40 * 1024, "<span> in \(before): \(perLevel / 1024) KB a level")
     }
 }
 

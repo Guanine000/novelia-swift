@@ -1,13 +1,18 @@
 import CoreGraphics
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// A replaced element (Phase 1.5: images only). `usedSize` is the final laid-out
 /// size after CSS width/height/max-width resolution; intrinsic aspect is preserved.
 struct AtomicInline {
     let source: String
-    let image: UIImage
+    let image: PlatformImage
     let usedSize: CGSize
     /// DOM identity of the replaced element.
     ///
@@ -28,7 +33,7 @@ struct AtomicInline {
 
     init(
         source: String,
-        image: UIImage,
+        image: PlatformImage,
         usedSize: CGSize,
         nodeID: Int = -1,
         linkTarget: String? = nil,
@@ -62,12 +67,12 @@ struct InlineLineDecoration {
 }
 
 struct LineRun {
-    let sourceRange: NSRange
-    let shapedRange: NSRange?
-    let x: CGFloat                    // left edge of the run within the line's content box
-    let width: CGFloat
+    var sourceRange: NSRange
+    var shapedRange: NSRange?
+    var x: CGFloat                    // left edge of the run within the line's content box
+    var width: CGFloat
     let style: ComputedStyle
-    let font: UIFont
+    let font: PlatformFont
     let nodeID: Int
     let linkTarget: String?
     let atomic: AtomicInline?         // non-nil = replaced element run (image)
@@ -77,9 +82,13 @@ struct LineRun {
     /// whole on this line. Its `sourceRange` spans the box's own content.
     let inlineBlock: BlockBox?
     var inlineDecorations: [InlineDecoration] = []
-    var isDecorationEdge = false
+    /// `true` for an inline box's start edge, `false` for its end edge (`InlineRun.decorationEdge`).
+    var decorationEdge: Bool? = nil
+    var isDecorationEdge: Bool { decorationEdge != nil }
     /// What a generated run draws; its `sourceRange` is empty.
     var generatedText: String? = nil
+    /// The run is text the client added (`BrowserTextSupplement`), not the book's.
+    var isAddedText = false
     /// The text decorations a text run draws (`TextDecorationLayout`).
     var textDecorations: [TextDecorationPaint] = []
     /// The emphasis marks a text run, or a ruby's base, draws (`TextEmphasisLayout`).
@@ -91,7 +100,7 @@ struct LineRun {
         x: CGFloat,
         width: CGFloat,
         style: ComputedStyle,
-        font: UIFont,
+        font: PlatformFont,
         nodeID: Int,
         linkTarget: String?,
         atomic: AtomicInline?,
@@ -115,6 +124,28 @@ struct LineRun {
 
     /// One unbreakable unit on its line rather than a slice of shaped text.
     var isAtomicUnit: Bool { atomic != nil || ruby != nil || combined != nil || inlineBlock != nil }
+
+    /// Leaves out the first `count` characters of the run's text, `advance` wide.
+    /// In place, where a run built anew copies all of it (`InlineLayout.TrimFacts`).
+    /// `object-fit`, read in a function of its own: an unoptimized build copies the
+    /// whole style into the frame of whatever function reads `style.` directly.
+    var styleObjectFit: CSSObjectFit { style.objectFit }
+
+    mutating func dropLeading(_ count: Int, advance: CGFloat) {
+        sourceRange = NSRange(location: sourceRange.location + count, length: sourceRange.length - count)
+        shapedRange = shapedRange.map { NSRange(location: $0.location + count, length: max(0, $0.length - count)) }
+            ?? sourceRange
+        x += advance
+        width -= advance
+    }
+
+    /// Leaves out the last `count` characters of the run's text, `advance` wide.
+    mutating func dropTrailing(_ count: Int, advance: CGFloat) {
+        sourceRange = NSRange(location: sourceRange.location, length: sourceRange.length - count)
+        shapedRange = shapedRange.map { NSRange(location: $0.location, length: max(0, $0.length - count)) }
+            ?? sourceRange
+        width -= advance
+    }
 }
 
 struct LayoutLine {
@@ -164,6 +195,22 @@ final class BlockBox {
     var imageAttachment: AtomicInline? = nil
     /// That image's one U+FFFC in the chapter's source text, as an inline image's run has.
     var imageSourceRange = NSRange(location: 0, length: 0)
+    /// The containing block's definite height that image's percentage height resolves
+    /// against (`BlockLayout.definiteContentHeight`), kept from when its parent sized it:
+    /// the image sizes itself again when it is laid out, without its parent at hand.
+    var imageContainingHeight: CGFloat? = nil
+    /// Where the box's content runs to past its border box, down from the border box's
+    /// top, when it does: a `height` or `max-height` holds the box shorter than what it
+    /// holds, or a child's content runs past it. Pagination gathers what that content
+    /// overlaps (`PageWalker.nextStep`), and the document's extent takes it in
+    /// (`LogicalFlow.documentExtent`). Set each time `BlockLayout` lays the box out.
+    var overflowBlockEnd: CGFloat? = nil
+    /// Whether the box's own content runs past it, a `height` or `max-height` holding it
+    /// shorter (`BlockLayout`): where pagination starts gathering (`PageWalker.nextStep`).
+    /// A box whose overflow is only a child's is not.
+    var holdsOverflow = false
+    /// Whether `max-height` held the box shorter than its content (`BlockLayout`).
+    var heightHeldByMaximum = false
     /// Border-box rect in PARENT content-local coordinates (Phase 2C contract).
     var frame: ParentLocalRect = .zero
     var contentSize = CGSize.zero
@@ -176,7 +223,8 @@ final class BlockBox {
     var logicalBlockOrigin: CGFloat = 0
     /// Logical inline-axis origin within the parent's content box (Phase 3A).
     var logicalInlineOrigin: CGFloat = 0
-    /// DOM identity for diagnostics (tag/class/id). Layout never reads these.
+    /// DOM identity for diagnostics (tag/class/id). Layout never reads these; the tag is
+    /// what a paragraph offered to the client says it is (`BrowserParagraph.tag`).
     var debugTag: String = ""
     var debugClasses: [String] = []
     var debugID: String?
@@ -190,11 +238,44 @@ final class BlockBox {
     /// per-column max-content widths (border-box basis, colspan deficits
     /// already distributed); on a cell box, its column span.
     var tableColumnMaxContent: [CGFloat]? = nil
-    /// On the table box, beside `tableColumnMaxContent`: whether a cell gave
-    /// the column a `width`. Such a column keeps it when the table is wider or
-    /// narrower than its content; the others take up the difference.
-    var tableColumnHasWidth: [Bool] = []
+    /// On the table box, beside `tableColumnMaxContent`: what sized each
+    /// column, a cell's or a column element's `width` or its content
+    /// (`TableLayout.distribute`).
+    var tableColumnKinds: [TableColumnKind] = []
     var tableColspan: Int = 1
+    /// On a cell: the rows it spans, its row group's end the furthest
+    /// (`BoxTreeBuilder.assignTableGrid`), and the first column it covers.
+    var tableRowspan: Int = 1
+    var tableColumnIndex: Int = 0
+    /// On a row that starts rows tied together by cells spanning them: how many
+    /// rows they are, and their height with the spacing between them. Paging
+    /// moves them as one (`PageFragmentation`). Written by `TableLayout`.
+    var tableBandRows: Int = 1
+    var tableBandHeight: CGFloat = 0
+    /// On the table box: the column elements' styles, per column
+    /// (`<colgroup>`/`<col>`, CSS 2.1 §17.3). Their backgrounds paint under
+    /// the cells (`tableUnderlays`).
+    var tableColumnStyles = TableColumnStyles()
+    /// On a cell: the styles whose backgrounds paint under it, bottom first —
+    /// its first column's group and column, its row group and its row (CSS 2.1
+    /// §17.5.1, as WebKit paints them: each over the whole cell, so the spacing
+    /// between cells shows only the table's). Written by `TableLayout`.
+    var tableUnderlays: [ComputedStyle] = []
+    /// On a row or row group with a background: its style, whose background its
+    /// cells paint under themselves (`tableUnderlays`). The box paints none.
+    var tablePartBackground: [ComputedStyle] = []
+    /// The anonymous box around a table with captions (CSS 2.1 §17.4): it takes
+    /// the table's margins and holds the captions and the table box, which
+    /// keeps its borders, padding and background.
+    var isTableWrapper = false
+    /// On the wrapper: the table's own width and limits and its captions'
+    /// narrowest, decided against the containing block it is laid out in
+    /// (`TableWrapperSizing.widths`).
+    var tableWrapperSizing: TableWrapperSizing? = nil
+    /// On a table box: its first row's baseline from its border-box top, nil
+    /// when that row has no content (`TableLayout`). An inline-table sits on
+    /// it (CSS 2.1 §10.8.1).
+    var tableFirstRowBaseline: CGFloat? = nil
     /// In a `border-collapse: collapse` table: what this box paints for
     /// borders instead of its own (`CollapsedTableBorders`). A cell paints the
     /// grid edges it owns at their full width; the table, rows and row groups
@@ -222,6 +303,12 @@ final class BlockBox {
     /// by BoxTreeBuilder, which has the fonts. BlockLayout clamps it to the
     /// containing block it is laid out in (shrink-to-fit, CSS 2.1 §10.3.9).
     var shrinkToFitContentWidth: CGFloat? = nil
+    /// What the client paints for this box (`BrowserParagraphPiece.decoration`): its fill
+    /// comes out of layout whether or not the box has a background.
+    var hostDecoration: BrowserHostDecoration? = nil
+    /// A paragraph the client split into pieces (`ParagraphSegmentation`): still one
+    /// paragraph to selection and speech (`BrowserLayoutSemanticContent.paragraphRanges`).
+    var isSplitParagraph = false
 
     /// On the root box: the `<html>` element's style, on the canonical axes,
     /// when that element gives itself a box (`RootElementBox`).
@@ -273,6 +360,28 @@ final class BlockBox {
         return nil
     }
 
+    /// The baseline of the first in-flow line box or table row inside this
+    /// box, whichever comes first (a cell's, CSS 2.1 §17.5.3), from its
+    /// border-box top; nil when there is none. A table in it gives its first
+    /// row's, not that of the lines in its first cell.
+    var firstLineBaseline: CGFloat? {
+        let inset = borders.top + padding.top
+        if let line = lines.first { return inset + line.baseline }
+        for child in children where !child.isOutOfFlow {
+            let baseline = child.styleIsTable || child.isTableWrapper ? child.inlineTableBaseline : child.firstLineBaseline
+            if let baseline { return inset + child.frame.minY + baseline }
+        }
+        return nil
+    }
+
+    /// A table's baseline on a line: its first row's, through the wrapper of
+    /// a table with captions.
+    private var inlineTableBaseline: CGFloat? {
+        guard isTableWrapper else { return tableFirstRowBaseline }
+        guard let table = children.first(where: \.styleIsTable), let baseline = table.tableFirstRowBaseline else { return nil }
+        return borders.top + padding.top + table.frame.minY + baseline
+    }
+
     /// A laid-out inline-block as an atomic inline: its margin box, split at
     /// the baseline it puts on its line. With no line box inside, the bottom
     /// margin edge is the baseline (§10.8.1). A `vertical-align` shift raises
@@ -280,7 +389,8 @@ final class BlockBox {
     /// exactly where the line made room for it.
     func atomicInlineMetrics(verticalAlignOffset: CGFloat) -> (width: CGFloat, ascent: CGFloat, descent: CGFloat) {
         let height = margins.top + frame.height + margins.bottom
-        let ascent = lastLineBaseline.map { margins.top + $0 } ?? height
+        let baseline = styleIsTable ? inlineTableBaseline : lastLineBaseline
+        let ascent = baseline.map { margins.top + $0 } ?? height
         return (max(0, margins.left + frame.width + margins.right),
                 ascent + verticalAlignOffset, height - ascent - verticalAlignOffset)
     }
@@ -336,6 +446,8 @@ extension BlockBox {
     var isRowOfSeveralCells: Bool { children.count > 1 && style.display == .tableRow }
     var styleIsListItem: Bool { style.isListItem }
     var styleClear: CSSClear { style.cssClear }
+    var styleBreaksPageBefore: Bool { style.breaksPageBefore }
+    var styleBreaksPageAfter: Bool { style.breaksPageAfter }
     var styleFloat: CSSFloat { style.cssFloat }
     var styleTextIndent: CSSTextIndent { style.textIndent }
     var styleFontSize: CGFloat { style.fontSize }
@@ -344,4 +456,12 @@ extension BlockBox {
     var styleMinHeight: CSSLength? { style.minHeight }
     var styleParagraphSpacing: CGFloat { style.configParagraphSpacing }
     var styleBoxSizingBorderBox: Bool { style.boxSizingBorderBox }
+    /// A block-level picture in horizontal writing. A call, so `layOut` keeps no copy of
+    /// the attachment in its frame.
+    @inline(never)
+    func isHorizontalReplacedBlock(_ writingMode: ReaderWritingMode) -> Bool {
+        writingMode == .horizontal && imageAttachment != nil
+    }
+    var styleObjectFit: CSSObjectFit { style.objectFit }
+    var styleIsRightToLeft: Bool { style.isRightToLeft }
 }

@@ -3,15 +3,18 @@
 Available from the published 0.4.0 package. Consumers pass the writing mode
 explicitly into capability checks and layout for paged and continuous reading.
 Continuous vertical paint windows enter an RTL host in right-to-left order.
-Unsupported content is reported to the consumer; the package owns no fallback
-policy. Yuedu Reader retains its chapter-level legacy fallback in its adapter.
+What admission reports is reported to the consumer and, since 0.45.0, laid out
+all the same (degraded, every character drawn); the package owns no fallback
+policy. Yuedu Reader lays out every EPUB chapter with the package; only its
+whole-chapter translation uses its legacy renderer.
 
 ## Supported scope
 
 Set `BrowserLayoutConfig.writingMode = .verticalRTL`. The explicit document
 configuration owns the writing mode. With this configuration, authored
 `writing-mode: vertical-rl` (including EPUB/WebKit spelling) is accepted.
-Horizontal configuration continues to reject authored vertical layout.
+Horizontal configuration reports authored vertical layout, and since 0.45.0
+lays it out horizontally.
 
 - Normal-flow blocks/inline text; top-to-bottom text and right-to-left columns;
   native Core Text vertical glyph forms, CJK/kana, combining clusters,
@@ -36,7 +39,9 @@ Horizontal configuration continues to reject authored vertical layout.
   Its characters stay in `sourceText`; the cell is a horizontal text fragment
   inside the vertical page, composed by `CombinedUpright.line` (letter-spacing
   ignored, scaled horizontally to fit when wider than an em) and centred in
-  the square. Nothing combines automatically. The property is ignored in
+  the square. Selection, highlights and carets take the cell as one character
+  of its column, as wide as the column (`DisplayTextItem.isCombinedUpright`
+  marks the cell). Nothing combines automatically. The property is ignored in
   horizontal text, as CSS has it.
 - Images (`img`), inline and as blocks (since 0.16). An image stays upright at
   its used size: its height runs along the column, its width across it, so
@@ -45,16 +50,20 @@ Horizontal configuration continues to reject authored vertical layout.
   image is a block as wide as the image. As in horizontal text, an image longer
   than its column scales to it, where WebKit lets it overflow.
 
-Vertical floats, an image as a ruby's base, `svg`, `video`, `audio`, an
-inline-block that is not an image, max-width, non-pixel explicit block widths,
-min-width/min-height, alternate nested writing modes, vertical-lr,
-text-combine-upright inside or around ruby, unknown text-combine values and
-non-mixed text-orientation report unsupported.
-Ruby with an rtc, inter-character ruby, nested ruby but one level deep (since
+Vertical text also takes floats and inline-blocks (0.29), `audio` and `video`,
+widths of any unit with their limits, `text-orientation`, tables, flex,
+positioned boxes, and pictures and 縦中横 in a ruby (0.41–0.44). Admission still reports a
+vector `svg` the host does not draw, an embedding element in a ruby, a ruby
+element that combines upright and an element of another writing mode
+(vertical-lr included); since 0.45.0 each is laid out on the vertical path all
+the same.
+Ruby with an rtc before its rt (since 0.44 one after the last rt runs as base
+text), inter-character ruby, nested ruby but one level deep (since
 0.17 a ruby's base may hold inner rubies of one base and one rt each beside its
 text, under one outer annotation), and alternate alignment/merge are
-unsupported in both modes. Existing exclusions (tables, flex/grid,
-positioned content, scripts, etc.) still apply. No full CSS Writing Modes or
+reported in both modes, and laid out as inline text since 0.45.0. Scripts are
+never run. Tables lay out on the transposed axes as horizontal
+ones do: rows run from right to left and each row's cells from top to bottom. No full CSS Writing Modes or
 EPUB compliance is claimed.
 
 ## One pipeline, axis conversion at the boundary

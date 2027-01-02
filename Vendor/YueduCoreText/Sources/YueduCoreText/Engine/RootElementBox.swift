@@ -1,5 +1,9 @@
 import CoreGraphics
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// The `<html>` element's own box.
 ///
@@ -66,8 +70,10 @@ enum RootElementBox {
     /// The width `root` (the `<body>` box) is laid out in: the page's, or what
     /// the `<html>` element's box leaves of it.
     @inline(never)
-    static func contentWidth(for root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat) -> CGFloat {
-        guard let sides = sides(for: root, pageWidth: pageWidth, rootFontSize: rootFontSize) else { return pageWidth }
+    static func contentWidth(for root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat,
+                             viewportHeight: CGFloat) -> CGFloat {
+        guard let sides = sides(for: root, pageWidth: pageWidth, rootFontSize: rootFontSize,
+                                viewportHeight: viewportHeight) else { return pageWidth }
         return sides.contentWidth
     }
 
@@ -75,17 +81,22 @@ enum RootElementBox {
     /// content joins `root`'s margins. Layout resolves those afresh, so this
     /// follows every layout of the root.
     @inline(never)
-    static func addInsets(to root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat) {
-        guard let sides = sides(for: root, pageWidth: pageWidth, rootFontSize: rootFontSize) else { return }
+    static func addInsets(to root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat,
+                          viewportHeight: CGFloat) {
+        guard let sides = sides(for: root, pageWidth: pageWidth, rootFontSize: rootFontSize,
+                                viewportHeight: viewportHeight) else { return }
         root.margins.top += sides.margins.top + sides.borders.top + sides.padding.top
         root.margins.bottom += sides.margins.bottom + sides.borders.bottom + sides.padding.bottom
         root.margins.left += sides.margins.left + sides.borders.left + sides.padding.left
         root.margins.right += sides.margins.right + sides.borders.right + sides.padding.right
     }
 
-    private static func sides(for root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat) -> BlockLayout.Sides? {
+    /// The page is the viewport: `vw` is a share of `pageWidth`.
+    private static func sides(for root: BlockBox, pageWidth: CGFloat, rootFontSize: CGFloat,
+                              viewportHeight: CGFloat?) -> BlockLayout.Sides? {
         guard let style = root.rootElementStyle, hasBox(style) else { return nil }
         return BlockLayout.resolveSides(BlockBox(style: style), containerWidth: pageWidth,
-                                        rootFontSize: rootFontSize, writingMode: .horizontal)
+                                        rootFontSize: rootFontSize, writingMode: .horizontal,
+                                        viewportHeight: viewportHeight, viewportWidth: pageWidth)
     }
 }

@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+import YueduCoreTextTypography
 
 /// Resumable, cancellable layout for ONE chapter.
 ///
@@ -19,7 +24,7 @@ public final class BrowserLayoutSession {
 
     private let input: CSSFrontendInput
     private let config: BrowserLayoutConfig
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> PlatformImage?
     /// The style tree admission already built for `config`, when the session has one.
     private let preparedFrontend: BrowserLayoutDocument.PreparedFrontend?
     /// Incremented by the CALLER to invalidate in-flight work.
@@ -38,6 +43,11 @@ public final class BrowserLayoutSession {
     public private(set) var pictureOffsets = BrowserPictureOffsets([])
     public private(set) var anchorOffsets: [String: Int] = [:]
     public private(set) var completedPages: [PageFragments] = []
+    /// The source range of each completed page, by the rule
+    /// `BrowserPageGeometry.buildPageRanges` gives the whole chapter.
+    private var completedRanges: [NSRange] = []
+    /// Where the last completed page with source starts.
+    private var lastSourceStart: Int?
     public private(set) var isFinished = false
     /// Lifecycle accounting: style-tree / box-tree sizes from the pipeline.
     public private(set) var pipelineNodeCount = 0
@@ -50,12 +60,13 @@ public final class BrowserLayoutSession {
     public private(set) var pipelineMediaAttachments: [Int: EPUBMediaAttachment] = [:]
     public private(set) var pipelinePronunciationHints: [TTSPronunciationHint] = []
     public private(set) var pipelineParagraphRanges: [NSRange] = []
+    public private(set) var pipelineTextUnits: [BrowserTextUnit] = []
 
     public convenience init(
         html: String,
         cssTexts: [String],
         config: BrowserLayoutConfig,
-        imageLoader: @escaping (String) -> UIImage?,
+        imageLoader: @escaping (String) -> PlatformImage?,
         generation: Int
     ) {
         self.init(input: .currentCompatibility(html: html, cssTexts: cssTexts),
@@ -65,7 +76,7 @@ public final class BrowserLayoutSession {
     public init(
         input: CSSFrontendInput,
         config: BrowserLayoutConfig,
-        imageLoader: @escaping (String) -> UIImage?,
+        imageLoader: @escaping (String) -> PlatformImage?,
         generation: Int
     ) {
         self.input = input
@@ -81,7 +92,7 @@ public final class BrowserLayoutSession {
     public init(
         evaluation: BrowserChapterEvaluation,
         configuration: BrowserLayoutConfig? = nil,
-        imageLoader: @escaping (String) -> UIImage?,
+        imageLoader: @escaping (String) -> PlatformImage?,
         generation: Int
     ) throws {
         let configuration = configuration ?? evaluation.configuration
@@ -130,8 +141,10 @@ public final class BrowserLayoutSession {
             walker = nil
             return nil
         }
-        let page = LogicalFlow.page(logicalPage, mode: config.writingMode,
-                                    documentBlockExtent: pipeline.map { LogicalFlow.documentExtent($0.rootBox) } ?? 0)
+        let page = BoxBackgroundLayer.resolvingImages(
+            LogicalFlow.page(logicalPage, mode: config.writingMode,
+                             documentBlockExtent: pipeline.map { LogicalFlow.documentExtent($0.rootBox) } ?? 0),
+            imageLoader: imageLoader, remBase: config.rootFontSize)
         BrowserLayoutDeviceDiagnostic.summary("\(BrowserLayoutDeviceDiagnostic.prefix) layoutNextPageCompleted spine=\(diagnosticSpine) gen=\(generation) page=\(page.index) fragments=\(page.fragments.count)")
         #if DEBUG
         // Image placement diagnostics (画册 regression): every image fragment's
@@ -173,6 +186,9 @@ public final class BrowserLayoutSession {
         }
         Self.logK1Fragment(page: finalPage, spine: diagnosticSpine, generation: generation)
         completedPages.append(finalPage)
+        let range = BrowserPageGeometry.sourceRange(of: finalPage, sourceText: sourceText, after: lastSourceStart)
+        if BrowserPageGeometry.hasSource(range, sourceText: sourceText) { lastSourceStart = range.location }
+        completedRanges.append(range)
         return finalPage
     }
 
@@ -312,10 +328,13 @@ public final class BrowserLayoutSession {
     }
 
     func layoutPages(untilSourceOffset offset: Int) throws {
-        while let page = try nextPage() {
-            guard let walker else { break }
-            let range = walker.sourceRange(ofPage: page, sourceText: sourceText)
-            if range.length > 0, range.location + range.length > offset {
+        while try nextPage() != nil {
+            guard walker != nil, let range = completedRanges.last else { break }
+            // A page holding text from further on — beside a float, or under text that
+            // runs past a box held shorter than it — may come before pages holding the
+            // text before it.
+            if range.length > 0, range.location + range.length > offset,
+               walker?.holdsPendingSource(atOrBefore: offset) != true {
                 return
             }
         }
@@ -338,10 +357,10 @@ public final class BrowserLayoutSession {
 
     /// Source range of the last completed page (empty when none).
     public func lastCompletedSourceRange() -> NSRange {
-        guard let page = completedPages.last, let walker else {
+        guard let range = completedRanges.last, walker != nil else {
             return NSRange(location: 0, length: 0)
         }
-        return walker.sourceRange(ofPage: page, sourceText: sourceText)
+        return range
     }
 
     /// Stops future work and releases unfinished tree/walker state. Completed page values
@@ -405,14 +424,16 @@ public final class BrowserLayoutSession {
         pipelineLinkAnchors = result.linkAnchors
         pipelineMediaAttachments = result.mediaAttachments
         pipelinePronunciationHints = result.pronunciationHints
-        pipelineParagraphRanges = BrowserLayoutSemanticContent.paragraphRanges(in: result.rootBox)
+        pipelineParagraphRanges = result.paragraphRanges
+        pipelineTextUnits = result.textUnits
         pipeline = result
         let pageSize = LogicalFlow.size(canvasSize, mode: config.writingMode)
         walker = PageWalker(
             box: result.rootBox,
             pageSize: pageSize,
             contentInsets: LogicalFlow.pageInsets(config, pageSize: pageSize, root: result.rootBox),
-            bottomJustify: config.pagesBottomJustify
+            bottomJustify: config.pagesBottomJustify,
+            honorsPageBreaks: config.honorsPageBreaks
         )
         #if DEBUG
         BrowserLayoutDeviceDiagnostic.summary("🔬 BROWSER_DEVICE sessionEnsure walkerCreated spine=\(diagnosticSpine) pageSize=\(canvasSize) rootLines=\(result.rootBox.lines.count) rootChildren=\(result.rootBox.children.count)")

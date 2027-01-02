@@ -5,7 +5,7 @@ import UIKit
 
 @testable import YueduCoreText
 
-/// `position: absolute` inside a positioned block: a label pinned by `top`
+/// `position: absolute` inside a positioned block: a label pinned by `top` or `bottom`
 /// and `left` or `right`. Any absolutely positioned box used to send its
 /// chapter to the host's fallback. The panel below is a book's own (a row of
 /// a character sheet: name, bar, score), and the numbers are WebKit's for it
@@ -114,6 +114,135 @@ struct PositionedLayoutTests {
         #expect(abs(half.midX - 87.5) < 0.5, "\(half)")
     }
 
+    /// In vertical text the box is placed on the canonical axes: `right` from the panel's
+    /// right padding edge, `top` from its top one.
+    @Test func aBoxPinnedByTopAndRightInVerticalText() async throws {
+        let body = "<div class=\"panel\"><p>文字</p><div class=\"pin\">甲</div></div>"
+        let css = "body { margin: 0; line-height: 1; font-size: 20px; } p { margin: 0; }"
+            + " .panel { position: relative; padding: 20px; } .pin { position: absolute; top: 5px; right: 7px; }"
+        var config = BrowserLayoutConfig(renderWidth: 400, renderHeight: 800, rootFontSize: 20,
+                                         fontFamilies: ["PingFangSC-Regular"], textColor: .black, backgroundColor: .white)
+        config.writingMode = .verticalRTL
+        let doc = BrowserLayoutDocument(html: "<html><body>\(body)</body></html>", cssTexts: [css], config: config)
+        let pages = try await doc.renderPages(containerSize: CGSize(width: 400, height: 800))
+        let texts = BrowserLayoutTestSupport.allTextFragments(pages).map(\.rect.rawValue)
+        #expect(texts.count == 2, "\(texts)")
+        guard texts.count == 2 else { return }
+        // The paragraph inside the padding; the pinned box at the panel's top right.
+        #expect(abs(texts[0].maxX - 380) < 0.5 && abs(texts[0].minY - 20) < 0.5, "\(texts)")
+        #expect(abs(texts[1].maxX - 393) < 0.5 && abs(texts[1].minY - 5) < 0.5, "\(texts)")
+    }
+
+    /// Pinned by `bottom`, the box is placed once its containing block's height is known; in
+    /// vertical text a box pinned by `left` is, on the canonical axes.
+    @Test func aBoxPinnedByBottom() async throws {
+        let body = "<div class=\"panel\"><p>文字</p><p>文字</p><div class=\"pin\">甲</div></div>"
+        let css = "body { margin: 0; line-height: 1; font-size: 20px; } p { margin: 0; }"
+            + " .panel { position: relative; padding: 20px; } .pin { position: absolute; bottom: 5px; right: 7px; }"
+        let pages = try await layout(body, css: css)
+        let texts = BrowserLayoutTestSupport.allTextFragments(pages).map(\.rect.rawValue)
+        #expect(texts.count == 3, "\(texts)")
+        guard texts.count == 3 else { return }
+        // The panel's padding box is 20 + 40 + 20 tall: the box's bottom 5 above it.
+        #expect(abs(texts[2].maxY - 75) < 0.5, "\(texts)")
+
+        var config = BrowserLayoutConfig(renderWidth: 400, renderHeight: 800, rootFontSize: 20,
+                                         fontFamilies: ["PingFangSC-Regular"], textColor: .black, backgroundColor: .white)
+        config.writingMode = .verticalRTL
+        let doc = BrowserLayoutDocument(
+            html: "<html><body>\(body)</body></html>",
+            cssTexts: [css.replacingOccurrences(of: "bottom: 5px; right: 7px", with: "top: 7px; left: 5px")],
+            config: config)
+        let vertical = BrowserLayoutTestSupport.allTextFragments(
+            try await doc.renderPages(containerSize: CGSize(width: 400, height: 800))).map(\.rect.rawValue)
+        #expect(vertical.count == 3, "\(vertical)")
+        guard vertical.count == 3 else { return }
+        // The panel spans 400 − (20 + 40 + 20) = 320 to 400 across the page: the box's left 5 in.
+        #expect(abs(vertical[2].minX - 325) < 0.5 && abs(vertical[2].minY - 7) < 0.5, "\(vertical)")
+    }
+
+    /// Pinned by `top` and `bottom` with no height, a box spans between them; in vertical text
+    /// by `right` and `left`, across the page.
+    @Test func aBoxPinnedByBothSidesSpansBetweenThem() async throws {
+        let body = "<div class=\"panel\"><p>文字</p><p>文字</p><div class=\"pin\">甲</div></div>"
+        let css = "body { margin: 0; line-height: 1; font-size: 20px; } p { margin: 0; }"
+            + " .panel { position: relative; padding: 20px; } .pin { position: absolute; background: #ccc; }"
+        func fills(_ pages: [PageFragments]) -> [CGRect] {
+            func walk(_ fragments: [Fragment]) -> [CGRect] {
+                fragments.flatMap { fragment -> [CGRect] in
+                    switch fragment {
+                    case .fill(let fill): return [fill.rect.rawValue]
+                    case .group(let children): return walk(children)
+                    default: return []
+                    }
+                }
+            }
+            return pages.flatMap { walk($0.fragments) }
+        }
+        let horizontal = try await layout(body, css: css + " .pin { top: 5px; bottom: 15px; left: 0; }")
+        // The panel's padding box is 20 + 40 + 20 = 80 tall: the box from 5 to 65.
+        let box = try #require(fills(horizontal).last)
+        #expect(abs(box.minY - 5) < 0.5 && abs(box.height - 60) < 0.5, "\(box)")
+
+        var config = BrowserLayoutConfig(renderWidth: 400, renderHeight: 800, rootFontSize: 20,
+                                         fontFamilies: ["PingFangSC-Regular"], textColor: .black, backgroundColor: .white)
+        config.writingMode = .verticalRTL
+        let doc = BrowserLayoutDocument(html: "<html><body>\(body)</body></html>",
+                                        cssTexts: [css + " .pin { right: 5px; left: 15px; top: 0; }"], config: config)
+        let vertical = try #require(fills(try await doc.renderPages(containerSize: CGSize(width: 400, height: 800))).last)
+        // The panel spans 320 to 400 across the page: the box from 335 to 395.
+        #expect(abs(vertical.minX - 335) < 0.5 && abs(vertical.width - 60) < 0.5, "\(vertical)")
+
+        // A box pinned by `bottom` in a layer stretched so is placed at the layer's bottom.
+        let layered = "<div class=\"panel\"><p>文字</p><p>文字</p><div class=\"layer\"><div class=\"pin\">甲</div></div></div>"
+        let pages = try await layout(layered, css: css + " .layer { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }"
+            + " .pin { bottom: 0; left: 0; }")
+        let label = try #require(BrowserLayoutTestSupport.allTextFragments(pages).last).rect.rawValue
+        #expect(abs(label.maxY - 80) < 0.5, "\(label)")
+    }
+
+    /// Shrinking to its text, a box takes no more than the containing block leaves after the
+    /// side it is pinned by.
+    @Test func aBoxShrinksWithinWhatItsInsetLeaves() async throws {
+        let body = "<div class=\"panel\"><p>文字</p><div class=\"pin\">甲乙丙丁戊</div></div>"
+        let css = "body { margin: 0; line-height: 1; font-size: 20px; } p { margin: 0; }"
+            + " .panel { position: relative; width: 100px; } .pin { position: absolute; left: 30px; top: 0; }"
+        let texts = BrowserLayoutTestSupport.allTextFragments(try await layout(body, css: css))
+            .filter { $0.rect.rawValue.minX > 29 }.map(\.rect.rawValue)
+        // Five 20px characters in 70: two lines.
+        #expect(Set(texts.map { Int($0.minY.rounded()) }).count == 2, "\(texts)")
+        #expect(texts.allSatisfy { $0.maxX <= 100.5 }, "\(texts)")
+    }
+
+    /// Pinned by one side, a box shrinks to its text; in vertical text it is as long down the
+    /// column as its text, not the panel's height.
+    @Test func aBoxPinnedByOneSideShrinksInVerticalText() async throws {
+        let body = "<div class=\"panel\"><p>文字文字文字文字</p><div class=\"pin\">甲乙</div></div>"
+        let css = "body { margin: 0; line-height: 1; font-size: 20px; } p { margin: 0; }"
+            + " .panel { position: relative; padding: 20px; } .pin { position: absolute; bottom: 5px; right: 7px; background: #ccc; }"
+        var config = BrowserLayoutConfig(renderWidth: 400, renderHeight: 800, rootFontSize: 20,
+                                         fontFamilies: ["PingFangSC-Regular"], textColor: .black, backgroundColor: .white)
+        config.writingMode = .verticalRTL
+        let doc = BrowserLayoutDocument(html: "<html><body>\(body)</body></html>", cssTexts: [css], config: config)
+        let pages = try await doc.renderPages(containerSize: CGSize(width: 400, height: 800))
+        func fills(_ fragments: [Fragment]) -> [FillFragment] {
+            fragments.flatMap { fragment -> [FillFragment] in
+                switch fragment {
+                case .fill(let fill): return [fill]
+                case .group(let children): return fills(children)
+                default: return []
+                }
+            }
+        }
+        let pin = try #require(BrowserLayoutTestSupport.allTextFragments(pages).last).rect.rawValue
+        let fill = try #require(pages.flatMap { fills($0.fragments) }.last).rect.rawValue
+        // Two characters down the column, its bottom 5 above the panel's padding edge (800 − 5),
+        // its right 7 in from the page's right.
+        #expect(abs(fill.height - 40) < 0.5, "\(fill)")
+        #expect(abs(fill.maxY - 795) < 0.5 && abs(fill.maxX - 393) < 0.5, "\(fill)")
+        #expect(abs(pin.maxY - 795) < 0.5, "\(pin)")
+    }
+
     @Test func admissionFollowsWhatIsLaidOut() {
         let item = "<div class=\"item\"><div class=\"name\">a</div><div class=\"bar\"></div></div>"
         #expect(scan(item, css: css).supported)
@@ -123,10 +252,31 @@ struct PositionedLayoutTests {
         #expect(!scan(item, css: css + ".name { top: auto; }").supported)
         #expect(!scan(item, css: css + ".name { left: auto; }").supported)
         #expect(!scan(item, css: css + ".name { top: 10%; }").supported)
+        #expect(!scan(item, css: css + ".name { top: auto; bottom: 10%; }").supported)
+        #expect(!scan(item, css: css + ".name { bottom: 10%; }").supported)
+        // Pinned by its bottom, it comes after the flow it is placed below, so pages, walked in
+        // the document's order, do not turn at it before that flow is set.
+        let last = "<div class=\"item\"><div class=\"bar\"></div><div class=\"name\">a</div></div>"
+        #expect(scan(last, css: css + ".name { top: auto; bottom: 4px; }").supported)
+        #expect(!scan(item, css: css + ".name { top: auto; bottom: 4px; }").supported)
+        // Nor a positioned box after it, which may stand above it.
+        let labels = "<div class=\"item\"><div class=\"bar\"></div><div class=\"name\">a</div><div class=\"score\">b</div></div>"
+        #expect(!scan(labels, css: css + ".name { top: auto; bottom: 0; }").supported)
+        #expect(scan(labels, css: css + ".score { top: auto; bottom: 0; }").supported)
+        // A percentage in a sum is a percentage.
+        #expect(!scan(item, css: css + ".name { top: calc(10% + 2px); }").supported)
+        #expect(!scan(item, css: css + ".name { left: auto; right: calc(50% + 5px); }", writingMode: .verticalRTL).supported)
         // Among lines of text.
         #expect(!scan("<div class=\"item\">text<div class=\"name\">a</div></div>", css: css).supported)
         #expect(!scan(item, css: css + ".name { position: fixed; }").supported)
+        // In vertical text `left` and `right` are across the page, the canonical bottom and
+        // top, and `top` and `bottom` the canonical left and right.
+        #expect(scan(last, css: css, writingMode: .verticalRTL).supported)
         #expect(!scan(item, css: css, writingMode: .verticalRTL).supported)
+        #expect(scan(item, css: css + ".name { left: auto; right: 5px; }", writingMode: .verticalRTL).supported)
+        #expect(!scan(last, css: css + ".name { left: 10%; }", writingMode: .verticalRTL).supported)
+        #expect(!scan(item, css: css + ".name { left: 10%; right: 5px; }", writingMode: .verticalRTL).supported)
+        #expect(!scan(item, css: css + ".name { top: auto; }", writingMode: .verticalRTL).supported)
         // Hidden, it is not laid out at all.
         #expect(scan(item, css: css + ".item { position: static; } .name { display: none; }").supported)
     }

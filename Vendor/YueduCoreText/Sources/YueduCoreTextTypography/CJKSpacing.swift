@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 extension CJKTypography {
     /// Squeezes adjacent punctuation as CLREQ and JLREQ allow.
@@ -26,16 +30,92 @@ extension CJKTypography {
     public static func applySpacing(to text: NSMutableAttributedString, style: CJKTypographyStyle,
                                     vertical: Bool, in range: NSRange? = nil) {
         let whole = range ?? NSRange(location: 0, length: text.length)
-        guard whole.length > 1 else { return }
-        var units = [unichar](repeating: 0, count: whole.length)
-        (text.string as NSString).getCharacters(&units, range: whole)
-        guard units.contains(where: { CJKSpacing.punctuationClass($0)?.isBracket == true }) else { return }
-        // Points already taken from each mark's blank before and after its ink. A blank
-        // can serve two pairs: 「's leading blank in 。「？ is first part of the gap after
-        // 。, then the room 「 moves back into, so it is spent once.
+        for squeeze in adjacentPairs(in: text, range: whole, style: style, vertical: vertical).squeezes {
+            CJKTypography.addKern(-squeeze.amount, to: squeeze.range, in: text)
+        }
+    }
+
+    /// Gives up blank space around the punctuation of `range` so that a line that is
+    /// `overflow` points too long fits, and answers whether it did. Nothing changes when the
+    /// punctuation cannot give that much.
+    ///
+    /// CLREQ and JLREQ (§3.8, "Line Adjustment") both shorten a line by reducing the blank
+    /// half of its punctuation before anything else. Each mark keeps 0.08 em of each blank
+    /// and gives up at most 0.5 em in all, the amounts the Reader app's own engine settled on
+    /// for its comment badges (`ReviewBubbleLineFit`); every mark gives the same share of
+    /// what it can. Blank an adjacent pair already took (`applySpacing`) is not given twice,
+    /// and fixed marks give none. A mark's leading blank is taken from the character before
+    /// it, so the first character of `range` keeps its own.
+    ///
+    /// For a client that must keep something on a line, such as a badge after a paragraph's
+    /// last character; a line breaker never shortens lines this way on its own.
+    @discardableResult
+    public static func compressPunctuation(in text: NSMutableAttributedString, range: NSRange,
+                                           by overflow: CGFloat, style: CJKTypographyStyle,
+                                           vertical: Bool) -> Bool {
+        guard overflow > 0 else { return true }
+        guard range.length > 0, NSMaxRange(range) <= text.length else { return false }
+        // The pairs a mark at either edge forms with text outside the range spent blank too.
+        let context = NSRange(location: max(0, range.location - 2),
+                              length: min(text.length, NSMaxRange(range) + 2) - max(0, range.location - 2))
+        let pairs = adjacentPairs(in: text, range: context, style: style, vertical: vertical)
+        var units = [unichar](repeating: 0, count: range.length)
+        (text.string as NSString).getCharacters(&units, range: range)
+        var rooms: [(range: NSRange, amount: CGFloat)] = []
+        for offset in units.indices {
+            guard let mark = CJKSpacing.punctuationClass(units[offset]),
+                  !mark.isFixed(style: style, vertical: vertical) else { continue }
+            let index = range.location + offset
+            guard let body = CJKSpacing.body(at: index, in: text, style: style, vertical: vertical) else { continue }
+            let keep = 0.08 * body.size
+            var left = 0.5 * body.size
+            let trailing = min(left, max(0, body.trailing - pairs.usedTrailing[index, default: 0] - keep))
+            if trailing > 0 {
+                rooms.append((NSRange(location: index, length: 1), trailing))
+                left -= trailing
+            }
+            if let before = CJKTypography.characterBefore(index, in: text), before.location >= range.location,
+               Self.kernShortens(before, in: text) {
+                let leading = min(left, max(0, body.leading - pairs.usedLeading[index, default: 0] - keep))
+                if leading > 0 { rooms.append((before, leading)) }
+            }
+        }
+        let total = rooms.reduce(CGFloat(0)) { $0 + $1.amount }
+        guard total >= overflow else { return false }
+        let share = overflow / total
+        for room in rooms {
+            CJKTypography.addKern(-room.amount * share, to: room.range, in: text)
+        }
+        return true
+    }
+
+    /// Whether a kern on `range` shortens the line: not on a box the client sized (a picture's
+    /// or a ruby's U+FFFC, its run delegate's width) nor on a format character, which has no
+    /// advance to give.
+    private static func kernShortens(_ range: NSRange, in text: NSAttributedString) -> Bool {
+        let unit = (text.string as NSString).character(at: range.location)
+        guard unit != 0xFFFC,
+              text.attribute(NSAttributedString.Key(kCTRunDelegateAttributeName as String), at: range.location,
+                             effectiveRange: nil) == nil,
+              let scalar = Unicode.Scalar(unit) else { return range.length == 2 }
+        return ![.format, .control].contains(scalar.properties.generalCategory)
+    }
+
+    /// The squeezes adjacent punctuation takes in `whole`, and the blank before and after
+    /// each mark's ink they spend. A blank can serve two pairs: 「's leading blank in 。「？ is
+    /// first part of the gap after 。, then the room 「 moves back into, so it is spent once.
+    static func adjacentPairs(in text: NSAttributedString, range whole: NSRange, style: CJKTypographyStyle,
+                              vertical: Bool)
+        -> (squeezes: [(range: NSRange, amount: CGFloat)], usedLeading: [Int: CGFloat], usedTrailing: [Int: CGFloat]) {
         var usedLeading: [Int: CGFloat] = [:], usedTrailing: [Int: CGFloat] = [:]
         // Each squeeze: the character whose advance shrinks, by how much.
         var squeezes: [(range: NSRange, amount: CGFloat)] = []
+        guard whole.length > 1 else { return (squeezes, usedLeading, usedTrailing) }
+        var units = [unichar](repeating: 0, count: whole.length)
+        (text.string as NSString).getCharacters(&units, range: whole)
+        guard units.contains(where: { CJKSpacing.punctuationClass($0)?.isBracket == true }) else {
+            return (squeezes, usedLeading, usedTrailing)
+        }
         for offset in 0..<(units.count - 1) {
             guard let a = CJKSpacing.punctuationClass(units[offset]),
                   let b = CJKSpacing.punctuationClass(units[offset + 1]),
@@ -78,9 +158,7 @@ extension CJKTypography {
                 }
             }
         }
-        for squeeze in squeezes {
-            CJKTypography.addKern(-squeeze.amount, to: squeeze.range, in: text)
-        }
+        return (squeezes, usedLeading, usedTrailing)
     }
 }
 

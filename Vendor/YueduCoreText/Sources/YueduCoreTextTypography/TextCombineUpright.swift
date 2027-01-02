@@ -1,6 +1,10 @@
 import CoreText
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// CSS Writing Modes `text-combine-upright` (inherited): in vertical text, set a short
 /// run horizontally in one upright cell, 縦中横. `digits` is from Level 4. Only what
