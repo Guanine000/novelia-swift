@@ -3,6 +3,7 @@
 import Foundation
 import UIKit
 import ReadiumZIPFoundation
+import BackupCrypto
 
 extension AppServices {
     /// 只允许独立 Debug App 使用的替代组装，创建合成后台和内存会话。
@@ -311,7 +312,7 @@ extension AppServices {
 /// 验证组装的设备身份和同步密码只存内存，不读取或写入 Keychain。
 private final class ArchitectureLocalCredentials: ReadingDeviceIDStoring {
     private var deviceID: String?
-    var password: String?
+    var password: Data?
     func load() -> String? { deviceID }
     func save(_ id: String) -> Bool { deviceID = id; return true }
 }
@@ -577,6 +578,9 @@ enum RecoveryFixture {
                 try store.update(note.id, note: "离线编辑保留", now: Date().addingTimeInterval(7200))
             case "restore": try store.restore(require(store.recoveries.values.first))
             case "purge": try store.purge(Set(store.recoveries.values))
+            case "serviceExport", "serviceImport":
+                try await verifyServices(local, folder: root.appendingPathComponent("fixture-service"),
+                                         exporting: operation == "serviceExport")
             case "backupParts":
                 // 使用隔离的测试库跑真实 ZIP。先检查恢复点按自然日归并，再验证按项恢复不会导入原书。
                 var calendar = Calendar(identifier: .gregorian)
@@ -596,13 +600,23 @@ enum RecoveryFixture {
                 defer { prefs.set(previous, forKey: key) }
                 let layout = "contents,notes,settings"
                 prefs.set(layout, forKey: key)
+                prefs.set(["AABBCC"], forKey: SettingsKey.annotationFavoriteColors)
+                local.readerSettings.fontSize = 26
                 let full = try await LocalLibraryBackupService.exportBackup(web: web, wenku: wenku, local: state,
                     statistics: local.statistics, selected: BackupPart.full)
                 defer { try? FileManager.default.removeItem(at: full) }
                 prefs.removeObject(forKey: key)
+                local.readerSettings.fontSize = 18
+                prefs.removeObject(forKey: SettingsKey.annotationFavoriteColors)
                 let result = try await LocalLibraryBackupService.restoreBackup(from: full, selection: [.toolbar],
                     web: web, wenku: wenku, local: state, statistics: local.statistics)
                 guard prefs.string(forKey: key) == layout, result == LocalBackupSummary() else {
+                    throw LocalBackupError.invalidArchive
+                }
+                guard local.readerSettings.fontSize == 18 else { throw LocalBackupError.invalidArchive }
+                _ = try await LocalLibraryBackupService.restoreBackup(from: full, selection: [.preferences],
+                    web: web, wenku: wenku, local: state, statistics: local.statistics)
+                guard local.readerSettings.fontSize == 26, local.annotations.favoriteColors == ["AABBCC"] else {
                     throw LocalBackupError.invalidArchive
                 }
                 for parts in [BackupPart.light, BackupPart.config] {
@@ -642,6 +656,79 @@ enum RecoveryFixture {
         }
         try? JSONEncoder().encode(report).write(to: result, options: .atomic)
         finished = report["operation"] ?? report["error"]
+    }
+
+    // 两次冷启动仅经加密文件传递配置，使用隔离的内存凭据，不接触生产钥匙串。
+    private static func verifyServices(_ local: LocalAppServices, folder: URL, exporting: Bool) async throws {
+        let defaults = local.readerSettings.defaults
+        let keys = MemoryReadingAIKeys()
+        let ai = ReadingAIStore(defaults: defaults, keys: keys, client: UnavailableReadingAIClient())
+        let dav = local.sync
+        var stored: Data? = Data("legacy".utf8)
+        let vault = WebDAVPasswordStore(load: { stored }, save: { stored = $0 })
+        guard vault.password(for: "a", username: "u") == "legacy" else { throw LocalBackupError.invalidArchive }
+        try vault.saveBound("bound", address: "a", username: "u")
+        guard vault.password(for: "a", username: "u") == "bound",
+              vault.password(for: "b", username: "u") == nil,
+              vault.password(for: "a", username: "v") == nil else { throw LocalBackupError.invalidArchive }
+        let passphrase = "fixture-only-37B-recovery"
+        let secret = "fixture-only-37B-secret"
+        let token = "fixture-only-37B-api"
+        var config = ReadingAIConfiguration()
+        config.baseURL = "https://ai.example.test/v1"
+        config.requestFormat = .responses
+        config.model = "fixture-model"
+        config.isEnabled = true
+        let address = "https://dav.example.test/files/"
+        if exporting {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            dav.address = address
+            dav.username = "fictional-user"
+            dav.password = secret
+            dav.syncFonts = true
+            try ai.save(config, newKey: token)
+            let record = try ServiceBackup.capture(dav, ai, webSelected: true, password: true, aiSelected: true, key: true)
+            let encoded = try JSONEncoder().encode(record)
+            let result = try await Task.detached { try BackupEnvelope.create(encoded, password: passphrase) }.value
+            let old = try ServiceBackupFile.read(in: folder)
+            try ServiceBackupFile.save(result.file, previous: old, in: folder)
+            let updated = try BackupEnvelope.replace(result.file, key: result.key, data: encoded)
+            try ServiceBackupFile.save(updated, previous: result.file, in: folder)
+            do {
+                try ServiceBackupFile.save(result.file, previous: result.file, in: folder)
+                throw LocalBackupError.invalidArchive
+            } catch ServiceBackupIssue.changed {}
+            let copy = try require(ServiceBackupFile.read(in: folder))
+            guard copy == updated, [address, config.baseURL, secret, token, passphrase].allSatisfy({
+                copy.range(of: Data($0.utf8)) == nil
+            }) else { throw LocalBackupError.invalidArchive }
+            return
+        }
+        guard dav.password.isEmpty, dav.address.isEmpty, !ai.hasSavedKey else { throw LocalBackupError.invalidArchive }
+        let file = try require(ServiceBackupFile.read(in: folder))
+        let clear = try await Task.detached {
+            var damaged = file
+            damaged[damaged.count - 1] ^= 1
+            guard (try? BackupEnvelope.unlock(file, password: "different-password")) == nil,
+                  (try? BackupEnvelope.unlock(damaged, password: passphrase)) == nil else { throw LocalBackupError.invalidArchive }
+            return try BackupEnvelope.unlock(file, password: passphrase).data
+        }.value
+        let record = try JSONDecoder().decode(ServiceBackup.self, from: clear)
+        var altered = record
+        altered.ai = .init(config: config, endpoint: "https://other.example.test/v1/responses", key: token)
+        guard (try? altered.apply(dav, ai)) == nil, dav.address.isEmpty, !ai.hasSavedKey else { throw LocalBackupError.invalidArchive }
+        var onlyAI = record
+        onlyAI.dav = nil
+        try onlyAI.apply(dav, ai)
+        guard dav.address.isEmpty, ai.configuration == config, try ai.backupCurrentKey() == token,
+              try keys.read(scope: "https://other.example.test/v1/responses") == nil else { throw LocalBackupError.invalidArchive }
+        try record.apply(dav, ai)
+        guard dav.address == address, dav.username == "fictional-user", dav.password == secret,
+              dav.syncFonts, !dav.isEnabled, try ai.backupCurrentKey() == token else { throw LocalBackupError.invalidArchive }
+        let safe = try ServiceBackup.capture(dav, ai, webSelected: true, password: false, aiSelected: true, key: false)
+        guard safe.ai?.key == nil, safe.dav?.password == nil else { throw LocalBackupError.invalidArchive }
+        try safe.apply(dav, ai)
+        guard dav.password.isEmpty, !ai.configuration.isEnabled else { throw LocalBackupError.invalidArchive }
     }
 
     private static func require<T>(_ value: T?) throws -> T {

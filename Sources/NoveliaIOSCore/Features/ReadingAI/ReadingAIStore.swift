@@ -71,6 +71,10 @@ final class ReadingAIStore: ObservableObject {
         defaults.set(encoded, forKey: Self.storageKey)
         configuration = value; refreshKeyStatus()
     }
+    /// 仅在用户明确勾选加密导出时读取当前最终接口的密钥。
+    func backupCurrentKey() throws -> String? {
+        try keys.read(scope: configuration.validated().endpoint().absoluteString)
+    }
     func deleteCurrentKey() throws {
         let scope = try configuration.endpoint().absoluteString
         try keys.write(nil, scope: scope)

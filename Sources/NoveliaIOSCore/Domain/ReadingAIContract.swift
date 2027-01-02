@@ -173,7 +173,7 @@ struct ReadingAIConfiguration: Codable, Equatable, Sendable {
 
     /// 设置页地址说明。调用方必须按纯文本显示：字符串字面量进 SwiftUI `Text` 会走 Markdown，示例 URL 会被点开。
     var addressFootnote: String {
-        var text = "填写服务商提供的 API 基础地址，例如 https://api.example.com/v1；程序会追加 \(requestFormat.appendedPath)。示例只说明写法。更换地址或请求格式后，需为新的接口地址单独保存密钥。密钥仅存本机 Keychain，不参与 WebDAV 同步。"
+        var text = "填写服务商提供的 API 基础地址，例如 https://api.example.com/v1；程序会追加 \(requestFormat.appendedPath)。示例只说明写法。更换地址或请求格式后，需为新的接口地址单独保存密钥。密钥默认保存在本机 Keychain，可单独加密导出，不参与 WebDAV 同步。"
         if requestFormat == .anthropicMessages {
             text += "官方 Messages 接口的基础地址一般是 https://api.anthropic.com/v1。"
         }

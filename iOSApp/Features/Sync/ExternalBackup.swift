@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// 归档只允许显式列出的数据。服务密码和密钥不得放进可回溯的 ZIP。
 enum BackupPart: String, Codable, CaseIterable, Identifiable, Sendable {
     case books, series, statuses, maps, chapters, positions, bookmarks, notes, trash, statistics
-    case backgrounds, fonts, characters, toolbar, rules, tags
+    case backgrounds, fonts, characters, toolbar, rules, tags, preferences
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -23,6 +23,7 @@ enum BackupPart: String, Codable, CaseIterable, Identifiable, Sendable {
         case .backgrounds: "阅读背景与图片"
         case .fonts: "导入字体"
         case .characters: "人物卡与角色图片"
+        case .preferences: "应用、排版与标记偏好"
         case .toolbar: "阅读工具栏"
         case .rules: "单书文字处理"
         case .tags: "标签屏蔽"
@@ -32,12 +33,12 @@ enum BackupPart: String, Codable, CaseIterable, Identifiable, Sendable {
         ("书库与书籍", [.books, .series, .statuses, .maps, .chapters]),
         ("阅读数据", [.positions, .bookmarks, .notes, .trash, .statistics]),
         ("个性化资源", [.backgrounds, .fonts, .characters]),
-        ("阅读配置", [.toolbar, .rules, .tags])
+        ("阅读配置", [.toolbar, .preferences, .rules, .tags])
     ]
     static let full = Set(allCases)
-    static let legacy = full.subtracting([.toolbar])
+    static let legacy = full.subtracting([.toolbar, .preferences])
     static let light = full.subtracting([.books, .fonts, .backgrounds, .characters])
-    static let config: Set<Self> = [.toolbar, .rules, .tags]
+    static let config: Set<Self> = [.toolbar, .preferences, .rules, .tags]
     static let presets = [full, light, config]
     static let labels = ["完整", "轻量", "仅配置", "自定义"]
     static func name(_ value: Set<Self>) -> String { labels[presets.firstIndex(of: value) ?? 3] }
@@ -237,7 +238,7 @@ struct ExternalBackupView: View {
                                 Text("最近写入 \(latest.date.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption).foregroundStyle(.secondary)
                             } else {
-                                Text(bookmark == nil ? "重装后可重新授权此目录" : "此目录暂无可用的备份")
+                                Text(bookmark == nil ? "重装后可重新授权此目录" : "此目录暂无可用的 ZIP 备份")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -281,6 +282,19 @@ struct ExternalBackupView: View {
                 }
             } header: { Text("备份设置") } footer: {
                 Text("每个自然日保留最后一份。更改策略在下次成功备份后生效，只清理本次授权后创建且未被修改的副本。")
+            }
+            Section {
+                if let bookmark {
+                    NavigationLink {
+                        ServiceBackupView(bookmark: bookmark)
+                    } label: {
+                        Label("服务配置与密钥", systemImage: "lock.shield")
+                    }.accessibilityIdentifier("backup-services")
+                } else {
+                    Button { picker = true } label: { Label("选择文件夹以备份服务配置", systemImage: "lock.shield") }
+                }
+            } header: { Text("独立加密备份") } footer: {
+                Text("WebDAV 与 AI 配置需单独保存。只保留最新加密文件，不进入 ZIP 和历史版本。")
             }
             if bookmark != nil {
                 Section {
@@ -521,7 +535,7 @@ private struct BackupChecklist: View {
                         }
                     }
                 } footer: {
-                    Text(restore ? "仅合并勾选项。同 ID 书籍保留本机文件，阅读工具栏按备份替换。笔记按删除与恢复顺序合并。" : "点圆圈选择整组，点分类查看单项。此备份不含登录信息和服务密钥。")
+                    Text(restore ? "仅合并勾选项。同 ID 书籍保留本机文件，工具栏和偏好按备份替换。笔记按删除与恢复顺序合并。" : "点圆圈选择整组，点分类查看单项。此备份不含登录信息和服务密钥。")
                 }
             }
             .navigationTitle(restore ? "选择恢复内容" : "备份内容")

@@ -16,6 +16,8 @@ App 在“我的 → 开源许可”提供第三方许可原文；仓库的[完�
 
 阅读器依赖的版本、用途与代码分类见[阅读器依赖](../iOSApp/Features/Reader/EPUBReader/DEPENDENCIES.md)。
 
+两目标的服务配置备份使用 [Argon2 官方参考实现 20190702](https://github.com/P-H-C/phc-winner-argon2/releases/tag/20190702) 派生密钥。按 CC0-1.0 使用，见[源码说明](../Vendor/BackupCrypto/README.md)和[许可原文](../iOSApp/Resources/ThirdPartyLicenses/Argon2-LICENSE.txt)。
+
 **libmobi：** AZW3／MOBI 导入使用 [libmobi](https://github.com/bfabiszewski/libmobi) 0.12（LGPL-3.0-or-later）。其 C 源码位于 [`Vendor/CLibMobi/`](../Vendor/CLibMobi/README.md)，作为本地 Swift 包编译并静态链接，未修改上游源码，未收录 DRM 处理代码；许可原文随 App 提供（[libmobi-LICENSE.txt](../iOSApp/Resources/ThirdPartyLicenses/libmobi-LICENSE.txt)）。Kindle 导入测试样本取自 libmobi 自带的自生成样本，来源见 [`Tests/NoveliaKindleTests/Fixtures/README.md`](../Tests/NoveliaKindleTests/Fixtures/README.md)。
 
 **NoveliaECH：** App 内的「关于、许可与诊断 → 开源许可 → 附加声明」直接显示安卓移植来源，并提供上游对应提交的源码链接。原站 ECH（Encrypted Client Hello）与 DoH 传输库复用自 Novelia 安卓端 `native/ech`（提交 `fa93eef2508cfc9830db76842c8db82af6908e68`，GPL-3.0-only），内部使用 Go 运行时与标准库（BSD-3-Clause）、`github.com/inqadh/jissr-bypass` v0.1.1（Apache-2.0）修改版与 `golang.org/x/*`（BSD-3-Clause）。完整 Go 源码位于 [`Vendor/NoveliaECH/`](../Vendor/NoveliaECH/README.md)，通过 `scripts/build_ech_xcframework.sh` 编译为本地 Swift 包 `NoveliaECH.xcframework`，同时链接进 `Novelia` 与 `NoveliaLegacy`；许可全文随 App 提供（[ECH-native.txt](../iOSApp/Resources/ThirdPartyLicenses/ECH-native.txt)）。

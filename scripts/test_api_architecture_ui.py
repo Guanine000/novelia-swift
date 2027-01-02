@@ -2692,7 +2692,7 @@ final class TapTests: XCTestCase {
   let presets = app.segmentedControls.firstMatch
   XCTAssertTrue(presets.waitForExistence(timeout: 6))
   presets.buttons["仅配置"].tap()
-  XCTAssertTrue(app.staticTexts["已选择 3 / 16 项"].waitForExistence(timeout: 4))
+  XCTAssertTrue(app.staticTexts["已选择 4 / 17 项"].waitForExistence(timeout: 4))
   presets.buttons["轻量"].tap()
   toolbarShot(app, "backup-light")
   app.buttons["backup-category-1"].firstMatch.tap()
@@ -2763,6 +2763,8 @@ final class TapTests: XCTestCase {
    XCTAssertTrue(app.staticTexts["recovery-finished"].waitForExistence(timeout:30))
    XCTAssertEqual(app.staticTexts["recovery-finished"].label,operation)
   }
+  launch("serviceExport",["-resetArchitectureValidation"])
+  launch("serviceImport",["-resetArchitectureValidation"])
   launch("seed",["-resetArchitectureValidation","-architectureTXT"])
   launch("delete")
   launch("backupParts")

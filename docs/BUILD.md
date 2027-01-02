@@ -19,6 +19,8 @@
 | `Tests/` | 单元测试与合成 EPUB 样例 |
 | `NoveliaIOS.xcodeproj/` | Xcode 工程 |
 
+两个目标都链接本地 Swift 包 `Vendor/BackupCrypto`，其中包括 Argon2 便携 C 实现。使用 `swift test --package-path Vendor/BackupCrypto` 验证密钥派生和加密封装。
+
 ## 测试与排版检查
 
 单元测试、离线回归、App 编译和 EPUB 排版扫描的命令与选择方法见[开发文档 → 构建与验证](../DEVELOPMENT.md#构建与验证)。

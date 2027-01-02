@@ -28,7 +28,7 @@ final class AppServices: ObservableObject {
     init(configuration: APIConfiguration, api: APIServiceCollection,
          account: AccountAuthStore, forumAccount: ForumAuthStore, local: LocalAppServices? = nil,
          performsUpdateChecks: Bool = true, speechService: (any CloudSpeechSynthesizing)? = nil,
-         readingAI: ReadingAIStore? = nil) {
+         readingAI: ReadingAIStore? = nil, backupKeys: (any ReadingAIKeyStoring)? = nil) {
         self.performsUpdateChecks = performsUpdateChecks
         speech = AppSpeechEngineFactory(service: speechService)
         self.local = local ?? LocalAppServices()
@@ -60,7 +60,8 @@ final class AppServices: ObservableObject {
         )
         syncDependencies = SyncDependencies(
             localState: self.local.syncLocalState,
-            statistics: self.local.statistics
+            statistics: self.local.statistics,
+            backupKeys: backupKeys ?? MemoryReadingAIKeys()
         )
         discoverDependencies = DiscoverDependencies(
             catalog: api.catalog,
@@ -98,7 +99,8 @@ final class AppServices: ObservableObject {
             fileDownloader: NoveliaECHController.shared.fileDownloader)
         return AppServices(configuration: configuration, api: api, account: account, forumAccount: forum,
                            speechService: EdgeSpeechClient(),
-                           readingAI: ReadingAIStore(defaults: .standard, keys: ReadingAIKeychain(), client: OpenAIReadingClient()))
+                           readingAI: ReadingAIStore(defaults: .standard, keys: ReadingAIKeychain(), client: OpenAIReadingClient()),
+                           backupKeys: ReadingAIKeychain(service: "cc.novelia.ios.backup-key.v1"))
     }
 
 

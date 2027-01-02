@@ -5,7 +5,8 @@ import Security
 /// 专用服务名与接口作用域隔离，绝不复用 Novelia 登录或朗读的旧密钥身份。
 @MainActor
 final class ReadingAIKeychain: ReadingAIKeyStoring {
-    private let service = "cc.novelia.ios.reading-ai.v1"
+    private let service: String
+    init(service: String = "cc.novelia.ios.reading-ai.v1") { self.service = service }
     private func account(for scope: String) -> String {
         FileContentHash.sha256(Data(scope.utf8))
     }

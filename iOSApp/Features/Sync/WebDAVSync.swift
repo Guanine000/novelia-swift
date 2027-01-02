@@ -97,8 +97,39 @@ final class WebDAVSyncStore: ObservableObject {
             .flatMap { try? JSONDecoder().decode(WebDAVAutoSyncState.self, from: $0) } ?? WebDAVAutoSyncState()
         address = defaults.string(forKey: SettingsKey.WebDAV.address) ?? ""
         username = defaults.string(forKey: SettingsKey.WebDAV.username) ?? ""
-        password = self.passwordStore.load() ?? ""
+        password = self.passwordStore.password(for: address, username: username) ?? ""
         updateETagWarning()
+    }
+
+    // 恢复时暂停同步。只恢复地址不能把本机旧密码携带到另一台服务器。
+    func stageBackupPassword(_ d: ServiceBackup.DAV) throws -> Data? {
+        guard !isSyncing, downloadingCloudBook == nil else { throw ServiceBackupIssue.busy }
+        let previous = passwordStore.load()
+        try passwordStore.saveBound(d.password ?? "", address: d.address, username: d.username)
+        return previous
+    }
+
+    func undoBackupPassword(_ previous: Data?) throws {
+        do { try passwordStore.save(previous ?? Data()) } catch {
+            isEnabled = false
+            throw ServiceBackupIssue.rollback
+        }
+    }
+
+    func commitBackupSettings(_ d: ServiceBackup.DAV) {
+        isEnabled = false
+        autoSyncEnabled = false
+        password = d.password ?? ""
+        address = d.address
+        username = d.username
+        syncBooks = d.books
+        syncTags = d.tags
+        syncBackgrounds = d.backgrounds
+        syncFonts = d.fonts
+        syncCharacters = d.characters
+        syncStatistics = d.statistics
+        autoState = WebDAVAutoSyncState()
+        autoSyncEnabled = d.automatic
     }
 
     private var trimmedAddress: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -180,7 +211,7 @@ final class WebDAVSyncStore: ObservableObject {
             guard !account.isEmpty, !account.contains(":"), !password.isEmpty else {
                 throw WebDAVSyncError.missingCredentials
             }
-            try passwordStore.save(password)
+            try passwordStore.saveBound(password, address: address, username: username)
             client = try WebDAVClient(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
                                       username: account, password: password, folderCache: folderCache)
         } catch {
@@ -567,16 +598,35 @@ final class WebDAVSyncStore: ObservableObject {
 /// 同步凭据的访问边界；生产沿用既有 Keychain 服务，隔离组装可提供内存读写。
 @MainActor
 struct WebDAVPasswordStore {
-    let load: () -> String?
-    let save: (String) throws -> Void
+    let load: () -> Data?
+    let save: (Data) throws -> Void
+
+    // Keychain 与 defaults 无法原子提交。新值绑定服务器和账号，强退后旧地址不能读到新密码。
+    // 0xff 不可能是旧 UTF-8 密码的开头，旧条目在下次保存时自然升级。
+    private struct Bound: Codable {
+        let address, username, password: String
+    }
+
+    func saveBound(_ password: String, address: String, username: String) throws {
+        let record = Bound(address: address, username: username, password: password)
+        try save(Data([0xff]) + JSONEncoder().encode(record))
+    }
+
+    func password(for address: String, username: String) -> String? {
+        guard let data = load() else { return nil }
+        guard data.first == 0xff else { return String(data: data, encoding: .utf8) }
+        guard let record = try? JSONDecoder().decode(Bound.self, from: data.dropFirst()),
+              record.address == address, record.username == username else { return nil }
+        return record.password
+    }
+
     private static let keychainService = "cc.novelia.ios.port.webdav"
     static let keychain = WebDAVPasswordStore(load: { readPassword() }, save: { try savePassword($0) })
 
-    private static func savePassword(_ password: String) throws {
+    private static func savePassword(_ value: Data) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: keychainService,
                                     kSecAttrAccount as String: "password"]
-        let value = Data(password.utf8)
         let updated = SecItemUpdate(query as CFDictionary,
                                     [kSecValueData as String: value] as CFDictionary)
         if updated == errSecSuccess {
@@ -613,7 +663,7 @@ struct WebDAVPasswordStore {
         throw NSError(domain: NSOSStatusErrorDomain, code: Int(result))
     }
 
-    private static func readPassword() -> String? {
+    private static func readPassword() -> Data? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: keychainService,
                                     kSecAttrAccount as String: "password",
@@ -622,11 +672,11 @@ struct WebDAVPasswordStore {
         var item: CFTypeRef?
         if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
            let data = item as? Data {
-            return String(data: data, encoding: .utf8)
+            return data
         }
 #if targetEnvironment(macCatalyst)
         return MacCatalystLocalKeychainFallback.read(service: keychainService, account: "password")
-            .flatMap { String(data: $0, encoding: .utf8) }
+
 #else
         return nil
 #endif

@@ -68,13 +68,16 @@ final class CommunityDependencies: ObservableObject {
 
 @MainActor
 final class SyncDependencies: ObservableObject {
+    let backupKeys: any ReadingAIKeyStoring
     let localState: any WebDAVSyncLocalState
     let statistics: ReadingStatisticsStore
 
     init(
         localState: any WebDAVSyncLocalState,
-        statistics: ReadingStatisticsStore
+        statistics: ReadingStatisticsStore,
+        backupKeys: any ReadingAIKeyStoring
     ) {
+        self.backupKeys = backupKeys
         self.localState = localState
         self.statistics = statistics
     }

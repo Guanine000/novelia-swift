@@ -118,6 +118,8 @@ def main() -> None:
         scripts = (NOTICES / "Readium-JavaScript-NOTICES.txt").read_text()
         for package in production_scripts(toolkit / READIUM_SCRIPTS_LOCK):
             assert f"\n{package} — " in scripts, f"Bundled script package missing from notices: {package}"
+    assert (NOTICES / "Argon2-LICENSE.txt").read_bytes() == (ROOT / "Vendor/BackupCrypto/LICENSE").read_bytes()
+    assert "| Argon2 | 20190702 | CC0-1.0 | https://github.com/P-H-C/phc-winner-argon2 | [Argon2-LICENSE.txt](Argon2-LICENSE.txt) |" in index
     # libmobi 以源码放在 Vendor/CLibMobi（本地包，不出现在 Package.resolved）。
     libmobi_notice = NOTICES / "libmobi-LICENSE.txt"
     assert libmobi_notice.read_bytes() == (ROOT / "Vendor/CLibMobi/COPYING").read_bytes(), "libmobi license differs"
@@ -156,7 +158,7 @@ def main() -> None:
         symbols = subprocess.check_output(["nm", "-gj", str(args.legacy_executable)], text=True, errors="replace")
         for marker in ("YueduCoreText",):
             assert marker not in symbols, f"Legacy executable still references {marker}"
-    print(f"Verified {len(pins)} remote Swift Package licenses, local YueduCoreText, libmobi, the YueduCoreText NOTICE and Readium font/script notices")
+    print(f"Verified {len(pins)} remote Swift Package licenses, local YueduCoreText, Argon2, libmobi, the YueduCoreText NOTICE and Readium font/script notices")
 
 
 if __name__ == "__main__":

@@ -172,6 +172,12 @@ enum LocalLibraryBackupService {
             if !snapshots.isEmpty {
                 try await addJSON(snapshots, named: "note-recovery.json", to: archive, encoder: encoder)
             }
+            if selected.contains(.preferences) {
+                guard let access else { throw LocalBackupError.invalidArchive }
+                let prefs = PreferenceBackup(access.readerSettings)
+                try prefs.validate()
+                try await addJSON(prefs, named: "preferences.json", to: archive, encoder: encoder)
+            }
             if selected.contains(.toolbar), let access {
                 let raw = access.readerSettings.defaults.string(forKey: SettingsKey.readerShortcuts) ?? ""
                 let layout = ReaderShortcut.layout(raw).map(\.rawValue).joined(separator: ",")
@@ -252,6 +258,15 @@ enum LocalLibraryBackupService {
         let selected = selection ?? included
         guard BackupPart.valid(included), BackupPart.valid(selected), selected.isSubset(of: included) else {
             throw LocalBackupError.invalidArchive
+        }
+        var preferences: PreferenceBackup?
+        if selected.contains(.preferences) {
+            guard let prefs: PreferenceBackup = try await readOptionalJSON(named: "preferences.json", from: archive),
+                  let access = local as? any NoteBackupAccess, access.readerSettings.activeBookID == nil else {
+                throw LocalBackupError.invalidArchive
+            }
+            try prefs.validate()
+            preferences = prefs
         }
         let toolbar: String? = try await readOptionalJSON(named: "toolbar.json", from: archive)
         if selected.contains(.toolbar) {
@@ -468,6 +483,7 @@ enum LocalLibraryBackupService {
             statistics.applySynced(merged)
         }
 
+        if let preferences, let access = local as? any NoteBackupAccess { try preferences.apply(access.readerSettings) }
         if selected.contains(.toolbar), let toolbar, let access = local as? any NoteBackupAccess {
             access.readerSettings.defaults.set(toolbar, forKey: SettingsKey.readerShortcuts)
         }

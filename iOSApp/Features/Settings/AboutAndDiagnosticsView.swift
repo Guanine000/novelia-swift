@@ -312,6 +312,7 @@ private struct ThirdPartyLicensesView: View {
             ("GCDWebServer", "4.0.1", "BSD-3-Clause", "GCDWebServer-LICENSE.txt"),
             ("SQLite.swift", "0.16.0", "MIT", "SQLite.swift-LICENSE.txt"),
             ("Zip", "2.1.2", "MIT", "Zip-LICENSE.txt"),
+            ("Argon2", "20190702", "CC0-1.0", "Argon2-LICENSE.txt"),
             ("libmobi", "0.12", "LGPL-3.0-or-later", "libmobi-LICENSE.txt"),
             ("OpenCC 繁体词组表（派生）", "ver.1.4.2", "Apache-2.0", "OpenCC-LICENSE.txt")
         ]

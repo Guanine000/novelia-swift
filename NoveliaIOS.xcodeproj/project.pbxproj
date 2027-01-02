@@ -12,6 +12,7 @@
 		E80000000000000000000003 /* KindleMOBI6Normalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E81000000000000000000003 /* KindleMOBI6Normalizer.swift */; };
 		A10000000000000000000401 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = F31000000000000000000401 /* SwiftSoup */; };
 		A10000000000000000000402 /* CLibMobi in Frameworks */ = {isa = PBXBuildFile; productRef = F31000000000000000000402 /* CLibMobi */; };
+		A1000000000000000000BA02 /* BackupCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = F3100000000000000000BA02 /* BackupCrypto */; };
 		A10000000000000000000403 /* NoveliaECH in Frameworks */ = {isa = PBXBuildFile; productRef = F31000000000000000000403 /* NoveliaECH */; };
 		E40000000000000000000003 /* LocalLibraryIndexWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000004 /* LocalLibraryIndexWriter.swift */; };
 		B77AEBF1D4BE47D28A21F101 /* LibraryFileTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77AEBF1D4BE47D28A21F102 /* LibraryFileTransaction.swift */; };
@@ -82,6 +83,9 @@
 		A10000000000000000000026 /* WebDAVSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* WebDAVSync.swift */; };
 		A10000000000000000000501 /* LocalLibraryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000501 /* LocalLibraryBackup.swift */; };
 		A10000000000000000000537 /* ExternalBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000537 /* ExternalBackup.swift */; };
+		A1000000000000000000BA12 /* PreferenceBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA12 /* PreferenceBackup.swift */; };
+		A1000000000000000000BA11 /* ServiceBackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA11 /* ServiceBackupView.swift */; };
+		A1000000000000000000BA10 /* ServiceBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA10 /* ServiceBackup.swift */; };
 		A10000000000000000000027 /* ForumListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* ForumListView.swift */; };
 		A10000000000000000000033 /* ForumPostDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* ForumPostDetailView.swift */; };
 		A10000000000000000000034 /* ForumMarkdownViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* ForumMarkdownViews.swift */; };
@@ -251,6 +255,9 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F00000000000000000022 /* WebDAVSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* WebDAVSync.swift */; };
 		A15F00000000000000000501 /* LocalLibraryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000501 /* LocalLibraryBackup.swift */; };
 		A15F00000000000000000537 /* ExternalBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000537 /* ExternalBackup.swift */; };
+		A15F0000000000000000BA12 /* PreferenceBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA12 /* PreferenceBackup.swift */; };
+		A15F0000000000000000BA11 /* ServiceBackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA11 /* ServiceBackupView.swift */; };
+		A15F0000000000000000BA10 /* ServiceBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000BA10 /* ServiceBackup.swift */; };
 		A15F00000000000000000023 /* ForumListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* ForumListView.swift */; };
 		A15F00000000000000000024 /* ForumPostDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* ForumPostDetailView.swift */; };
 		A15F00000000000000000025 /* ForumMarkdownViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* ForumMarkdownViews.swift */; };
@@ -360,6 +367,7 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		A15F00000000000000000067 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = F15F00000000000000000005 /* SwiftSoup */; };
 		A15F00000000000000000403 /* NoveliaECH in Frameworks */ = {isa = PBXBuildFile; productRef = F15F00000000000000000006 /* NoveliaECH */; };
 		A15F00000000000000000405 /* CLibMobi in Frameworks */ = {isa = PBXBuildFile; productRef = F15F00000000000000000007 /* CLibMobi */; };
+		A15F0000000000000000BA05 /* BackupCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = F15F0000000000000000BA07 /* BackupCrypto */; };
 		A15F00000000000000000068 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* Assets.xcassets */; };
 		A15F00000000000000000069 /* ThirdPartyLicenses in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000022 /* ThirdPartyLicenses */; };
 		A15F0000000000000000006A /* WebNovelEPUBIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F03110000000000000000001 /* WebNovelEPUBIdentity.swift */; };
@@ -509,6 +517,9 @@ F03200000000000000000001 /* WebNovelEPUBReading.swift in Sources */ = {isa = PBX
 		B10000000000000000000023 /* WebDAVSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/WebDAVSync.swift; sourceTree = "<group>"; };
 		B10000000000000000000501 /* LocalLibraryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/LocalLibraryBackup.swift; sourceTree = "<group>"; };
 		B10000000000000000000537 /* ExternalBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/ExternalBackup.swift; sourceTree = "<group>"; };
+		B1000000000000000000BA12 /* PreferenceBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/PreferenceBackup.swift; sourceTree = "<group>"; };
+		B1000000000000000000BA11 /* ServiceBackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/ServiceBackupView.swift; sourceTree = "<group>"; };
+		B1000000000000000000BA10 /* ServiceBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Sync/ServiceBackup.swift; sourceTree = "<group>"; };
 		B10000000000000000000024 /* ForumListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumListView.swift; sourceTree = "<group>"; };
 		B10000000000000000000030 /* ForumPostDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumPostDetailView.swift; sourceTree = "<group>"; };
 		B10000000000000000000031 /* ForumMarkdownViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Community/ForumMarkdownViews.swift; sourceTree = "<group>"; };
@@ -683,6 +694,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A10000000000000000000304 /* ReadiumNavigator in Frameworks */,
 				A10000000000000000000401 /* SwiftSoup in Frameworks */,
 				A10000000000000000000402 /* CLibMobi in Frameworks */,
+				A1000000000000000000BA02 /* BackupCrypto in Frameworks */,
 				A10000000000000000000403 /* NoveliaECH in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -698,6 +710,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F00000000000000000067 /* SwiftSoup in Frameworks */,
 				A15F00000000000000000403 /* NoveliaECH in Frameworks */,
 				A15F00000000000000000405 /* CLibMobi in Frameworks */,
+				A15F0000000000000000BA05 /* BackupCrypto in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -810,6 +823,9 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				B10000000000000000000023 /* WebDAVSync.swift */,
 				B10000000000000000000501 /* LocalLibraryBackup.swift */,
 				B10000000000000000000537 /* ExternalBackup.swift */,
+				B1000000000000000000BA12 /* PreferenceBackup.swift */,
+				B1000000000000000000BA11 /* ServiceBackupView.swift */,
+				B1000000000000000000BA10 /* ServiceBackup.swift */,
 				F03210000000000000000001 /* WebNovelEPUBReading.swift */,
 				F02910000000000000000002 /* WebNovelEPUBUpdate.swift */,
 				B10000000000000000000024 /* ForumListView.swift */,
@@ -983,6 +999,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				F31000000000000000000304 /* ReadiumNavigator */,
 				F31000000000000000000401 /* SwiftSoup */,
 				F31000000000000000000402 /* CLibMobi */,
+				F3100000000000000000BA02 /* BackupCrypto */,
 				F31000000000000000000403 /* NoveliaECH */,
 			);
 			name = Novelia;
@@ -1010,6 +1027,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				F15F00000000000000000005 /* SwiftSoup */,
 				F15F00000000000000000006 /* NoveliaECH */,
 				F15F00000000000000000007 /* CLibMobi */,
+				F15F0000000000000000BA07 /* BackupCrypto */,
 			);
 			name = NoveliaLegacy;
 			productName = NoveliaLegacy;
@@ -1057,6 +1075,7 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				F30000000000000000000300 /* XCRemoteSwiftPackageReference "swift-toolkit" */,
 				F30000000000000000000401 /* XCRemoteSwiftPackageReference "SwiftSoup" */,
 				F30000000000000000000402 /* XCLocalSwiftPackageReference "Vendor/CLibMobi" */,
+				F3000000000000000000BA02 /* XCLocalSwiftPackageReference "Vendor/BackupCrypto" */,
 				F30000000000000000000403 /* XCLocalSwiftPackageReference "Vendor/NoveliaECH" */,
 			);
 		};
@@ -1066,6 +1085,10 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 		F30000000000000000000402 /* XCLocalSwiftPackageReference "Vendor/CLibMobi" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Vendor/CLibMobi;
+		};
+		F3000000000000000000BA02 /* XCLocalSwiftPackageReference "Vendor/BackupCrypto" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/BackupCrypto;
 		};
 		F30000000000000000000403 /* XCLocalSwiftPackageReference "Vendor/NoveliaECH" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -1140,6 +1163,10 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 			isa = XCSwiftPackageProductDependency;
 			productName = CLibMobi;
 		};
+		F3100000000000000000BA02 /* BackupCrypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BackupCrypto;
+		};
 		F31000000000000000000403 /* NoveliaECH */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = NoveliaECH;
@@ -1176,6 +1203,10 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 		F15F00000000000000000007 /* CLibMobi */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CLibMobi;
+		};
+		F15F0000000000000000BA07 /* BackupCrypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BackupCrypto;
 		};
 /* End XCSwiftPackageProductDependency section */
 
@@ -1276,6 +1307,9 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A10000000000000000000026 /* WebDAVSync.swift in Sources */,
 				A10000000000000000000501 /* LocalLibraryBackup.swift in Sources */,
 				A10000000000000000000537 /* ExternalBackup.swift in Sources */,
+				A1000000000000000000BA12 /* PreferenceBackup.swift in Sources */,
+				A1000000000000000000BA11 /* ServiceBackupView.swift in Sources */,
+				A1000000000000000000BA10 /* ServiceBackup.swift in Sources */,
 				A10000000000000000000027 /* ForumListView.swift in Sources */,
 				A10000000000000000000033 /* ForumPostDetailView.swift in Sources */,
 				A10000000000000000000034 /* ForumMarkdownViews.swift in Sources */,
@@ -1508,6 +1542,9 @@ F03210000000000000000001 /* WebNovelEPUBReading.swift */ = {isa = PBXFileReferen
 				A15F00000000000000000022 /* WebDAVSync.swift in Sources */,
 				A15F00000000000000000501 /* LocalLibraryBackup.swift in Sources */,
 				A15F00000000000000000537 /* ExternalBackup.swift in Sources */,
+				A15F0000000000000000BA12 /* PreferenceBackup.swift in Sources */,
+				A15F0000000000000000BA11 /* ServiceBackupView.swift in Sources */,
+				A15F0000000000000000BA10 /* ServiceBackup.swift in Sources */,
 				A15F00000000000000000023 /* ForumListView.swift in Sources */,
 				A15F00000000000000000024 /* ForumPostDetailView.swift in Sources */,
 				A15F00000000000000000025 /* ForumMarkdownViews.swift in Sources */,

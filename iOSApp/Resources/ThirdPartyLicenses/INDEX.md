@@ -33,6 +33,7 @@ This product includes software developed by the "Marcin Krzyzanowski" (http://kr
 
 | 软件 | 版本 | 许可证 | 源码 | 许可文件 |
 | --- | --- | --- | --- | --- |
+| Argon2 | 20190702 | CC0-1.0 | https://github.com/P-H-C/phc-winner-argon2 | [Argon2-LICENSE.txt](Argon2-LICENSE.txt) |
 | libmobi | 0.12 | LGPL-3.0-or-later | https://github.com/bfabiszewski/libmobi | [libmobi-LICENSE.txt](libmobi-LICENSE.txt) |
 
 libmobi 用于导入 AZW3／MOBI 时解析并转换为 EPUB，以源码形式随本项目提供（仓库 `Vendor/CLibMobi/`，对应上游提交 `85dcfe803fc2a21020ddcf15c3eb66b93d388add`），未修改上游源码，未收录其 DRM 处理代码。libmobi 静态链接进 App；本项目完整对应源码随分发提供，可据此替换 libmobi 后重新构建。LGPL-3.0 以 GPL-3.0 为基础，GPL 全文见 [GPL-3.0-only.txt](GPL-3.0-only.txt)。
